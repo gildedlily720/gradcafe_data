@@ -113,11 +113,14 @@ unusual cases.
 - **A second, independent reading (2026-12-13).** Every document was read again with a separate
   regular-expression script that does not import insiderdesk, and every value the first reading
   had put in the test was derived again (2,593 values), sizes and hashes included: all agree. The
-  signatures, added to the test since, were read the same way. One judgement differs:
+  signatures, added to the test since, were read the same way. One verdict needed a closer look:
   the purchase in `form4lens/0001193125-26-476417.txt` is a subscription for shares that have no
   market (symbol `NONE`, file number 000-56723, 585,480.0937 shares at 25.62 dollars making
-  15,000,000.00 dollars), so a reader expects `f4_not_open_market`; the code keeps it, and the
-  test marks its two verdict cases `xfail(strict=True)`. Doubts that only EDGAR can settle:
+  15,000,000.00 dollars), so a reader expects `f4_not_open_market`. The code agrees: rule e of
+  `form4_rules` kills a purchase in an issuer whose document gives no trading symbol and for which
+  no ticker is known (the test passes no ticker list; the bot asks EDGAR, and a ticker listed
+  there would let the purchase past rule e). No verdict case of the test is marked `xfail`: its
+  `CODE_DISAGREES` is empty. Doubts that only EDGAR can settle:
   - `edgartools/form4.snow.xml` is not byte for byte what EDGAR published: it has no XML
     declaration, and its footnotes are hard-wrapped near 120 columns with continuation
     indentation, as an editor leaves them. Its figures agree with each other (the five sales add

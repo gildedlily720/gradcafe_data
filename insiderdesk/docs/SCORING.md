@@ -29,12 +29,18 @@ cannot drift from the code.
    reason* and counted in the funnel.
 2. **CONVERGENCE gathers evidence from the database at scoring time**: other insiders buying the
    same issuer, other members trading the same ticker, a congressional purchase next to an insider
-   purchase. It reads stored records only; it never guesses.
+   purchase. It reads stored records only; it never guesses. Only records a source bot kept count
+   as evidence, with one exception: the insider cluster also counts open-market purchases killed
+   only for being under `FORM4_MIN_USD`.
 3. **The rubric turns that evidence into points.** The total is clamped to 0-100.
 4. **CONVERGENCE decides the signal's fate**, in this order:
+   - it cannot be scored (a malformed record makes gathering the evidence or the arithmetic
+     fail): killed (`score_error`), counted as an error of the pass and never briefed. It is
+     scored again only when its bot refreshes it or new evidence flags it;
    - published longer ago than `ALERT_MAX_AGE_HOURS` (48), or loaded as startup context: killed
      (`stale_at_first_sight`). Old filings are context for clusters, not news;
-   - under the threshold: killed (`score_below_threshold`);
+   - under the threshold, or vetoed (see the whale clusters below): killed
+     (`score_below_threshold`);
    - the same subject was already briefed inside `alert_cooldown_hours` (24) and this signal is
      not at least `realert_min_gain` (10) points stronger, or another signal on the subject,
      passing now or waiting for BRIEF, scores higher (the earlier one on a tie): suppressed
@@ -97,7 +103,7 @@ moving the same way.
 | late | -5 | disclosed after the 45 days the STOCK Act allows |
 | owner | 5 / 2 / 0 | the member / joint / spouse or dependent child |
 | option | 5 | a call option bought: a leveraged bet on a rise (not a put, and not an option sold) |
-| insider overlap | 10 | an insider of the issuer bought on the open market within 30 days (buy side only: a purchase, or a put sold) |
+| insider overlap | 10 | an insider of the issuer made an open-market purchase within 30 days that FORM 4 WATCH kept (at least `FORM4_MIN_USD` on the form, not a 10b5-1 plan or offering purchase); buy side only: a purchase, or a put sold |
 
 Worked examples:
 

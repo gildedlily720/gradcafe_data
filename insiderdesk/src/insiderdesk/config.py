@@ -73,7 +73,9 @@ ENV_VARS: dict[str, tuple[str, str]] = {
     ),
     "CONGRESS_BACKFILL_DAYS": (
         "45",
-        "On first start, load PTRs filed within this many days as context (no alerts).",
+        "Days of PTRs, by filing date, that each listing reads. On first start, reports in that window "
+        "published more than ALERT_MAX_AGE_HOURS earlier (a day more for a date-only stamp) are loaded "
+        "as context and never alerted; newer ones are news and can alert.",
     ),
     # --- bot 3: WHALE TRACKER ---------------------------------------------------------------
     "WHALE_TOP_N": (
@@ -128,7 +130,9 @@ ENV_VARS: dict[str, tuple[str, str]] = {
     # --- optional helpers -------------------------------------------------------------------
     "PRICE_PROVIDER": (
         "yahoo",
-        "'yahoo' (keyless, unofficial quote API used only for context lines and the paper ledger) or 'none'.",
+        "'yahoo' (keyless, unofficial quote API) or 'none'. Used by the paper ledger and by CONGRESS "
+        "RADAR: a congressional brief shows the close on the trade date and the latest price, and a "
+        "report row the price data lists as a fund or ETF is killed. 'none' turns all of it off.",
     ),
     "POLYGON_RPC_URL": (
         "",

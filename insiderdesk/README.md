@@ -99,7 +99,10 @@ off, because everything is in one SQLite file (`var/insiderdesk.db`).
 
 On first start each bot loads recent history as **context** (so clusters can be recognised) and
 marks it as such: history is shown in the tape but is never counted in the funnel and never
-alerted. Only records published after the desk opened can become briefs.
+alerted. What makes a record history is its age, not the moment the desk opened: a Form 4 or a
+congressional report published within `ALERT_MAX_AGE_HOURS` (48 hours; 72 for one stamped with a
+date only) before the desk first reads it is news, so the first start can already brief recent
+filings. Polymarket fills made before the desk started watching a wallet are always history.
 
 ## What a brief looks like
 
@@ -111,10 +114,13 @@ WHY: +25 buyer is Chief Executive Officer; +20 $1.25M paid ($1.00M+ tier); +5 ho
 FILING: https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=4
 ```
 
-Every number is copied from the filing or computed from stored records. Where a source does not
-disclose something, the brief says so: congressional reports give an amount *range* and no price,
-so the brief shows the range and the words "entry price not disclosed". Print the three formats
-with `insiderdesk test-brief`; add `--send` to post one, marked as a test, to your webhook.
+Every number is copied from the filing or computed from stored records, with one exception: in a
+congressional brief, the "entry ref" close on the trade date and the latest price come from the
+price helper (see Prices below), not from the report. Where a source does not disclose something,
+the brief says so: congressional reports give an amount *range* and no price, so the brief shows
+the range, and the words "entry price not disclosed" when no reference price was fetched. Print
+the three formats with `insiderdesk test-brief`; add `--send` to post one, marked as a test, to
+your webhook.
 
 ## The sources
 
@@ -125,7 +131,7 @@ with `insiderdesk test-brief`; add `--send` to post one, marked as a test, to yo
 | Senate PTRs | the Senate's eFD search and report pages | as above. **Off by default**: see below |
 | Polymarket | Polymarket's public profit leaderboard, trade history, market and order-book APIs; fills can be checked against the Polygon chain | about a minute |
 | Committees | the public-domain `unitedstates/congress-legislators` roster, refreshed automatically (a new Congress convenes on 2027-01-03) | daily |
-| Prices | Yahoo's keyless chart API, used only for the paper ledger. Unofficial and optional: `PRICE_PROVIDER=none` turns it off | daily closes |
+| Prices | Yahoo's keyless chart API, used by the paper ledger and by CONGRESS RADAR: a congressional brief shows the close on the trade date and the latest price, and a report row the price data lists as a fund or ETF is killed. Unofficial and optional: `PRICE_PROVIDER=none` turns all of it off | daily closes |
 
 Per-source notes and formats are in [docs/sources/](docs/sources/); what has and has not been
 checked against the live services is summed up [below](#what-was-checked-against-the-real-services).
@@ -190,7 +196,8 @@ tested offline against the records captured then. How far the live checks went d
 | `insiderdesk test-brief` | example briefs; `--send` posts one to Discord, marked as a test |
 | `insiderdesk senate-agreement` | the Senate eFD agreement text and its fingerprint; submits nothing |
 
-Every command takes `--db PATH` to use another database file.
+Every command except `demo` and `version` takes `--db PATH` to use another database file; `demo`
+builds its own throwaway database (`--keep PATH` keeps it in a new file).
 
 ## The terminal
 
@@ -261,7 +268,7 @@ All settings are environment variables, read from the real environment first and
 | `SENATE_POLL_SECONDS` | `900` | How often to re-check the Senate eFD search. |
 | `CONGRESS_MIN_USD` | `15001` | Ignore PTR rows whose amount range tops out below this (lowest bracket is $1,001-$15,000). |
 | `CONGRESS_CLUSTER_DAYS` | `30` | Look-back window for counting distinct members trading the same ticker. |
-| `CONGRESS_BACKFILL_DAYS` | `45` | On first start, load PTRs filed within this many days as context (no alerts). |
+| `CONGRESS_BACKFILL_DAYS` | `45` | Days of PTRs, by filing date, that each listing reads. On first start, reports in that window published more than ALERT_MAX_AGE_HOURS earlier (a day more for a date-only stamp) are loaded as context and never alerted; newer ones are news and can alert. |
 
 **Bot 3 - WHALE TRACKER**
 
@@ -294,7 +301,7 @@ All settings are environment variables, read from the real environment first and
 
 | Setting | Default | What it does |
 |---|---|---|
-| `PRICE_PROVIDER` | `yahoo` | 'yahoo' (keyless, unofficial quote API used only for context lines and the paper ledger) or 'none'. |
+| `PRICE_PROVIDER` | `yahoo` | 'yahoo' (keyless, unofficial quote API) or 'none'. Used by the paper ledger and by CONGRESS RADAR: a congressional brief shows the close on the trade date and the latest price, and a report row the price data lists as a fund or ETF is killed. 'none' turns all of it off. |
 | `POLYGON_RPC_URL` | *(empty)* | Polygon JSON-RPC endpoint used to confirm whale fills on-chain before an alert. Empty = a keyless public endpoint; 'none' = no confirmation. Treated as a secret: such addresses usually contain an API key. |
 | `PAPER_STAKE_USD` | `100` | Notional stake per alert in the paper ledger (it never places a real order). 0 = ledger off. |
 | `PAPER_HOLD_DAYS` | `90` | The paper ledger closes a stock position this many calendar days after entry. 0 = never close. |
@@ -338,10 +345,11 @@ a reason, or unreadable) and stores it; kept records become signals; CONVERGENCE
 from stored evidence; BRIEF delivers; the ledger and the terminal read the same database.
 
 There is **no language model anywhere in the pipeline**. The "bots" are ordinary programs: every
-number in a brief is parsed by deterministic code from the official record it links to, every
-verdict comes from a written rule with a named reason, and the same input always gives the same
-output. A chat model summarising these feeds can misread a filing; a parser that is tested against
-real filings either reads the field or reports that it could not.
+number in a brief is parsed by deterministic code from the official record it links to (except the
+reference prices a congressional brief takes from the price helper), every verdict comes from a
+written rule with a named reason, and the same input always gives the same output. A chat model
+summarising these feeds can misread a filing; a parser that is tested against real filings either
+reads the field or reports that it could not.
 
 ```bash
 .venv/bin/pip install -e '.[dev]'

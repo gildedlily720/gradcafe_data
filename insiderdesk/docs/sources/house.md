@@ -1617,10 +1617,12 @@ wrong, silent or overtaken, this section says so and says what the code does.
    20260107 and pillow 12.3.0. The two give byte-identical output (every row field, detail and
    extra key) on 39 PDFs: the recon's 35 and the four of 12.2. The point stays open for other
    versions; `tests/test_house_pdf.py` asserts the small-caps keys on a fixture.
-8. **Manners (section 1).** `Http.request` retries 429 and 5xx answers and follows redirects unless
-   told otherwise. `HouseClerk` sends every request with `retries=0` and `follow_redirects=False`.
-   HTTP 403, 407 and 429 pause the feed (15 minutes, then twice the last pause, at most a day, kept
-   in the store); a redirect is an error; a 5xx or a transport error is a failed poll.
+8. **Manners (section 1; replaced by 12.3 point 4).** `Http.request` retries 5xx answers and
+   follows redirects unless told otherwise (when this was written it retried a 429 too; it no
+   longer does: a 429 pauses the host at once). `HouseClerk` sends every request with `retries=0`
+   and `follow_redirects=False`. HTTP 403, 407 and 429 pause the feed (15 minutes, then twice the
+   last pause, at most a day, kept in the store); a redirect is an error; a 5xx or a transport
+   error is a failed poll.
 9. **What a refusal looks like (section 10, point 8).** Never observed, so only HTTP 403, 407 and
    429 start the pause. Any other answer without the expected shape (an HTML page instead of the
    result table, the ZIP or the PDF) is logged as a failed poll or raised as a parse error. Nothing

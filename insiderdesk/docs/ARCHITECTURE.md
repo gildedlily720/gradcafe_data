@@ -327,8 +327,9 @@ min_profit_ratio, active_days}`: the settings the tracked list was built with).
   contradicts. That signal keeps every fact it was emitted with, records `false` and
   `onchain_reason`, and is flagged for re-scoring. The rubric's `contradicted_on_chain` veto then
   kills it, and a brief already sent keeps its alert; one not sent yet is withdrawn.
-A cluster the chain contradicts before it is emitted is never emitted: its rows are recorded as
-`error`.
+A cluster the chain contradicts before it is emitted is not emitted while the chain contradicts
+it: its rows are recorded as `error`. It is checked again at every run while its window is open,
+and if a later check finds every fill, it is emitted then and its rows are kept.
 
 Fill dispositions (`whale_trades.disposition` / `kill_reason`), exactly one per stored fill:
 
@@ -355,13 +356,18 @@ than as a feed that has gone quiet. `insiderdesk doctor` totals them by reason.
 `scoring/score.py` holds one pure function per signal kind; `data/scoring.yaml` holds every weight.
 Each component that fires carries a plain-language reason, stored with the signal and shown in the
 brief, the terminal and `insiderdesk explain <id>`. A signal ends as `killed`
-(`score_below_threshold`, `stale_at_first_sight`), `suppressed` (`duplicate_recent_alert`) or
-`passed`; of the signals on one subject only the strongest passes inside the cool-down, which is
-counted from when each signal was first recorded, so a re-score does not outlast it. BRIEF
-creates exactly one alert per passed signal and reads the signal again before every delivery
-attempt: a brief whose signal stopped passing is withdrawn, never sent. A failed delivery is retried
-with capped backoff while the brief is news (`ALERT_MAX_AGE_HOURS`), then given up with the reason
-on record. Delivery is at-least-once (a post that timed out may have arrived).
+(`score_below_threshold`, a veto included; `stale_at_first_sight`; `score_error`), `suppressed`
+(`duplicate_recent_alert`) or `passed`; of the signals on one subject only the strongest passes
+inside the cool-down, which is counted from when each signal was first recorded, so a re-score does
+not outlast it. A signal that cannot be scored (gathering its evidence or scoring it raises) is
+parked as `killed` / `score_error`, counted as an error of the pass and never briefed (one whose
+brief was already delivered or given up stays `briefed`, as its alert records, and keeps its last
+score); its re-score flag is cleared, so it is scored again only when its bot refreshes it or new
+evidence flags it. BRIEF creates exactly one alert per passed signal and reads the signal again
+before every delivery attempt: a brief whose signal stopped passing is withdrawn, never sent. A
+failed delivery is retried with capped backoff while the brief is news (`ALERT_MAX_AGE_HOURS`), then
+given up with the reason on record. Delivery is at-least-once (a post that timed out may have
+arrived).
 
 ## Storage
 

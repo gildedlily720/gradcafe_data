@@ -321,15 +321,16 @@ def _stats_line(name: str, stats: Any, state: dict[str, Any]) -> list[Any]:
     title = BOT_TITLES.get(name, name)
     if stats is None:
         if not state.get("enabled", True):
-            return [title, "off", "", "", "", "", "", state.get("reason", "")]
-        return [title, "FAILED", "", "", "", "", "", "see the log above"]
+            return [title, "off", "", "", "", "", "", "", state.get("reason", "")]
+        return [title, "FAILED", "", "", "", "", "", "", "see the log above"]
     return [
         title,
         "ok",
         stats.scanned,
         stats.kept,
         stats.killed,
-        stats.unparsed + stats.errors,
+        stats.unparsed,  # records that exist but could not be read
+        stats.errors,  # failed requests and other errors: nothing was read
         stats.signals,
         stats.note,
     ]
@@ -395,8 +396,8 @@ async def _once(settings: Settings, bot_names: list[str] | None, *, strict: bool
         out(
             table(
                 rows,
-                ["bot", "run", "scanned", "kept", "killed", "unread", "signals", "note"],
-                right=(2, 3, 4, 5, 6),
+                ["bot", "run", "scanned", "kept", "killed", "unread", "errors", "signals", "note"],
+                right=(2, 3, 4, 5, 6, 7),
             )
         )
         for name, err in engine.load_errors.items():
@@ -654,6 +655,46 @@ def _lag_text(lag: dict[str, Any]) -> str:
     return f"{lag['median']}d median{late} (n={lag['n']:,}{amended})"
 
 
+# Why a candidate was killed, in the few words of the stats line (models.KILL_REASONS has the long
+# labels). A veto is stored as score_below_threshold with "vetoed" in the score, so it is told apart.
+_CANDIDATE_KILLS = {
+    "score_below_threshold": "below the threshold",
+    "vetoed": "vetoed",
+    "stale_at_first_sight": "too old to brief when scored",
+    "score_error": "could not be scored",
+}
+
+
+def _killed_candidates(store: Any, since: str | None) -> str:
+    """The window's killed candidates by why they died, under the funnel's window rule (history is
+    left out): '15 below the threshold · 1 vetoed · 1 too old to brief when scored'."""
+    from .models import kill_label
+
+    where, params = "status = 'killed' AND is_backfill = 0", []
+    if since:
+        where, params = f"{where} AND created_at >= ?", [since]
+    sql = f"SELECT kill_reason, COUNT(*) AS n FROM signals WHERE {where} GROUP BY kill_reason"
+    counts: dict[str | None, int] = {row["kill_reason"]: row["n"] for row in store.query(sql, params)}
+    sql = f"SELECT score_detail FROM signals WHERE {where} AND kill_reason = 'score_below_threshold'"
+    vetoed = sum(
+        1
+        for row in store.query(sql + " AND score_detail LIKE '%\"vetoed\"%'", params)
+        if isinstance(row["score_detail"], dict) and row["score_detail"].get("vetoed") is True
+    )
+    if vetoed:
+        counts["score_below_threshold"] -= vetoed
+        counts["vetoed"] = vetoed
+    order = list(_CANDIDATE_KILLS)
+    ranked = sorted(
+        ((code, n) for code, n in counts.items() if n),
+        key=lambda kv: (order.index(kv[0]) if kv[0] in order else len(order), -kv[1]),
+    )
+    return " · ".join(
+        f"{n:,} {_CANDIDATE_KILLS.get(code or '') or kill_label(code) or 'no reason recorded'}"
+        for code, n in ranked
+    )
+
+
 def cmd_stats(args: argparse.Namespace) -> int:
     from .web.app import overview
 
@@ -661,6 +702,7 @@ def cmd_stats(args: argparse.Namespace) -> int:
     store = _open_store(settings)
     try:
         data = overview(store, settings, None, args.window)
+        killed_as = "" if args.json else _killed_candidates(store, data["window"]["since"])
     finally:
         store.close()
     if args.json:
@@ -675,10 +717,13 @@ def cmd_stats(args: argparse.Namespace) -> int:
         + f" · kept {funnel['kept']:,} · unreadable {funnel['unparsed']:,} · errors {funnel['errors']:,}"
     )
     sig = funnel["signals"]
+    waiting = f" · not yet scored {sig['new']:,}" if sig.get("new") else ""
     out(
-        f"candidates {sig['total']:,} · below the threshold {sig.get('killed', 0):,} · passed {sig.get('passed', 0) + sig.get('briefed', 0):,}"
+        f"candidates {sig['total']:,} · killed {sig.get('killed', 0):,}{waiting} · passed {sig.get('passed', 0) + sig.get('briefed', 0):,}"
         f" · suppressed duplicates {sig.get('suppressed', 0):,} · briefs sent {funnel['alerts']['delivered']:,} of {funnel['alerts']['total']:,}"
     )
+    if killed_as:
+        out(f"killed candidates: {killed_as}")
     out("")
     rows = []
     for s in data["sources"]:

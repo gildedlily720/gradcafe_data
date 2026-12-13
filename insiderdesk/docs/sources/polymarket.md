@@ -947,8 +947,9 @@ Rules for the Data API key:
   does to WHALE TRACKER: under the window, fills and clusters reach the desk that much later but
   are still read (section 6.2); above the window, if the activity feed is that far behind, no poll
   reaches its fills.
-* On `429` or `503` honour `Retry-After` (neither was ever seen). `http.py` already retries
-  429/500/502/503/504.
+* On `503` honour `Retry-After` (neither a `429` nor a `503` was ever seen): `http.py` retries
+  500, 502, 503 and 504. A `429` is not retried: `http.py` pauses the host at once for its
+  `Retry-After` or 120 seconds, whichever is longer (at most an hour), as section 11.3 says.
 
 ### 6.9 Request budget of the whole design
 

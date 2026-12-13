@@ -36,7 +36,7 @@ const SETTINGS = {
   min_usd: ["Smallest amount", usd],
   poll_seconds: ["Checks the feed every", interval],
   cluster_days: ["Cluster window", days],
-  backfill_days: ["History loaded at start", days],
+  backfill_days: ["Reports read back, by filing date", days],
   max_reports_per_source: ["Reports read per check", int],
   edgar_open: ["EDGAR accepting filings now", (v) => (v ? "yes" : "no")],
   next_open: ["EDGAR next opens", (v) => etStamp(v)],

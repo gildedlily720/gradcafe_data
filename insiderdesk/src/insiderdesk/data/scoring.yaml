@@ -95,7 +95,7 @@ congress_trade:
     spouse: 0
     child: 0
   option: 5                     # a call option bought: a leveraged bet on a rise (not a put, not an option sold)
-  insider_overlap: 10           # an insider at the issuer bought on the open market within 30 days (buy side only: a purchase, or a put sold)
+  insider_overlap: 10           # an insider at the issuer made an open-market purchase within 30 days that FORM 4 WATCH kept (buy side only: a purchase, or a put sold)
 
 # ------------------------------------------------------------------------------------------------
 # WHALE TRACKER: at least WHALE_MIN_WALLETS of the tracked wallets bought the same outcome of the

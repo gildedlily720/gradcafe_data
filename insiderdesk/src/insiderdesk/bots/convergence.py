@@ -3,6 +3,9 @@
 Scores every signal that survived a source bot's hard filter (0-100, rubric in
 ``data/scoring.yaml``) and decides its fate:
 
+* cannot be scored (gathering its evidence or scoring it raises) -> killed (``score_error``),
+  counted as an error and never briefed; scored again when its bot refreshes it or new evidence
+  flags it
 * below the threshold            -> killed (``score_below_threshold``)
 * published too long ago, or loaded as startup context -> killed (``stale_at_first_sight``)
 * same subject already briefed inside the cool-down (counted from when the signal was first

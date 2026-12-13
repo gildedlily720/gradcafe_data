@@ -75,11 +75,14 @@ the hits that were kept.
 
 `tests/fixtures/sec/real/` holds 18 real EDGAR documents copied from public GitHub mirrors (each
 subfolder is named after its source). None was fetched from `sec.gov` by this project, so they are
-not a live check: they show what real files looked like when someone else downloaded them. The
-folder is not this client's (tests of the Form 4 parser are to be written against it), and
-nothing in it was changed. This client was run over it on 2026-12-13, and `tests/test_edgar.py`
-keeps minimal copies of the instructive cases, cut from the originals line by line with their
-tabs and spacing.
+not a live check: they show what real files looked like when someone else downloaded them.
+Nothing in the folder was changed. `tests/test_form4_real.py` runs the Form 4 code over every file
+in it: `parse_form4` and the role and name helpers (every field and role class against values a
+person read off the raw text), the kill rules (`form4_rules.evaluate`, against the verdict of every
+row and filing, stated before the code was run) and `parse_submission`. A case where the code
+disagrees with a document would be marked `xfail(strict=True)`; none is. This client was also run
+over the folder on 2026-12-13, and `tests/test_edgar.py` keeps minimal copies of the instructive
+cases, cut from the originals line by line with their tabs and spacing.
 
 | Files | What they are | Result |
 |---|---|---|
@@ -141,9 +144,9 @@ What insiderdesk does with that, all of it in `insiderdesk.http.Http` rather tha
 - Without it, **no request is sent to any `sec.gov` host**: `Http` raises `ConfigurationError`
   first, and the client lets that propagate. This covers `efts.sec.gov` and `data.sec.gov` too.
 - All `sec.gov` hosts share one pace of **4 requests a second**, under SEC's ceiling of 10.
-- A refusal pauses every `sec.gov` host for 11 minutes (`HostBlocked`): a `403` at once, a `429`
-  once the HTTP layer's own spaced retries are used up. The client adds no retry of its own and
-  never changes its identity.
+- A refusal pauses every `sec.gov` host for 11 minutes (`HostBlocked`): a `403` or a `429`, at
+  once; the HTTP layer does not retry a `429`, and a longer `Retry-After` on it lengthens the
+  pause (at most an hour). The client adds no retry of its own and never changes its identity.
 - No request of the client is conditional: the two verified hosts sent no validators, and
   `www.sec.gov` has not been checked live (another project's recording shows `ETag` and
   `Last-Modified` on an archive file: section 0.3, section 9).
@@ -573,7 +576,7 @@ Consequences in the client:
 | Situation | What the caller sees |
 |---|---|
 | No `SEC_USER_AGENT` | `ConfigurationError` from `Http`, before any request |
-| `403`, or a `429` that outlasts the HTTP layer's retries | `HostBlocked` from `Http`; all `sec.gov` hosts pause for 11 minutes |
+| `403` or `429` (neither is retried) | `HostBlocked` from `Http` at once; all `sec.gov` hosts pause for 11 minutes, or for as long as a `429`'s `Retry-After` asks, at most an hour |
 | Network failure, `5xx` after retries | `HTTPError` from `Http` |
 | Unknown filing (404), unknown CIK (404) | `EdgarError` with `.url` and `.status == 404`; the host is not penalised |
 | A body that is not what the endpoint should return (an HTML notice instead of a feed, EFTS's error object, a submission without header or XML, a document about another CIK or accession) | `EdgarError` with `.url` |
