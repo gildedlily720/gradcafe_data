@@ -66,6 +66,7 @@ from ..models import (
     Signal,
     Transaction,
 )
+from ..scoring.evidence import mark_overlap_rescore
 from ..sectors import SECTORS, sector_for_sic
 from ..sources import legislators
 from ..sources.legislators import MATCH_AMBIGUOUS, MATCH_SITTING, MATCH_UNKNOWN, Member, MemberMatch, Roster
@@ -453,6 +454,7 @@ class _Tally:
     kept: int = 0
     history: int = 0
     failed: int = 0  # stored as a placeholder because the report could not be read
+    history_failed: int = 0  # the same for a report that is history (not counted in the errors)
     unmatched: int = 0  # stored as a placeholder because the roster cannot place the filer yet
     unconfirmed: int = 0  # stored as a placeholder because the roster's answer is provisional
     behind: int = 0  # stored as a placeholder because the roster is older than the filing date allows
@@ -460,7 +462,7 @@ class _Tally:
     held: int = 0  # placeholders not read again in this pass (see CongressRadar._hold)
     left: int = 0  # beyond the per-pass cap
 
-    def count(self, waiting_for: object) -> None:
+    def count(self, waiting_for: object, *, history: bool = False) -> None:
         """Count one placeholder by what it waits for."""
         if waiting_for == WAIT_FILER:
             self.unmatched += 1
@@ -470,6 +472,8 @@ class _Tally:
             self.behind += 1
         elif waiting_for == WAIT_REFERENCE:
             self.waiting += 1
+        elif history:
+            self.history_failed += 1
         else:
             self.failed += 1
 
@@ -481,6 +485,8 @@ class _Tally:
             parts.append(f"{self.history} older stored as history")
         if self.failed:
             parts.append(f"{self.failed} could not be read (asked for again later)")
+        if self.history_failed:
+            parts.append(f"{self.history_failed} older could not be read (asked for again later)")
         if self.unmatched:
             parts.append(f"{self.unmatched} filed by someone the roster does not know yet")
         if self.unconfirmed:
@@ -1139,12 +1145,37 @@ class CongressRadar(Bot):
 
     def _save(self, run: _Run, tally: _Tally, filing: Filing, signals: list[Signal]) -> None:
         """Store one filing and emit its signals. Counted in the funnel once: when the filing is
-        new (or replaces a placeholder) and is not history."""
-        filing_id, created = self.store.save_filing(filing)
+        new (or replaces a placeholder) and is not history.
+
+        The filing, its signals and the re-score flags are written in one transaction: when a write
+        fails none of them is on file, so the report is read again in a later pass, whole, instead
+        of staying on file with some of its signals missing."""
+        window = timedelta(days=max(0, int(self.settings.congress_cluster_days)))
+        emitted = 0
+        with self.store.atomic():
+            filing_id, created = self.store.save_filing(filing)
+            if created and filing.disposition != ERROR:
+                for signal in signals:
+                    signal.filing_ids = [filing_id]
+                    signal_id, new = self.store.upsert_signal(signal)
+                    if not new:
+                        continue
+                    emitted += 1
+                    traded = parse_date(signal.event_time)
+                    self.store.mark_rescore(
+                        KIND_CONGRESS_TRADE,
+                        signal.subject,
+                        since=(traded - window).isoformat() if traded else None,
+                        exclude_id=signal_id,
+                    )
+                mark_overlap_rescore(self.store, filing)  # insider buys this report's buys corroborate
         run.saved += 1
         if filing.disposition == ERROR:
-            run.stats.errors += 1
-            tally.count(filing.payload.get("waiting_for"))
+            # A placeholder of history stays out of the errors as it stays out of the funnel (the
+            # bot contract; FORM 4 WATCH does the same): it would count again on every retry.
+            if not filing.is_backfill:
+                run.stats.errors += 1
+            tally.count(filing.payload.get("waiting_for"), history=filing.is_backfill)
             return
         if not created:
             return  # already on file from another pass: the stored copy stands
@@ -1155,20 +1186,7 @@ class CongressRadar(Bot):
             tally.new += 1
             if filing.disposition == KEPT:
                 tally.kept += 1
-        window = timedelta(days=max(0, int(self.settings.congress_cluster_days)))
-        for signal in signals:
-            signal.filing_ids = [filing_id]
-            signal_id, new = self.store.upsert_signal(signal)
-            if not new:
-                continue
-            run.stats.signals += 1
-            traded = parse_date(signal.event_time)
-            self.store.mark_rescore(
-                KIND_CONGRESS_TRADE,
-                signal.subject,
-                since=(traded - window).isoformat() if traded else None,
-                exclude_id=signal_id,
-            )
+        run.stats.signals += emitted
 
     # -- from a report to records ------------------------------------------------------------------
     async def _read(

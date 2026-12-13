@@ -3,6 +3,8 @@ break a Discord channel."""
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from factories import ARMED_SERVICES_MATCH, as_row, congress_signal, insider_signal, wallet, whale_signal
@@ -48,6 +50,22 @@ def test_insider_brief_is_five_lines_with_size_price_and_filing_link():
     assert (
         lines[4]
         == "FILING: <https://www.sec.gov/Archives/edgar/data/999001/000099900126000010/0000999001-26-000010-index.htm>"
+    )
+
+
+def test_insider_brief_shows_the_first_and_last_trade_when_they_differ():
+    signal = insider_signal(
+        rows=2,
+        first_tx_date="2026-11-30",
+        event_time="2026-12-10",
+        published_at="2026-12-11T21:31:00Z",
+        late=True,
+        business_days_to_file=9,
+    )
+    lines = build_brief(scored(signal)).split("\n")
+    assert "-10 filed late (9 business days after the purchase of 2026-11-30; 2 allowed)" in lines[3]
+    assert lines[3].endswith(
+        "| traded 2026-11-30 to 2026-12-10, filed 2026-12-11 16:31 ET (9 business days after the first trade)"
     )
 
 
@@ -278,3 +296,34 @@ def test_outside_text_cannot_reverse_the_line_or_reach_the_terminal():
     assert not any(ch in cleaned for ch in "\u202e\u2066\x1b\n\x85\x00")
     assert "Will it rain" in cleaned and "red" in cleaned and "second line" in cleaned
     assert "\n" not in cleaned  # one brief line stays one line
+
+
+def test_a_sub_cent_share_price_is_never_shown_as_zero():
+    # An OTC purchase at $0.0045 a share: "@ $0.00 avg" and "paid $0.00 a share" would be false.
+    lines = build_brief(scored(insider_signal(amount=270_000, shares=60_000_000, price=0.0045))).split("\n")
+    assert lines[2] == "SIZE: $270,000 - 60,000,000 sh @ $0.0045 avg (open market, code P)"
+    assert "-10 paid $0.0045 a share (under $1)" in lines[3]
+    # Half a cent is not a cent: rounding to two decimals would double the price.
+    half_cent = build_brief(scored(insider_signal(amount=50_000, shares=10_000_000, price=0.005)))
+    assert "@ $0.005 avg" in half_cent and "$0.01" not in half_cent
+    ref = {"date": "2026-12-03", "close": 0.0072, "last": 0.0081, "source": "yahoo"}
+    line = build_brief(scored(congress_signal(ref_price=ref))).split("\n")[2]
+    assert "entry ref $0.0072 close on 2026-12-03, last $0.0081 (+12.5%)" in line
+
+
+def test_a_broken_number_reads_as_missing_and_never_stops_the_brief():
+    # A feed served a size of 1E+999, which is float infinity: the brief says n/a, never "$inf",
+    # and BRIEF does not fail on it.
+    inf, nan = float("inf"), float("nan")
+    whale = whale_signal()
+    whale.amount_usd, whale.quantity = inf, inf
+    lines = build_brief(scored(whale)).split("\n")
+    assert lines[2] == "SIZE: n/a net buying - n/a shares @ 0.550 avg; now 0.550 bid / 0.560 ask"
+    assert "n/a net buying combined" in lines[3]
+    insider = insider_signal(holding_increase_pct=inf)
+    insider.amount_usd, insider.quantity, insider.entry_price = nan, inf, nan
+    size = build_brief(scored(insider)).split("\n")[2]
+    assert size == "SIZE: n/a - n/a sh @ n/a avg (open market, code P)"
+    whale = whale_signal(price=nan, price_now={"best_bid": inf, "best_ask": nan})
+    text = build_brief(scored(whale)) + "\n" + build_brief(scored(insider))
+    assert not re.search(r"\b(?:inf|nan)\b", text, re.IGNORECASE), text

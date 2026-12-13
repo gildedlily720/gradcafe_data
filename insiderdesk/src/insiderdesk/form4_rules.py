@@ -47,6 +47,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import date
 from typing import Any, NamedTuple
 
 from .models import (
@@ -851,22 +852,43 @@ def _holding_change(doc: Form4Doc, kept: list[Form4Row]) -> tuple[float | None, 
     return after, None, True
 
 
-def _business_days_to_file(last_tx_date: str | None, ctx: Form4Context) -> int | None:
-    """Business days from the latest kept transaction to the filing date, or None when either
-    date is unknown or the transaction date is after the filing date (the dates contradict each
-    other). The filing date is EDGAR's own when the feed gives it, else the US Eastern day of the
-    acceptance time; a stamp at exactly midnight UTC is this project's way of saying "only the
-    date is known" and already names the day (the store reads it the same way)."""
-    traded = parse_date(last_tx_date)
+def _filing_day(ctx: Form4Context) -> date | None:
+    """EDGAR's own filing date when the feed gives it, else the US Eastern day of the acceptance
+    time; a stamp at exactly midnight UTC is this project's way of saying "only the date is known"
+    and already names the day (the store reads it the same way)."""
     filed = parse_date(ctx.filed_date)
     if filed is None:
         accepted = parse_iso(ctx.accepted_at)
         if accepted is not None:
             date_only = (accepted.hour, accepted.minute, accepted.second) == (0, 0, 0)
             filed = accepted.date() if date_only else to_eastern(accepted).date()
+    return filed
+
+
+def _business_days_to_file(tx_date: str | None, filed: date | None) -> int | None:
+    """Business days from one transaction to the filing day, or None when either date is unknown
+    or the transaction is dated after the filing (the dates contradict each other)."""
+    traded = parse_date(tx_date)
     if traded is None or filed is None or traded > filed:
         return None
     return business_days_between(traded, filed)
+
+
+def _timeliness(kept: list[Form4Row], ctx: Form4Context) -> tuple[int | None, bool | None]:
+    """Business days from the earliest kept purchase to the filing day, and whether the filing was
+    late. Section 16(a) gives every transaction its own two business days, so one late purchase
+    makes the filing late however recent the others are. Timely needs every kept purchase dated,
+    on or before the filing day and within the limit, and no "L" (late) mark from the filer: the
+    mark alone never makes a filing late, but it does stop a timely verdict. Otherwise None."""
+    filed = _filing_day(ctx)
+    lags = [_business_days_to_file(row.tx_date, filed) for row in kept]
+    known = [lag for lag in lags if lag is not None]
+    days = max(known, default=None)  # the earliest purchase that is not dated after the filing
+    if days is not None and days > LATE_AFTER_BUSINESS_DAYS:
+        return days, True
+    if known and len(known) == len(lags) and not any(row.timeliness == "L" for row in kept):
+        return days, False
+    return days, None
 
 
 def _form_type(doc: Form4Doc, ctx: Form4Context) -> str:
@@ -985,7 +1007,7 @@ def evaluate(doc: Form4Doc, ctx: Form4Context, *, min_usd: float) -> Evaluation:
     dates = sorted(row.tx_date for row in kept if row.tx_date)
     last_date = dates[-1] if dates else None
     shares_after, increase_pct, new_position = _holding_change(doc, kept)
-    days_to_file = _business_days_to_file(last_date, ctx)
+    days_to_file, late = _timeliness(kept, ctx)
     others = len(doc.owners) - 1
     details: dict[str, Any] = {
         "issuer_cik": doc.issuer_cik,
@@ -1002,7 +1024,7 @@ def evaluate(doc: Form4Doc, ctx: Form4Context, *, min_usd: float) -> Evaluation:
         "holding_increase_pct": increase_pct,
         "new_position": new_position,
         "business_days_to_file": days_to_file,
-        "late": None if days_to_file is None else days_to_file > LATE_AFTER_BUSINESS_DAYS,
+        "late": late,
         "footnote_flags": footnote_flags,
         "sic": ctx.sic,
         "sector": ctx.sector or sector_for_sic(ctx.sic),

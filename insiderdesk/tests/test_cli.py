@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -414,3 +415,63 @@ def test_signals_says_when_history_signals_are_hidden(env, capsys):
     assert "ACME" in call(capsys, "signals", "--backfill")[1]
     assert "no signals match these filters" in call(capsys, "signals", "--status", "briefed")[1]
     assert "no signals match these filters" in call(capsys, "signals", "--status", "briefed", "--backfill")[1]
+
+
+def test_explain_numbers_rows_as_the_report_does_and_marks_the_signal_row(env, capsys):
+    """A Senate report numbers its rows in reverse, so the listing order (``seq``) is not the
+    report's own number. The rows table shows the report's number, the one the signal's key and
+    "Report X, row N" name, and marks the signal's row."""
+    from factories import congress_signal
+    from insiderdesk.models import DIR_SELL, KEPT, SRC_SENATE, Filing, Transaction
+
+    uuid = "5a3b1e00-0000-4000-8000-000000000001"
+
+    def row(seq: int, number: str, ticker: str, tx_code: str, tx_date: str) -> Transaction:
+        return Transaction(seq=seq, tx_code=tx_code, direction=DIR_SELL, disposition=KEPT, ticker=ticker,
+                           tx_date=tx_date, amount_min=15_001, amount_max=50_000, details={"row": number})  # fmt: skip
+
+    store = Store(env)
+    filing_id, _ = store.save_filing(
+        Filing(
+            source=SRC_SENATE,
+            ext_id=uuid,
+            url=f"https://efdsearch.senate.gov/search/view/ptr/{uuid}/",
+            actor="Sen. Example",
+            disposition=KEPT,
+            form_type="PTR",
+            published_at="2026-05-20T15:00:00Z",
+            payload={"filing_date": "2026-05-20"},
+            transactions=[
+                row(1, "2", "ACME", "sale_full", "2026-05-04"),
+                row(2, "1", "SMPLB", "sale_partial", "2026-04-27"),
+            ],
+        )
+    )
+    signal = congress_signal(doc_id=uuid, row="2", ticker="ACME", direction=DIR_SELL, event_time="2026-05-04")
+    signal.key, signal.filing_ids = f"{SRC_SENATE}:{uuid}:2", [filing_id]
+    signal_id, _ = store.upsert_signal(signal)
+    store.close()
+
+    code, out = call(capsys, "explain", str(signal_id))
+    rows = out.split(f"filing {uuid}")[1].splitlines()
+    mine = next(line for line in rows if " ACME " in line)
+    other = next(line for line in rows if " SMPLB " in line)
+    assert code == 0 and mine.split()[0] == "2" and mine.rstrip().endswith("this signal's row")
+    assert other.split()[0] == "1" and "this signal's row" not in other
+    data = json.loads(call(capsys, "explain", str(signal_id), "--json")[1])
+    assert [r["row"] for r in data["filings"][0]["rows"]] == ["2", "1"]
+
+
+def test_a_broken_number_never_prints_as_inf(env, capsys):
+    """A size or price that is not a finite number reads as missing ("n/a"), never "$inf"."""
+    from factories import whale_signal
+
+    signal = whale_signal()
+    signal.amount_usd = signal.quantity = signal.entry_price = float("inf")
+    store = Store(env)
+    signal_id, _ = store.upsert_signal(signal)
+    store.close()
+    listed = call(capsys, "signals")[1]
+    explained = call(capsys, "explain", str(signal_id))[1]
+    assert "Whale cluster" in listed and "size n/a" in explained
+    assert not re.search(r"\b(?:inf|nan)\b", listed + explained, re.IGNORECASE), listed + explained

@@ -38,8 +38,9 @@ cannot drift from the code.
    - the same subject was already briefed inside `alert_cooldown_hours` (24) and this signal is
      not at least `realert_min_gain` (10) points stronger: suppressed (`duplicate_recent_alert`);
    - otherwise it passes, and BRIEF sends the five-line message exactly once.
-5. **When new evidence arrives the signal is re-scored.** A director's purchase that died alone
-   can pass a week later when two more insiders file.
+5. **When new evidence arrives the signal is re-scored**, from either source: an insider purchase
+   filed after a congressional buy of the same ticker sends that buy back to be scored, and the
+   reverse. A director's purchase that died alone can pass a week later when two more insiders file.
 
 ## Insider buys (FORM 4 WATCH)
 
@@ -50,8 +51,8 @@ cannot drift from the code.
 | role | 0 to 25 | CEO 25; CFO, chair, president, COO 20; other officer 14; director 10; 10% owner 5 |
 | cluster | 15 / 25 / 30 | 2 / 3 / 4 or more distinct insiders bought the issuer within `FORM4_CLUSTER_DAYS` (14) either side; a co-buyer counts from $25K; joint filers of one purchase count once |
 | conviction | 3 / 5 / 8 | the purchase raised the reported holding by 10% / 25% / 100%; a first reported position scores 8 |
-| timely | 5 | filed within the two business days Section 16 allows |
-| late | -10 | filed later than that: the news is older than it looks |
+| timely | 5 | every purchase on the form was filed within the two business days Section 16 allows |
+| late | -10 | at least one purchase was filed later than that (each has its own deadline): the news is older than it looks |
 | congress overlap | 5 | a member of Congress disclosed buying the same ticker in the previous 45 days |
 | congress committee overlap | 10 | ... and that member sits on a committee with jurisdiction over the issuer's sector (replaces the 5) |
 | entity owner | -15 | the buyer is a fund or company rather than a person |

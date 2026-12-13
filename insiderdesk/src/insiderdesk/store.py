@@ -304,6 +304,34 @@ def _nearest_rank(values: Sequence[Any], p: float) -> Any:
     return values[min(n - 1, max(0, math.ceil(p * n) - 1))]
 
 
+# A row killed as the repeat of a trade stored from the other report of an amendment pair: the
+# disclosure lag counts that trade once, from the row that was not killed for it.
+AMENDMENT_REPEATS = frozenset({"ptr_amendment_duplicate", "f4_amendment_duplicate"})
+
+
+def _from_amendment(form_type: str | None, payload: dict[str, Any], details: Any) -> bool:
+    """Whether a row restates an earlier report: the listing numbered its report as an amendment
+    (Senate), the report printed "Amended" under the row (House), or the filing is a Form 4/A."""
+    amendment = payload.get("amendment")
+    if isinstance(amendment, int) and not isinstance(amendment, bool) and amendment > 0:
+        return True
+    status = details.get("filing_status") if isinstance(details, dict) else None
+    return form_type == "4/A" or (isinstance(status, str) and status.strip().lower() == "amended")
+
+
+def _amended_report_day(payload: dict[str, Any], filed: date) -> date | None:
+    """The date of the report an amendment amends, when the source gave it: a Senate amendment's
+    heading names it (``report_date``), else the listing's link does (``link_date``). A date after
+    the amendment's own filing day cannot be the original's."""
+    extra = payload.get("source_extra")
+    for key in ("report_date", "link_date"):
+        value = extra.get(key) if isinstance(extra, dict) else None
+        day = parse_date(value) if isinstance(value, str) else None
+        if day is not None and day <= filed:
+            return day
+    return None
+
+
 def _filing_day(stamp: str | None) -> date | None:
     """The US Eastern calendar day of a publication stamp. A stamp at exactly midnight UTC is the
     convention for "only the date is known" and already names the day."""
@@ -388,10 +416,41 @@ class Store:
 
     @contextmanager
     def tx(self):
-        """A write transaction on this thread's connection (commit on success, rollback on error)."""
+        """A write transaction on this thread's connection (commit on success, rollback on error).
+        Inside :meth:`atomic` it is a savepoint instead: undone on its own error, committed only
+        with the whole block."""
         conn = self.conn
-        with conn:
+        if not getattr(self._local, "atomic", False):
+            with conn:
+                yield conn
+            return
+        conn.execute("SAVEPOINT tx")
+        try:
             yield conn
+        except BaseException:
+            if conn.in_transaction:  # an error SQLite answered with a full rollback left no savepoint
+                conn.execute("ROLLBACK TO tx")
+                conn.execute("RELEASE tx")
+            raise
+        conn.execute("RELEASE tx")
+
+    @contextmanager
+    def atomic(self):
+        """One transaction around several writes on this thread's connection, such as a filing and
+        its signals: all of them are committed at the end, or none on an error. Nothing inside may
+        ``await``: the bots on the event loop share this connection."""
+        conn = self.conn
+        if getattr(self._local, "atomic", False):
+            yield conn  # already inside one: part of it
+            return
+        self._local.atomic = True
+        try:
+            with conn:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                yield conn
+        finally:
+            self._local.atomic = False
 
     # -- generic access --------------------------------------------------------------------------
     def query(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> list[dict[str, Any]]:
@@ -880,14 +939,33 @@ class Store:
         )
 
     def mark_rescore(
-        self, kind: str, subject: str, *, since: str | None = None, exclude_id: int | None = None
+        self,
+        kind: str,
+        subject: str,
+        *,
+        since: str | None = None,
+        exclude_id: int | None = None,
+        direction: str | None = None,
+        event_since: str | None = None,
+        event_until: str | None = None,
     ) -> int:
-        """Flag earlier signals on the same subject for re-scoring (their cluster context changed)."""
+        """Flag earlier signals on the same subject for re-scoring (their evidence changed).
+        ``since`` bounds when they were published; ``event_since`` / ``event_until`` bound their
+        event date, inclusive (a signal without one is left alone); ``direction`` their side."""
         sql = "UPDATE signals SET rescore = 1 WHERE kind = ? AND subject = ?"
         params: list[Any] = [kind, subject]
         if since:
             sql += " AND COALESCE(published_at, created_at) >= ?"
             params.append(since)
+        if direction:
+            sql += " AND direction = ?"
+            params.append(direction)
+        if event_since:
+            sql += " AND event_time >= ?"
+            params.append(event_since)
+        if event_until:
+            sql += " AND event_time <= ?"
+            params.append(event_until)
         if exclude_id is not None:
             sql += " AND id != ?"
             params.append(exclude_id)
@@ -1275,9 +1353,17 @@ class Store:
         A row dated after its own report is an error in the source document: it is counted in
         ``negative`` and left out of the distribution. With ``limit_days`` (45 for Congress) the
         number and share of rows disclosed later than the limit are reported too.
+
+        An amendment restates trades that were disclosed before, so its rows count from the date
+        of the report it amends when the source gives it (a Senate amendment does), and a trade
+        dated after that report from the amendment's own date. A row from an amendment whose
+        original date is not on file (a House row marked "Amended", a Form 4/A), and a row killed
+        as the repeat of a trade stored from the other report of an amendment pair, are left out
+        and counted in ``amended_left_out``.
         """
         sql = (
-            "SELECT t.tx_date AS tx_date, f.published_at AS published_at, f.payload AS payload "
+            "SELECT t.tx_date AS tx_date, t.kill_reason AS kill_reason, t.details AS details, "
+            "f.published_at AS published_at, f.payload AS payload, f.form_type AS form_type "
             "FROM transactions t JOIN filings f ON f.id = t.filing_id "
             "WHERE t.source = ? AND t.tx_date IS NOT NULL AND f.published_at IS NOT NULL"
         )
@@ -1286,13 +1372,23 @@ class Store:
             sql += " AND f.published_at >= ?"
             params.append(since)
         lags: list[int] = []
-        negative = 0
+        negative = left_out = 0
         for r in self.query(sql, params):
             traded = parse_date(r["tx_date"])
             payload = r["payload"] if isinstance(r["payload"], dict) else {}
             filed = parse_date(payload.get("filing_date")) or _filing_day(r["published_at"])
             if traded is None or filed is None:
                 continue
+            if r["kill_reason"] in AMENDMENT_REPEATS:
+                left_out += 1
+                continue
+            if _from_amendment(r["form_type"], payload, r["details"]):
+                original = _amended_report_day(payload, filed)
+                if original is None:
+                    left_out += 1
+                    continue
+                if traded <= original:
+                    filed = original
             lag = (filed - traded).days
             if lag < 0:
                 negative += 1
@@ -1310,6 +1406,7 @@ class Store:
             "p90": _nearest_rank(lags, 0.9),
             "max": lags[-1],
             "negative": negative,
+            "amended_left_out": left_out,
         }
         if limit_days is not None:
             over = sum(1 for lag in lags if lag > limit_days)

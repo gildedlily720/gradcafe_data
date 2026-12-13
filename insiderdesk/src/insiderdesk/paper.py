@@ -4,12 +4,15 @@ Every alert gets one hypothetical position of ``PAPER_STAKE_USD``. The rules are
 and are the same for every alert, so the result cannot be flattered after the fact:
 
 * **Stocks** (insider buys, congressional *purchases*): enter at the close of the first regular
-  session a reader of the brief could still trade - the alert's own day when it arrived by
-  15:45 ET, otherwise the next session. The insider's own price, or the close on the day of the
+  session a reader of the brief could still trade - the alert's own day when it arrived at least
+  15 minutes before that day's close (by 15:45 ET, or by 12:45 ET on the NYSE's 13:00 early-close
+  days), otherwise the next session. The insider's own price, or the close on the day of the
   trade, is not a price anyone reading a filing could have got.
 * **Exit** at the first close ``PAPER_HOLD_DAYS`` calendar days after entry (default 90). Until
   then the position is marked at the latest regular-session price.
-* **Benchmark**: the same dollars put into SPY at the same closes.
+* **Benchmark**: the same dollars put into SPY at the same closes. A closed position is compared
+  with SPY's own close on its exit day; while that is unknown (SPY could not be read when the
+  position closed) the comparison stays blank until a later refresh reads it.
 * **Congressional sales and option trades** are recorded as ``skipped``: the ledger is long-only
   and a PTR does not disclose strike or expiry.
 * **Prediction markets**: enter at the best ask when the ledger first sees the alert, mark at the
@@ -17,8 +20,10 @@ and are the same for every alert, so the result cannot be flattered after the fa
 * No fees, no dividends, no leverage, no compounding.
 
 Prices come from the optional, unofficial quote helper (``PRICE_PROVIDER``); with it switched off
-stock positions simply stay ``pending``. Entry prices are re-read from the price series on every
-refresh, so a later stock split cannot distort the result.
+stock positions stay ``pending`` with that reason, and the give-up clock (``GIVE_UP_DAYS``) runs
+only while prices are on, so they still enter at their own first close once prices are switched
+on. Entry prices are re-read from the price series on every refresh, so a later stock split
+cannot distort the result.
 """
 
 from __future__ import annotations
@@ -33,7 +38,7 @@ from .http import Http
 from .models import DIR_BUY, KIND_CONGRESS_TRADE, KIND_INSIDER_BUY, KIND_WHALE_CLUSTER
 from .sources import prices
 from .store import Store
-from .timeutil import eastern_to_utc_iso, iso, parse_date, parse_iso, to_eastern, utcnow
+from .timeutil import iso, nyse_close_at, parse_date, parse_iso, to_eastern, utcnow
 
 log = logging.getLogger("insiderdesk.paper")
 
@@ -42,10 +47,11 @@ VENUE_POLYMARKET = "polymarket"
 PENDING, OPEN, CLOSED, SKIPPED = "pending", "open", "closed", "skipped"
 
 BENCHMARK = "SPY"
-SESSION_CLOSE = time(16, 0)
-ENTRY_CUTOFF = time(15, 45)  # an alert later than this enters at the next session's close
+ENTRY_MARGIN = timedelta(minutes=15)  # an alert closer than this to a close enters at the next close
 SETTLE_AFTER = time(16, 15)  # a daily bar counts as final from this time on
 GIVE_UP_DAYS = 10  # a position that still cannot be priced after this long is recorded as skipped
+NO_PRICE_SOURCE = "no price source (PRICE_PROVIDER=none)"
+PRICES_ON_KEY = "paper_prices_on_since"  # store kv: when stock prices were last switched on
 REFRESH_SECONDS = 900.0
 HISTORY_PAD_DAYS = 7
 
@@ -60,19 +66,23 @@ Settlement = Callable[[Http, str, str], Awaitable[float | None]]
 def entry_session(alerted_at: datetime) -> date:
     """The first calendar day whose regular session a reader of the alert could still trade."""
     local = to_eastern(alerted_at)
-    return local.date() if local.time() <= ENTRY_CUTOFF else local.date() + timedelta(days=1)
+    day = local.date()
+    return day if local <= nyse_close_at(day) - ENTRY_MARGIN else day + timedelta(days=1)
 
 
 def is_final(day: str, now: datetime) -> bool:
-    """A daily bar is final once its session has closed (plus a settling margin)."""
+    """A daily bar is final once its session has closed (plus a settling margin).
+
+    Early-close days wait for 16:15 too: that is after any close, so a bar is never taken as final
+    while its session may still be trading."""
     d = date.fromisoformat(day)
     local = to_eastern(now)
     return d < local.date() or (d == local.date() and local.time() >= SETTLE_AFTER)
 
 
 def close_stamp(day: str) -> str:
-    """UTC timestamp of the 16:00 ET close of ``day``."""
-    return eastern_to_utc_iso(datetime.combine(date.fromisoformat(day), SESSION_CLOSE))
+    """UTC timestamp of the close of ``day`` (16:00 ET, or 13:00 ET on an early-close day)."""
+    return iso(nyse_close_at(date.fromisoformat(day)))
 
 
 def session_day(stamp: str | None) -> str | None:
@@ -117,6 +127,7 @@ def position_view(p: dict[str, Any]) -> dict[str, Any]:
         value = round(float(p["quantity"]) * float(price), 2)
         pnl = round(value - stake, 2)
         ret = round(100.0 * pnl / stake, 2) if stake else None
+        # For a closed position benchmark_last is SPY's close on the exit day, or None until known.
         if p.get("benchmark_entry") and p.get("benchmark_last") is not None:
             bench_ret = round(100.0 * (float(p["benchmark_last"]) / float(p["benchmark_entry"]) - 1.0), 2)
     out.update(
@@ -226,27 +237,83 @@ class Ledger:
     # -- pricing -------------------------------------------------------------------------------------
     async def refresh(self) -> dict[str, int]:
         """Open rows for new alerts, then enter, mark and close positions. Returns what changed."""
-        out = {"opened": self.open_new(), "entered": 0, "marked": 0, "closed": 0, "skipped": 0, "errors": 0}
+        out = {"opened": self.open_new(), "entered": 0, "marked": 0, "closed": 0, "benchmarked": 0,
+               "skipped": 0, "errors": 0}  # fmt: skip
+        prices_on = self._prices_on_since()
         live = self.store.paper_positions(status=(PENDING, OPEN))
-        await self._refresh_equities([p for p in live if p["venue"] == VENUE_EQUITY], out)
+        equities = [p for p in live if p["venue"] == VENUE_EQUITY]
+        await self._refresh_equities(equities, self._closed_without_benchmark(), prices_on, out)
         await self._refresh_markets([p for p in live if p["venue"] == VENUE_POLYMARKET], out)
         return out
 
-    def _give_up(self, p: dict[str, Any], why: str, out: dict[str, int]) -> None:
-        """A pending position that cannot be priced: note why, and skip it once it is hopeless."""
-        alerted = parse_iso(p.get("alerted_at")) or self.now()
-        if p["status"] == PENDING and self.now() - alerted > timedelta(days=GIVE_UP_DAYS):
-            self.store.update_paper_position(p["id"], status=SKIPPED, note=f"never priced: {why}"[:300])
-            out["skipped"] += 1
-        elif (p.get("note") or "") != why[:300]:
+    def _prices_on_since(self) -> datetime | None:
+        """Since when stock prices have been on (kept in the store), or None while they are off."""
+        if self.settings.price_provider == "none":
+            if self.store.kv_get(PRICES_ON_KEY) is not None:
+                self.store.kv_delete(PRICES_ON_KEY)
+            return None
+        stored = self.store.kv_get(PRICES_ON_KEY)
+        since = parse_iso(stored) if isinstance(stored, str) else None
+        if since is None:
+            # Prices have just been switched on: "no price source" no longer applies to any position.
+            # An earlier version also gave stock positions up after ten days without one; they wait
+            # for their own entry close again, like any pending position.
+            self.store.execute(
+                "UPDATE paper_positions SET note = '' WHERE venue = ? AND status IN (?, ?) AND note = ?",
+                (VENUE_EQUITY, PENDING, OPEN, NO_PRICE_SOURCE),
+            )
+            self.store.execute(
+                "UPDATE paper_positions SET status = ?, note = '' WHERE status = ? AND venue = ? AND note = ?",
+                (PENDING, SKIPPED, VENUE_EQUITY, f"never priced: {NO_PRICE_SOURCE}"),
+            )
+            since = self.now()
+            self.store.kv_set(PRICES_ON_KEY, iso(since))
+        return since
+
+    def _closed_without_benchmark(self) -> list[dict[str, Any]]:
+        """Closed stock positions still missing SPY's entry or exit close (SPY could not be read when
+        they closed). Only their SPY twin is completed later; the stock leg stays as it closed."""
+        return self.store.query(
+            "SELECT p.*, a.created_at AS alerted_at FROM paper_positions p JOIN alerts a ON a.id = p.alert_id "
+            "WHERE p.status = ? AND p.venue = ? AND p.entry_at IS NOT NULL AND p.exit_at IS NOT NULL "
+            "AND (p.benchmark_entry IS NULL OR p.benchmark_last IS NULL) ORDER BY p.id",
+            (CLOSED, VENUE_EQUITY),
+        )
+
+    def _note(self, p: dict[str, Any], why: str) -> None:
+        if (p.get("note") or "") != why[:300]:
             self.store.update_paper_position(p["id"], note=why[:300])
 
-    async def _refresh_equities(self, positions: list[dict[str, Any]], out: dict[str, int]) -> None:
-        if not positions:
+    def _give_up(
+        self, p: dict[str, Any], why: str, out: dict[str, int], clock_from: datetime | None = None
+    ) -> None:
+        """A pending position that cannot be priced: note why, and skip it once it is hopeless.
+
+        The clock runs from the alert, or from ``clock_from`` when that is later (stock prices were
+        off until then, and a position cannot be priced without a source)."""
+        start = parse_iso(p.get("alerted_at")) or self.now()
+        if clock_from is not None and clock_from > start:
+            start = clock_from
+        if p["status"] == PENDING and self.now() - start > timedelta(days=GIVE_UP_DAYS):
+            self.store.update_paper_position(p["id"], status=SKIPPED, note=f"never priced: {why}"[:300])
+            out["skipped"] += 1
+        else:
+            self._note(p, why)
+
+    async def _refresh_equities(
+        self,
+        positions: list[dict[str, Any]],
+        unbenched: list[dict[str, Any]],
+        prices_on: datetime | None,
+        out: dict[str, int],
+    ) -> None:
+        if not positions and not unbenched:
             return
         if self.settings.price_provider == "none":
+            # No price source, so no give-up clock: pending positions wait and open ones keep their
+            # last mark, each with the reason.
             for p in positions:
-                self._give_up(p, "no price source (PRICE_PROVIDER=none)", out)
+                self._note(p, NO_PRICE_SOURCE)
             return
         now = self.now()
         today = to_eastern(now).date()
@@ -258,10 +325,13 @@ class Ledger:
         bench_quote: prices.Quote | None = None
         bench_bars: list[prices.Bar] = []
         try:
-            bench_quote, bars = await self._history(self.http, BENCHMARK, start_of(positions), today)
+            start = start_of(positions + unbenched)
+            bench_quote, bars = await self._history(self.http, BENCHMARK, start, today)
             bench_bars = [b for b in bars if is_final(b.day, now)]
         except Exception as exc:  # the comparison is optional: keep pricing the positions
             log.warning("paper ledger: no %s benchmark this round: %s", BENCHMARK, exc)
+        for p in unbenched:
+            self._fill_benchmark(p, bench_bars, out)
 
         by_ticker: dict[str, list[dict[str, Any]]] = {}
         for p in positions:
@@ -271,7 +341,7 @@ class Ledger:
                 quote, bars = await self._history(self.http, ticker, start_of(group), today)
             except prices.PriceError as exc:
                 for p in group:
-                    self._give_up(p, str(exc), out)
+                    self._give_up(p, str(exc), out, clock_from=prices_on)
                 continue
             except Exception as exc:
                 out["errors"] += 1
@@ -284,6 +354,20 @@ class Ledger:
                 except Exception:
                     out["errors"] += 1
                     log.exception("paper ledger: could not update position %s", p.get("id"))
+
+    def _fill_benchmark(self, p: dict[str, Any], bench_bars: list[prices.Bar], out: dict[str, int]) -> None:
+        """Complete a closed position's SPY twin from SPY's own closes on its entry and exit days."""
+        closes = {b.day: b.close for b in bench_bars}
+        found = {
+            "benchmark_entry": closes.get(session_day(p.get("entry_at")) or ""),
+            "benchmark_last": closes.get(session_day(p.get("exit_at")) or ""),
+        }
+        fields = {k: v for k, v in found.items() if v is not None and v != p.get(k)}
+        if not fields:
+            return
+        self.store.update_paper_position(p["id"], **fields)
+        if all(fields.get(k, p.get(k)) is not None for k in found):
+            out["benchmarked"] += 1
 
     def _update_equity(
         self,
@@ -324,9 +408,10 @@ class Ledger:
         if exit_bar is not None:
             stamp = close_stamp(exit_bar.day)
             fields.update(status=CLOSED, exit_price=exit_bar.close, exit_at=stamp, last_price=exit_bar.close, last_at=stamp)  # fmt: skip
+            # SPY's own close on the exit day, or unknown until a later refresh reads it
+            # (_fill_benchmark): an earlier SPY mark never stands in for it.
             bench_exit = next((b for b in bench_bars if b.day == exit_bar.day), None)
-            if bench_exit is not None:
-                fields["benchmark_last"] = bench_exit.close
+            fields["benchmark_last"] = bench_exit.close if bench_exit is not None else None
             out["closed"] += 1
         else:
             last = final[-1] if final else None
@@ -334,10 +419,12 @@ class Ledger:
                 fields.update(last_price=quote.price, last_at=quote.at)
             elif last is not None:
                 fields.update(last_price=last.close, last_at=close_stamp(last.day))
+            # SPY marked in this same refresh, or not at all: an older SPY price beside a fresh stock
+            # price would compare different days.
             if bench_quote is not None and bench_quote.price is not None:
                 fields["benchmark_last"] = bench_quote.price
-            elif bench_bars:
-                fields["benchmark_last"] = bench_bars[-1].close
+            else:
+                fields["benchmark_last"] = bench_bars[-1].close if bench_bars else None
             out["marked"] += 1
         self.store.update_paper_position(p["id"], **fields)
 

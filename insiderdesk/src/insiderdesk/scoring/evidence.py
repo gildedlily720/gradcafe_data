@@ -8,11 +8,11 @@ from the scoring arithmetic keeps both testable.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from ..config import Settings
-from ..models import DIR_BUY, KEPT, SRC_FORM4, SRC_HOUSE, SRC_SENATE
+from ..models import DIR_BUY, KEPT, SRC_FORM4, SRC_HOUSE, SRC_SENATE, Filing
 from ..store import Store
 from ..timeutil import parse_date
 
@@ -260,3 +260,39 @@ def gather(
         )
 
     return Evidence()
+
+
+def mark_overlap_rescore(store: Store, filing: Filing) -> int:
+    """After a filing is stored: flag the signals of the other source whose overlap evidence, as
+    :func:`gather` reads it, takes in one of the filing's kept purchases, so that CONVERGENCE scores
+    them again. A Form 4 flags congressional buys traded within :data:`INSIDER_OVERLAP_DAYS` of one
+    of its purchases; a PTR flags insider buys made at most :data:`CONGRESS_OVERLAP_DAYS` after one
+    of its purchases and published on or after it. The age rules stay CONVERGENCE's: a stale signal
+    is scored again but never briefed, and a briefed one keeps its one alert. Returns the number of
+    signals flagged."""
+    from ..models import KIND_CONGRESS_TRADE, KIND_INSIDER_BUY  # local, as in gather
+
+    bought: dict[str, list[date]] = {}
+    for row in filing.transactions:
+        day = parse_date(row.tx_date)
+        if row.disposition == KEPT and row.direction == DIR_BUY and row.ticker and day is not None:
+            bought.setdefault(row.ticker.upper(), []).append(day)
+    flagged = 0
+    for ticker, days in bought.items():
+        first, last = min(days), max(days)
+        if filing.source == SRC_FORM4:
+            flagged += store.mark_rescore(
+                KIND_CONGRESS_TRADE,
+                ticker,
+                direction=DIR_BUY,
+                event_since=(first - timedelta(days=INSIDER_OVERLAP_DAYS)).isoformat(),
+                event_until=(last + timedelta(days=INSIDER_OVERLAP_DAYS)).isoformat(),
+            )
+        elif filing.source in (SRC_HOUSE, SRC_SENATE):
+            flagged += store.mark_rescore(
+                KIND_INSIDER_BUY,
+                ticker,
+                since=first.isoformat(),
+                event_until=(last + timedelta(days=CONGRESS_OVERLAP_DAYS)).isoformat(),
+            )
+    return flagged

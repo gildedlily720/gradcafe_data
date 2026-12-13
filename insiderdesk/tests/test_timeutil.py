@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 
 from insiderdesk import timeutil as tu
 
@@ -98,6 +98,46 @@ def test_next_edgar_open():
     assert tu.next_edgar_open(datetime(2026, 12, 25, 4, 0, tzinfo=UTC)) == datetime(
         2026, 12, 28, 11, 0, tzinfo=UTC
     )
+
+
+def test_nyse_early_closes_follow_the_exchange_rule():
+    early = [
+        date(2018, 12, 24),  # Christmas Eve, a Monday
+        date(2019, 12, 24),  # Tuesday
+        date(2023, 7, 3),  # July 3, a Monday (July 4 a Tuesday)
+        date(2024, 7, 3),  # Wednesday
+        date(2024, 11, 29),  # the day after Thanksgiving
+        date(2024, 12, 24),
+        date(2025, 7, 3),  # Thursday (July 4 a Friday)
+        date(2025, 11, 28),
+        date(2025, 12, 24),
+        date(2026, 11, 27),
+        date(2026, 12, 24),  # Thursday
+    ]
+    for d in early:
+        assert tu.nyse_early_close(d), d
+        assert tu.nyse_close(d) == time(13, 0), d
+    regular = [
+        date(2026, 7, 2),  # July 4, 2026 is a Saturday: the 3rd is the holiday, the 2nd a full day
+        date(2026, 7, 3),  # the observed holiday itself
+        date(2022, 7, 1),  # July 4, 2022 was a Monday: no early close on the Friday before
+        date(2027, 7, 2),  # July 4, 2027 is a Sunday: the holiday is Monday the 5th
+        date(2021, 12, 24),  # a Friday: the observed Christmas holiday, closed all day
+        date(2027, 12, 24),  # likewise
+        date(2023, 12, 22),  # Christmas Eve 2023 was a Sunday: the Friday before is a full day
+        date(2026, 11, 26),  # Thanksgiving itself
+        date(2026, 12, 23),
+        date(2026, 12, 31),
+        date(2026, 12, 9),
+    ]
+    for d in regular:
+        assert not tu.nyse_early_close(d), d
+        assert tu.nyse_close(d) == time(16, 0), d
+    # The same closes as instants, daylight saving honoured.
+    assert tu.nyse_close_at(date(2026, 12, 24)) == datetime(2026, 12, 24, 18, 0, tzinfo=UTC)
+    assert tu.nyse_close_at(date(2025, 7, 3)) == datetime(2025, 7, 3, 17, 0, tzinfo=UTC)
+    assert tu.nyse_close_at(date(2026, 12, 9)) == datetime(2026, 12, 9, 21, 0, tzinfo=UTC)
+    assert tu.nyse_close_at(date(2026, 7, 1)) == datetime(2026, 7, 1, 20, 0, tzinfo=UTC)
 
 
 def test_days_between_and_age():

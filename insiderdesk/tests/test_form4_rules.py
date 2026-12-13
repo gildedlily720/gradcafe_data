@@ -1326,7 +1326,8 @@ def test_several_rows_are_summed_and_volume_weighted() -> None:
     assert (details["shares_after"], details["holding_increase_pct"]) == (60_000.0, 20.0)
     assert details["role_class"] == "cfo"
     assert details["footnote_flags"] == ["price_range"]
-    assert (details["business_days_to_file"], details["late"]) == (1, False)
+    # counted from the first purchase (12-09); every purchase was reported in time
+    assert (details["business_days_to_file"], details["late"]) == (2, False)
     assert [t.details["footnote_ids"] for t in ev.filing.transactions] == [["F1"], ["F2"], ["F3"]]
 
 
@@ -1699,11 +1700,52 @@ def test_business_days_to_file(traded: str, filed: str, days: int | None, late: 
     assert (signal.details["business_days_to_file"], signal.details["late"]) == (days, late)
 
 
-def test_timeliness_counts_from_the_latest_kept_transaction() -> None:
+def test_timeliness_counts_from_the_earliest_kept_transaction() -> None:
+    # Section 16(a) gives every purchase its own two business days: the 12-08 one was due by 12-10.
     document = doc(row(date="2026-12-08"), row(date="2026-12-10"))
     signal = judge(document, ctx(filed_date="2026-12-14")).signal
     assert signal is not None
-    assert (signal.details["business_days_to_file"], signal.details["late"]) == (2, False)
+    assert (signal.details["business_days_to_file"], signal.details["late"]) == (4, True)
+    assert signal.event_time == "2026-12-10"  # the news is still dated by the latest purchase
+
+
+def test_one_late_purchase_makes_the_filing_late_however_recent_the_others_are() -> None:
+    """Monday 2026-11-30 and Thursday 2026-12-10 on one Form 4 filed on Friday 2026-12-11: the 12-10
+    purchase is on time, the 11-30 one was reported nine business days after it happened."""
+    document = doc(row(date="2026-11-30"), row(date="2026-12-10"))
+    signal = judge(document, ctx(filed_date="2026-12-11", accepted_at="2026-12-11T21:31:00Z")).signal
+    assert signal is not None
+    details = signal.details
+    assert (details["first_tx_date"], details["last_tx_date"]) == ("2026-11-30", "2026-12-10")
+    assert (details["business_days_to_file"], details["late"]) == (9, True)
+
+
+@pytest.mark.parametrize(
+    ("dates", "days", "late"),
+    [
+        (("2026-12-09", "2026-12-14"), 1, None),  # a purchase dated after the filing: the dates contradict
+        (("2026-12-01", "2026-12-14"), 7, True),  # still late: the 12-01 purchase was due by 12-03
+        (("2026-12-14",), None, None),
+        (("2026-12-09", None), 1, None),  # an undated purchase could have been late
+        (("2026-12-09", "2026-12-10"), 1, False),  # every purchase dated and on time
+    ],
+)
+def test_timely_needs_every_kept_purchase_on_time(dates, days, late) -> None:
+    signal = judge(doc(*(row(date=d) for d in dates)), ctx(filed_date="2026-12-10")).signal
+    assert signal is not None
+    assert (signal.details["business_days_to_file"], signal.details["late"]) == (days, late)
+
+
+def test_the_filers_late_mark_denies_timely_but_the_dates_decide_late() -> None:
+    def marked(date: str, mark: str) -> Form4Doc:
+        return doc(dataclasses.replace(row(date=date), timeliness=mark))
+
+    on_time_dates = judge(marked("2026-12-09", "L"), ctx(filed_date="2026-12-10")).signal
+    assert (on_time_dates.details["business_days_to_file"], on_time_dates.details["late"]) == (1, None)
+    late_dates = judge(marked("2026-12-03", "L"), ctx(filed_date="2026-12-10")).signal
+    assert (late_dates.details["business_days_to_file"], late_dates.details["late"]) == (5, True)
+    early = judge(marked("2026-12-09", "E"), ctx(filed_date="2026-12-10")).signal
+    assert early.details["late"] is False
 
 
 def test_filing_date_falls_back_to_the_eastern_day_of_acceptance() -> None:
@@ -1916,6 +1958,32 @@ def test_scoring_penalises_a_late_filing(store, settings) -> None:
     _, score = scored(ev, store, settings)
     assert component(score, "timely") is None
     assert component(score, "late").reason == "filed late (5 business days after the trade; 2 allowed)"
+
+
+def test_a_late_earlier_purchase_is_scored_and_briefed_as_late(store, settings) -> None:
+    document = doc(row(date="2026-11-30"), row(date="2026-12-10"))
+    ev = judge(document, ctx(filed_date="2026-12-11", accepted_at="2026-12-11T21:31:00Z"))
+    stored, score = scored(ev, store, settings)
+    assert component(score, "timely") is None
+    assert component(score, "late").reason == (
+        "filed late (9 business days after the purchase of 2026-11-30; 2 allowed)"
+    )
+    brief = briefing.build_brief({**stored, "score": score.total, "score_detail": score.to_dict()})
+    assert brief.splitlines()[3].endswith(
+        "| traded 2026-11-30 to 2026-12-10, filed 2026-12-11 16:31 ET (9 business days after the first trade)"
+    )
+
+
+def test_a_late_earlier_purchase_can_keep_a_signal_under_the_threshold(store, settings) -> None:
+    """$600K on 2026-11-30 and $600K on 2026-12-10, one Form 4 on 12-11: judged from the newest
+    purchase alone it scored 85 as "timely" and briefed; the 11-30 purchase makes it 70."""
+    rows = (
+        row(date="2026-11-30", shares=24_000.0, after=1_000_000.0),
+        row(date="2026-12-10", shares=24_000.0, after=1_024_000.0),
+    )
+    ev = judge(doc(*rows), ctx(filed_date="2026-12-11", accepted_at="2026-12-11T21:31:00Z"))
+    _, score = scored(ev, store, settings)
+    assert (score.total, score.passed) == (70.0, False)
 
 
 def test_scoring_sees_cautions_entities_and_new_positions(store, settings) -> None:

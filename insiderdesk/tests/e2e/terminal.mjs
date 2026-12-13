@@ -28,6 +28,8 @@
 //   4. Enter on a signal opens its detail with every rubric component (and the sample tag on the
 //      sample desk), Escape closes it and the focus returns to the row's button; the address
 //      (#signal-<id>) reopens it after a reload; a re-scored stale signal is told from its own times;
+//      a congressional report's rows carry the report's own numbers (the Senate lists them in
+//      reverse) and the signal's row is marked;
 //   5. a slow answer for an earlier choice never paints over a later one (window, tape source,
 //      signal history);
 //   6. a view the desk refuses says so in its panel and in the masthead and is asked for again on
@@ -38,7 +40,8 @@
 //      absurd disclosure lag cannot stretch the lag axis;
 //   8. with every API value blanked, nothing reads null, NaN or undefined; with every number below
 //      zero, no hyphen stands in for the minus sign (U+2212); format.js gives the documented forms
-//      ($1,250,000, 2026-12-11 12:00 EST, an em dash for a missing value);
+//      ($1,250,000, $0.0045 for a sub-cent price, 2026-12-11 12:00 EST, an em dash for a missing or
+//      absurd value);
 //   9. Trusted Types: assigning a string to any HTML sink throws, however it is spelled;
 //  10. while the desk cannot be reached on the first load, every panel says so, the filters stay
 //      disabled, and the page fills in on its own once the desk answers;
@@ -610,6 +613,52 @@ async function staleRescoreToldFromTimes(page) {
   }
 }
 
+/** A Senate report lists its rows in reverse: the rows table numbers them as the report does (the
+ * number the signal's key and "row N" use), not by listing order, and marks the signal's own row. */
+async function rowsNumberedAsTheReport(page) {
+  const button = page.locator("#sig-body tr button.open").first();
+  const id = await button.evaluate((el) => el.closest("tr").dataset.key);
+  const isDetail = (url) => isApi(url, `/api/signals/${id}`);
+  const report = "0e2e0000-0000-4000-8000-000000000001";
+  const row = (seq, number, ticker) => ({
+    seq, row: number, tx_code: "sale_full", direction: "sell", disposition: "kept", kill_reason: null,
+    kill_reason_label: null, actor: null, ticker, asset_name: `${ticker} sample stock`, tx_date: "2026-05-04",
+    shares: null, price: null, value: null, amount_min: 15001, amount_max: 50000, owner: "self",
+  });
+  const rewrite = async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const details = { chamber: "senate", report_id: report, row: "2", tx_type: "sale_full", owner: "self" };
+    const filing = { id: 1, source: "senate_ptr", ext_id: report, url: data.official_url, published_at: data.published_at };
+    await route.fulfill({
+      response,
+      json: { ...data, kind: "congress_trade", details, filings: [{ ...filing, rows: [row(1, "2", "SMPLA"), row(2, "1", "SMPLB")] }] },
+    });
+  };
+  await page.route(isDetail, rewrite);
+  try {
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await detailOpen(page);
+    const shown = await page.$$eval("#detail-body .rows-table tbody tr", (trs) =>
+      trs.map((tr) => ({
+        number: tr.querySelector('[data-label="#"]').textContent.trim(),
+        marked: tr.hasAttribute("data-signal-row"),
+        verdict: tr.querySelector('[data-label="Verdict"]').textContent,
+      })),
+    );
+    assert(shown.length === 2, `${shown.length} rows shown for a report of 2`);
+    const numbers = shown.map((r) => r.number).join(", ");
+    assert(numbers === "2, 1", `the rows are numbered ${numbers}, not as the report numbers them (2, 1)`);
+    assert(shown[0].marked && !shown[1].marked, "the row marked is not the signal's row 2");
+    assert(shown[0].verdict.includes("This signal's row"), `the signal's row reads "${shown[0].verdict}"`);
+    await page.keyboard.press("Escape");
+    await detailClosed(page);
+  } finally {
+    await page.unroute(isDetail, rewrite);
+  }
+}
+
 // --- 5. a slow answer never paints over a later choice -------------------------------------------
 async function slowWindowAnswerIsDropped(page) {
   const current = await checkedWindow(page);
@@ -970,6 +1019,16 @@ async function oddValuesReadHonestly(browser) {
         ["usd(-101.5)", f.usd(-101.5), "−$101.50"],
         ["usdSigned(-3.2)", f.usdSigned(-3.2), "−$3.20"],
         ["price(-5.95)", f.price(-5.95), "−$5.95"],
+        ["price(1234.5)", f.price(1234.5), "$1,234.50"],
+        ["price(0.4)", f.price(0.4), "$0.40"],
+        ["price(0.4567)", f.price(0.4567), "$0.4567"],
+        ["price(0.0045)", f.price(0.0045), "$0.0045"],
+        ["price(0.005)", f.price(0.005), "$0.005"],
+        ["price(-0.0045)", f.price(-0.0045), "−$0.0045"],
+        ["price(Infinity)", f.price(Infinity), "—"],
+        ["usd(1e300)", f.usd(1e300), "—"],
+        ["usdSigned(-1e300)", f.usdSigned(-1e300), "—"],
+        ["int(1e300)", f.int(1e300), "—"],
         ["score(-89)", f.score(-89), "−89"],
         ["int(-91.5)", f.int(-91.5), "−91"],
         ["int(-0.3)", f.int(-0.3), "0"],
@@ -1186,6 +1245,7 @@ try {
     await onDesk("tape dates stay on one line inside their column", tapeDatesStayWhole);
     await onDesk("Enter opens a signal's detail, Escape closes it and focus returns; a reload keeps it", detailByKeyboard);
     await onDesk("a re-scored stale signal is told from its own times", staleRescoreToldFromTimes);
+    await onDesk("a report's rows carry its own numbers and the signal's row is marked", rowsNumberedAsTheReport);
     await onDesk("a slow answer for an earlier window never paints over the window chosen last", slowWindowAnswerIsDropped);
     await onDesk("a slow tape answer never paints over the source chosen since", slowTapeAnswerIsDropped);
     await onDesk("a slow signals answer never paints over the history setting chosen since", slowSignalsAnswerIsDropped);

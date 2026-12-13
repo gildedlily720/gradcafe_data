@@ -710,14 +710,30 @@ function filings(sig) {
           ` · published ${etStamp(f.published_at)} `,
           recordLink(f.url, `${SOURCE_NAMES[f.source] || "filing"} ${text(f.ext_id, "")}`.trim()),
         ),
-        rowsTable(Array.isArray(f.rows) ? f.rows : []),
+        rowsTable(Array.isArray(f.rows) ? f.rows : [], signalRow(sig, f)),
       ),
     ),
   );
 }
 
-function rowsTable(rows) {
+/** The report's own number of the row this signal came from, when `f` is the report its key names. */
+function signalRow(sig, f) {
+  const d = sig.details && typeof sig.details === "object" ? sig.details : {};
+  if (sig.kind !== "congress_trade" || !isText(d.report_id) || d.report_id !== f.ext_id) return null;
+  return isText(d.row) || isNum(d.row) ? String(d.row) : null;
+}
+
+/** A row's number as its report prints it, the number "row N" uses: the listing order (seq) can run
+ * the other way (the Senate lists rows in reverse). Rows without one fall back to the order. */
+function rowNumber(r) {
+  if (isText(r.row)) return r.row;
+  if (isNum(r.row)) return int(r.row);
+  return isNum(r.seq) ? int(r.seq) : DASH;
+}
+
+function rowsTable(rows, mine) {
   if (!rows.length) return h("p", { class: "muted" }, "No rows were stored for this filing.");
+  const isMine = (r) => mine !== null && (isText(r.row) || isNum(r.row)) && String(r.row) === mine;
   return h(
     "div",
     { class: "table-wrap" },
@@ -748,8 +764,8 @@ function rowsTable(rows) {
         rows.map((r) =>
           h(
             "tr",
-            { "data-verdict": text(r.disposition, "") },
-            h("td", { class: "num", "data-label": "#" }, isNum(r.seq) ? int(r.seq) : DASH),
+            { "data-verdict": text(r.disposition, ""), "data-signal-row": isMine(r) },
+            h("td", { class: "num", "data-label": "#" }, isMine(r) ? h("b", null, rowNumber(r)) : rowNumber(r)),
             h("td", { "data-label": "Code" }, [text(r.tx_code), isText(r.direction) ? ` ${r.direction}` : ""].join("")),
             h("th", { scope: "row", "data-label": "Security" }, security(r)),
             h("td", { "data-label": "Traded" }, eventDate(r.tx_date)),
@@ -762,6 +778,7 @@ function rowsTable(rows) {
               { "data-label": "Verdict" },
               h("span", { class: `verdict v-${r.disposition in ROW_VERDICTS ? r.disposition : "unknown"}` }, ROW_VERDICTS[r.disposition] || DASH),
               isText(r.kill_reason_label) ? h("span", { class: "row-why" }, r.kill_reason_label) : null,
+              isMine(r) ? h("span", { class: "row-why" }, "This signal's row") : null,
             ),
           ),
         ),

@@ -306,6 +306,13 @@ def signals(store: Store, *, status: str | None = None, kind: str | None = None,
     return {"items": [_signal_view(r) for r in rows]}
 
 
+def _row_number(details: Any) -> str | None:
+    """A row's own number in its report, as the signal's key and its "row N" give it: a congressional
+    report numbers its rows, and the listing order (``seq``) can run the other way."""
+    row = details.get("row") if isinstance(details, dict) else None
+    return None if row is None or isinstance(row, (dict, list)) else str(row)
+
+
 def signal_detail(store: Store, signal_id: int) -> dict[str, Any] | None:
     row = store.get_signal(signal_id)
     if row is None:
@@ -328,6 +335,7 @@ def signal_detail(store: Store, signal_id: int) -> dict[str, Any] | None:
                 "rows": [
                     {
                         "seq": t["seq"],
+                        "row": _row_number(t["details"]),
                         "tx_code": t["tx_code"],
                         "direction": t["direction"],
                         "disposition": t["disposition"],

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from factories import ISSUER_CIK, congress_signal, form4_filing, house_filing, insider_signal
 from insiderdesk.models import DIR_BUY, DIR_SELL, KILLED
-from insiderdesk.scoring.evidence import congress_members, gather, insider_cluster
+from insiderdesk.scoring.evidence import congress_members, gather, insider_cluster, mark_overlap_rescore
 
 
 def cluster(store, **kw):
@@ -181,6 +181,59 @@ def test_gather_says_when_a_congress_cluster_includes_a_put(store, settings):
     buy_id, _ = store.upsert_signal(congress_signal())
     buy = gather(store.get_signal(buy_id), store, settings)
     assert [m.name for m in buy.cluster] == ["Hon. Dana Whitfield"] and not buy.cluster_has_puts
+
+
+def overlap(store, settings, signal_id: int) -> list[str]:
+    return [m.name for m in gather(store.get_signal(signal_id), store, settings).overlap]
+
+
+def test_a_form4_purchase_flags_the_congressional_buys_whose_overlap_it_joins(store, settings):
+    """A purchase on 2026-12-09 corroborates the congressional buys traded 2026-11-09 to 2027-01-08:
+    exactly those are flagged, not a sale, not the insider buys."""
+    cases = [("2026-11-08", DIR_BUY), ("2026-11-09", DIR_BUY), ("2027-01-08", DIR_BUY), ("2027-01-09", DIR_BUY),
+             ("2026-12-09", DIR_SELL)]  # fmt: skip
+    ids = {
+        case: store.upsert_signal(
+            congress_signal(doc_id=f"2003900{n}", event_time=case[0], direction=case[1])
+        )[0]
+        for n, case in enumerate(cases)
+    }
+    insider, _ = store.upsert_signal(insider_signal())
+    before = {case: overlap(store, settings, i) for case, i in ids.items()}
+
+    filing = form4_filing()  # ACME, bought 2026-12-09
+    store.save_filing(filing)
+    assert mark_overlap_rescore(store, filing) == 2
+    changed = {case for case, i in ids.items() if overlap(store, settings, i) != before[case]}
+    flagged = {case for case, i in ids.items() if store.get_signal(i)["rescore"]}
+    assert changed == flagged == {("2026-11-09", DIR_BUY), ("2027-01-08", DIR_BUY)}
+    assert store.get_signal(insider)["rescore"] == 0
+
+
+def test_a_ptr_purchase_flags_the_insider_buys_whose_overlap_it_joins(store, settings):
+    """A member's purchase on 2026-12-03 corroborates the insider buys made up to 45 days after it
+    and published on or after it: exactly those are flagged. A sale flags nothing."""
+    cases = [("2026-12-09", "2026-12-10T21:05:00Z"), ("2027-01-17", "2027-01-19T21:05:00Z"),
+             ("2027-01-18", "2027-01-19T21:05:00Z"), ("2026-12-01", "2026-12-02T21:05:00Z"),
+             ("2026-12-01", "2026-12-03T14:00:00Z")]  # fmt: skip
+    ids = {
+        case: store.upsert_signal(
+            insider_signal(accession=f"0000999001-26-00010{n}", event_time=case[0], published_at=case[1])
+        )[0]
+        for n, case in enumerate(cases)
+    }
+    before = {case: overlap(store, settings, i) for case, i in ids.items()}
+
+    filing = house_filing()  # ACME, bought 2026-12-03
+    store.save_filing(filing)
+    mark_overlap_rescore(store, filing)
+    changed = {case for case, i in ids.items() if overlap(store, settings, i) != before[case]}
+    flagged = {case for case, i in ids.items() if store.get_signal(i)["rescore"]}
+    assert changed == flagged == {cases[0], cases[1], cases[4]}
+
+    sale = house_filing(doc_id="20039009", member="Hon. Seller", bioguide="S000904", tx_code="sale_full")
+    store.save_filing(sale)
+    assert mark_overlap_rescore(store, sale) == 0
 
 
 def test_gather_for_a_whale_cluster_needs_no_store_evidence(store, settings):

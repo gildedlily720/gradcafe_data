@@ -20,9 +20,9 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .briefing import plain, usd
+from .briefing import number, plain, usd
 from .config import ENV_VARS, SENSITIVE, Settings, env_example
-from .models import BOT_TITLES, BOTS, SIGNAL_KINDS
+from .models import BOT_TITLES, BOTS, KIND_CONGRESS_TRADE, SIGNAL_KINDS
 
 log = logging.getLogger("insiderdesk")
 
@@ -69,6 +69,30 @@ def _clip(text: Any, width: int) -> str:
 
 def _dump(value: Any) -> None:
     out(json.dumps(value, indent=2, sort_keys=False, default=str))
+
+
+def _figure(value: Any, spec: str) -> str:
+    """A table figure: blank when the record gives none, "n/a" when it is not a usable number."""
+    if value is None:
+        return ""
+    amount = number(value)
+    return "n/a" if amount is None else format(amount, spec)
+
+
+def _signal_row(data: dict[str, Any], filing: dict[str, Any]) -> str | None:
+    """The report's own number of the row a congressional signal came from, when ``filing`` is the
+    report its key names (``details.report_id``, ``details.row``)."""
+    details = data.get("details") if isinstance(data.get("details"), dict) else {}
+    report, row = details.get("report_id"), details.get("row")
+    if data.get("kind") != KIND_CONGRESS_TRADE or report is None or row is None:
+        return None
+    return str(row) if str(report) == str(filing.get("ext_id")) else None
+
+
+def _row_why(row: dict[str, Any], mine: str | None) -> str:
+    """A filing row's "why" cell: a mark on the row the signal came from, then its kill reason."""
+    mark = "this signal's row" if mine is not None and str(row.get("row")) == mine else None
+    return _clip("; ".join(part for part in (mark, row["kill_reason_label"]) if part), 46)
 
 
 def _size(row: dict[str, Any]) -> str:
@@ -656,9 +680,10 @@ def cmd_explain(args: argparse.Namespace) -> int:
         return 0
     out(f"signal {data['id']} · {data['kind_label']} · {data['subject']} - {data['subject_name']}")
     out(f"who       {data['actor']}" + (f" ({data['actor_role']})" if data["actor_role"] else ""))
+    price = number(data["entry_price"])
     out(
         f"side      {data['direction']}   size {_size(data) or 'n/a'}"
-        + (f"   price {data['entry_price']:g}" if data["entry_price"] is not None else "")
+        + (f"   price {price:g}" if price is not None else "")
     )
     out(f"traded    {data['event_time'] or 'n/a'}   published {data['published_at'] or 'n/a'}")
     out(f"record    {data['official_url']}")
@@ -705,20 +730,23 @@ def cmd_explain(args: argparse.Namespace) -> int:
     for filing in data.get("filings") or []:
         out("")
         out(f"filing {filing['ext_id']} ({filing['source']}) · {filing['url']}")
+        # A congressional report numbers its rows itself, and the signal's key and "row N" use that
+        # number; the listing order (seq) can run the other way (the Senate lists rows in reverse).
+        mine = _signal_row(data, filing)
         rows = [
             [
-                r["seq"],
+                r.get("row") or r["seq"],
                 r["tx_code"],
                 r["tx_date"] or "",
                 r["ticker"] or "",
                 _clip(r["asset_name"], 34),
-                "" if r["shares"] is None else f"{r['shares']:,.0f}",
-                "" if r["price"] is None else f"{r['price']:g}",
+                _figure(r["shares"], ",.0f"),
+                _figure(r["price"], "g"),
                 _size(
                     {"amount_usd": r["value"], "amount_min": r["amount_min"], "amount_max": r["amount_max"]}
                 ),
                 r["disposition"],
-                _clip(r["kill_reason_label"], 46),
+                _row_why(r, mine),
             ]  # fmt: skip
             for r in filing["rows"]
         ]

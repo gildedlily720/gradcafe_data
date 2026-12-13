@@ -97,6 +97,7 @@ from ..form4_rules import (
 )
 from ..http import ConfigurationError, HostBlocked, HTTPError, redact_url, scrub
 from ..models import BOT_FORM4, DIR_BUY, ERROR, KEPT, KIND_INSIDER_BUY, SRC_FORM4, UNPARSED, Filing, RunStats
+from ..scoring.evidence import mark_overlap_rescore
 from ..sectors import sector_for_sic
 from ..sources import edgar
 from ..sources.edgar import EdgarError, FeedEntry, Submission
@@ -752,9 +753,22 @@ class Form4Watch(Bot):
     ) -> None:
         """Store a judged filing, emit its signal, and act on a genuine purchase: earlier signals on the
         issuer are flagged for re-scoring and, unless this is context already, the issuer becomes due
-        and its list is loaded. Counted once: when the filing is new (or replaces a placeholder)."""
+        and its list is loaded. Counted once: when the filing is new (or replaces a placeholder).
+
+        The filing, its signal and the flags are written in one transaction: when a write fails the
+        pass fails with none of them on file, and the filing is read again in a later pass rather
+        than left on file as kept without its signal."""
         filing = evaluation.filing
-        filing_id, created = self.store.save_filing(filing)
+        signal_id: int | None = None
+        new = False
+        with self.store.atomic():
+            filing_id, created = self.store.save_filing(filing)
+            if created and evaluation.signal is not None:
+                evaluation.signal.filing_ids = [filing_id]
+                signal_id, new = self.store.upsert_signal(evaluation.signal)
+            if created and evaluation.has_valid_purchase:
+                self._rescore(run, filing, doc, signal_id)
+                mark_overlap_rescore(self.store, filing)  # congressional buys this purchase corroborates
         run.attempts.pop(entry.accession, None)
         run.network_attempts.pop(entry.accession, None)
         self.log.debug(
@@ -768,17 +782,11 @@ class Form4Watch(Bot):
         if not created:
             return  # already on file: the stored copy stands
         self._tally(run, filing, context=context)
-        signal_id: int | None = None
-        if evaluation.signal is not None:
-            evaluation.signal.filing_ids = [filing_id]
-            signal_id, new = self.store.upsert_signal(evaluation.signal)
-            run.stats.signals += int(new)
-        if evaluation.has_valid_purchase:
-            self._rescore(run, filing, doc, signal_id)
-            if not context and doc.issuer_cik not in run.issuers:
-                until = run.now + timedelta(days=int(self.settings.form4_cluster_days))
-                run.context_due[doc.issuer_cik] = iso(until)
-                await self._load_context(run, doc.issuer_cik)
+        run.stats.signals += int(new)
+        if evaluation.has_valid_purchase and not context and doc.issuer_cik not in run.issuers:
+            until = run.now + timedelta(days=int(self.settings.form4_cluster_days))
+            run.context_due[doc.issuer_cik] = iso(until)
+            await self._load_context(run, doc.issuer_cik)
 
     def _tally(self, run: _Run, filing: Filing, *, context: bool) -> None:
         if context:

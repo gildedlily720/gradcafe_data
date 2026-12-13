@@ -11,6 +11,7 @@ through ``Context.now``. Names, tickers and report ids are invented.
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 import types
 from collections.abc import Iterable
@@ -24,6 +25,7 @@ import pytest
 import respx
 
 import insiderdesk.sources as sources_package
+from factories import form4_filing, insider_signal
 from helpers import FIXTURES, no_sleep, run
 from insiderdesk.bots import congress, convergence
 from insiderdesk.bots.base import Context
@@ -2500,6 +2502,57 @@ def test_a_report_that_cannot_be_read_waits_as_a_placeholder_and_counts_once_whe
     assert counts(third) == (0, 0, 0, 0, 0, 0) and len(d.house.fetched) == 2
 
 
+def test_a_history_report_that_cannot_be_fetched_is_not_counted_as_an_error_on_every_retry(
+    settings: Settings, store: Store
+) -> None:
+    """A report filed nine days ago is history at first sight: its placeholder stays out of the
+    funnel, and so out of the errors (as FORM 4 WATCH does), while the note still says it failed."""
+    d = desk(settings, store)
+    pdf = "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20038001.pdf"
+    d.house.break_report(ref("20038001", filed="2026-12-01"), HTTPError(503, pdf, "busy"))
+    passes = [d.go()] + [d.later(hours=3) for _ in range(3)]
+
+    assert len(d.house.fetched) == 4  # asked for again on every pass, never counted
+    assert [stats.errors for stats in passes] == [0, 0, 0, 0]
+    assert all(s.note.startswith("House: 1 older could not be read (asked for again later);") for s in passes)
+    held = d.filing("20038001")
+    assert (held["disposition"], held["is_backfill"]) == (ERROR, 1)
+    assert store.funnel()["errors"] == 0 and store.history_counts()["by_source"][SRC_HOUSE] == 1
+
+
+def test_a_failed_signal_write_leaves_no_part_of_the_report_and_it_is_read_again_whole(
+    settings: Settings, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A report, its rows, its signals and the re-score flags are written in one transaction: when
+    its second signal cannot be written ("database is locked"), none of the report stays on file
+    and the next pass reads it again and stores both signals, counted once. Before, the report
+    stayed on file with one signal of two and was never read again."""
+    d = desk(settings, store)
+    d.house.add(
+        report(ref("20039002"), [row(**BELOW)]),
+        report(ref("20039001", filed="2026-12-08"), [row(), row("2", ticker="BOLT")]),
+    )
+    real, calls = store.upsert_signal, []
+
+    def flaky(signal: Any) -> tuple[int, bool]:
+        calls.append(signal.key)
+        if len(calls) == 2:
+            raise sqlite3.OperationalError("database is locked")
+        return real(signal)
+
+    monkeypatch.setattr(store, "upsert_signal", flaky)
+    first = d.go()
+    left = (d.store.find_filing(SRC_HOUSE, "20039001"), store.signals())
+
+    second = d.later()
+    assert counts(second) == (1, 1, 0, 0, 0, 2)
+    assert sorted(s["key"] for s in store.signals()) == ["house_ptr:20039001:1", "house_ptr:20039001:2"]
+    funnel = store.funnel()
+    assert (funnel["scanned"], funnel[KEPT], funnel[KILLED]) == (2, 1, 1)
+    assert first.note.startswith("House: failed (OperationalError: database is locked)")
+    assert left == (None, [])
+
+
 def test_a_report_that_keeps_failing_is_asked_for_less_and_less_often(
     settings: Settings, store: Store
 ) -> None:
@@ -3069,6 +3122,49 @@ def test_a_new_trade_sends_earlier_signals_on_the_ticker_back_to_be_scored_with_
         "James Okafor",
     ]
     assert (d.signal("20037001") or {})["rescore"] == 0 and (d.signal("20039002") or {})["rescore"] == 0
+
+
+def test_a_congressional_buy_after_an_insider_purchase_re_scores_that_purchase(
+    settings: Settings, store: Store
+) -> None:
+    """The insider's purchase was scored before the member's report arrived: the report's kept buy
+    flags it for re-scoring, and the committee overlap makes it pass. A purchase published before
+    the member traded cannot count the trade, and is left alone."""
+    d = desk(settings, store)
+
+    def insider(accession: str, *, traded: str, published: str) -> int:
+        """A director's $1,000,000 purchase of ACME, filed on time: 70 points on its own."""
+        who = {"accession": accession, "owner": "Roe Richard", "owner_cik": "0000999102"}
+        filing_id, _ = store.save_filing(
+            form4_filing(**who, role="Director", tx_date=traded, published_at=published)
+        )
+        signal = insider_signal(
+            **who, role_class="director", role="Director", event_time=traded, published_at=published
+        )
+        signal.filing_ids = [filing_id]
+        return store.upsert_signal(signal)[0]
+
+    purchase = insider("0000999001-26-000040", traded="2026-12-09", published="2026-12-10T14:05:00Z")
+    earlier = insider("0000999001-26-000030", traded="2026-11-10", published="2026-11-12T21:05:00Z")
+    d.score()
+    first = store.get_signal(purchase)
+    assert first is not None
+    assert (first["status"], first["kill_reason"], first["score"]) == (
+        SIG_KILLED,
+        "score_below_threshold",
+        70,
+    )
+
+    d.house.add(report(ref("20039001"), [row()]))  # Dana Whitfield bought ACME on 2026-12-03
+    d.go()
+    assert [(store.get_signal(i) or {})["rescore"] for i in (purchase, earlier)] == [1, 0]
+
+    d.score()
+    rescored = store.get_signal(purchase)
+    assert rescored is not None
+    assert (rescored["status"], rescored["score"], rescored["rescore"]) == (SIG_PASSED, 80, 0)
+    reasons = {c["code"]: c["reason"] for c in rescored["score_detail"]["components"]}
+    assert "Dana Whitfield" in reasons["congress_committee_overlap"]
 
 
 # --- the numbers of a pass ---------------------------------------------------------------------------

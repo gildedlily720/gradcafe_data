@@ -204,9 +204,11 @@ authenticating proxy in front of it.
 For every brief the ledger records what `PAPER_STAKE_USD` (default $100) would have done:
 
 - a stock enters at the close of the first regular session you could still have traded after the
-  brief (the same day if the brief arrived before 15:45 Eastern, otherwise the next session) and
-  exits at the first close `PAPER_HOLD_DAYS` (default 90) calendar days later;
-- the same dollars go into SPY at the same closes, so every return has a benchmark beside it;
+  brief (the same day if the brief arrived by 15:45 Eastern, or by 12:45 on the exchange's 13:00
+  early-close days, otherwise the next session) and exits at the first close `PAPER_HOLD_DAYS`
+  (default 90) calendar days later;
+- the same dollars go into SPY at the same closes, so every return has a benchmark beside it (left
+  blank, and out of the totals, until SPY's own close for those days has been read);
 - congressional sales, option trades and issuers without a ticker are recorded as skipped, with
   the reason;
 - a prediction-market position enters at the best ask, is marked at the best bid, and settles at

@@ -55,6 +55,7 @@ export function render(overview) {
   setText(
     byId("lag-foot"),
     "Calendar days from the trade to its official filing, over every dated trade in the database (the window does not apply). " +
+      "A trade an amended report restates counts from the report it amends. " +
       "Median: half were disclosed faster. p90: nine in ten were disclosed within that many days. " +
       "Polymarket fills have no disclosure lag: they are read from the market as they happen.",
   );
@@ -124,6 +125,13 @@ function update(li, s, axis) {
   const extra = [];
   if (lag && isNum(lag.negative) && lag.negative > 0) {
     extra.push(`${int(lag.negative)} ${lag.negative === 1 ? "row is" : "rows are"} dated after their own report (an error in the source document) and left out.`);
+  }
+  if (lag && isNum(lag.amended_left_out) && lag.amended_left_out > 0) {
+    const one = lag.amended_left_out === 1;
+    extra.push(
+      `${int(lag.amended_left_out)} ${one ? "row" : "rows"} from amended reports ${one ? "is" : "are"} left out: ` +
+        "a repeat of a trade already counted from its first report, or a row of an amendment whose original date is not on file.",
+    );
   }
   const vis = visibility(s.visibility);
   if (vis) extra.push(vis);

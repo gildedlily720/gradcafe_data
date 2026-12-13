@@ -7,7 +7,9 @@ filing (or the chain), and where a source does not disclose something the brief 
 
 from __future__ import annotations
 
+import math
 import re
+from decimal import Decimal
 from typing import Any
 
 from .models import KIND_CONGRESS_TRADE, KIND_INSIDER_BUY, KIND_WHALE_CLUSTER, ptr_trade
@@ -38,16 +40,66 @@ def esc(text: Any) -> str:
     return _MD_SPECIAL.sub(r"\\\1", value).strip()
 
 
+# A figure this large is no real amount, price or count. It reads as missing, like a value that is
+# not a finite number: a corrupt source must never print as "$inf" or "nan", or stop a brief.
+ABSURD = 1e15
+
+
+def number(value: Any) -> float | None:
+    """``value`` as a float; None when it is missing, not a number, not finite or absurdly large."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return out if math.isfinite(out) and abs(out) < ABSURD else None
+
+
 def usd(value: float | None, *, cents: bool = False) -> str:
-    if value is None:
+    amount = number(value)
+    if amount is None:
         return "n/a"
-    return f"${value:,.2f}" if cents else f"${value:,.0f}"
+    return f"${amount:,.2f}" if cents else f"${amount:,.0f}"
+
+
+def share_price(value: Any) -> str:
+    """A share price: cents from $1 up ($25.50), up to four decimals below $1 ($0.4567, $0.45) and
+    two significant digits below a cent ($0.0045, $0.005), so a sub-cent price never reads $0.00."""
+    amount = number(value)
+    if amount is None or 0 < abs(amount) < 1e-6:
+        return "n/a"
+    size = abs(amount)
+    if size >= 1 or size == 0:
+        return f"${amount:,.2f}"
+    places = 4 if size >= 0.01 else 1 - math.floor(math.log10(size))
+    whole, _, fraction = f"{amount:.{places}f}".rstrip("0").partition(".")
+    return f"${whole}.{fraction.ljust(2, '0')}"
+
+
+def odds(value: Any, *, rounding: str | None = None) -> str:
+    """A prediction-market price (0 to 1) to three decimals. ``rounding`` (a :mod:`decimal` mode)
+    rounds toward the side of a boundary the price was compared with: 0.9704 is above 0.97, so it
+    reads 0.971 rounded up, not 0.970."""
+    amount = number(value)
+    if amount is None:
+        return "n/a"
+    if rounding is None:
+        return f"{amount:.3f}"
+    return str(Decimal(repr(amount)).quantize(Decimal("0.001"), rounding=rounding))
+
+
+def percent(value: Any) -> str:
+    """A whole percent, cut rather than rounded, so 99.6 reads 99% and never reaches a tier at 100%."""
+    amount = number(value)
+    return "n/a" if amount is None else f"{math.trunc(amount):,}%"
 
 
 def qty(value: float | None) -> str:
-    if value is None:
+    amount = number(value)
+    if amount is None:
         return "n/a"
-    return f"{value:,.0f}" if abs(value - round(value)) < 1e-6 else f"{value:,.2f}"
+    return f"{amount:,.0f}" if abs(amount - round(amount)) < 1e-6 else f"{amount:,.2f}"
 
 
 def amount_range(low: float | None, high: float | None) -> str:
@@ -79,9 +131,10 @@ def short_address(address: str | None) -> str:
 
 
 def duration(seconds: float | None) -> str:
-    if seconds is None:
+    value = number(seconds)
+    if value is None:
         return "n/a"
-    seconds = int(round(float(seconds)))
+    seconds = int(round(value))
     minutes, secs = divmod(seconds, 60)
     return f"{minutes}m {secs:02d}s" if minutes else f"{secs}s"
 
@@ -124,11 +177,11 @@ def brief_insider_buy(s: dict[str, Any]) -> list[str]:
         )
     if d.get("new_position"):
         stake = "new position"
-    elif d.get("holding_increase_pct") is not None:
-        stake = f"holding +{float(d['holding_increase_pct']):,.0f}%"
+    elif number(d.get("holding_increase_pct")) is not None:
+        stake = f"holding +{percent(d['holding_increase_pct'])}"
     else:
         stake = ""
-    size = f"{usd(s.get('amount_usd'))} - {qty(s.get('quantity'))} sh @ {usd(s.get('entry_price'), cents=True)} avg (open market, code P)"
+    size = f"{usd(s.get('amount_usd'))} - {qty(s.get('quantity'))} sh @ {share_price(s.get('entry_price'))} avg (open market, code P)"
     if stake:
         size += f"; {stake}"
     titles = [str(t) for t in d.get("security_titles") or [] if t]
@@ -139,12 +192,19 @@ def brief_insider_buy(s: dict[str, Any]) -> list[str]:
     if d.get("equity_swap"):
         size += "; an equity swap was involved"
     lag = d.get("business_days_to_file")
-    lag_txt = "" if lag is None else f" ({lag} business day{'s' if lag != 1 else ''} after)"
+    traded = s.get("event_time") or "n/a"
+    first = d.get("first_tx_date")
+    several = bool(first) and first != s.get("event_time")
+    if several:
+        # Several purchase dates: show both ends; the filing lag counts from the first one.
+        traded = f"{first} to {traded}"
+    after = " the first trade" if several else ""
+    lag_txt = "" if lag is None else f" ({lag} business day{'s' if lag != 1 else ''} after{after})"
     return [
         f"**INSIDER BUY · {esc(s['subject'])}** - {esc(s['subject_name'])} · score **{_score(s)}**/100",
         f"WHO: {who}",
         f"SIZE: {size}",
-        f"WHY: {top_reasons(s.get('score_detail'))} | traded {s.get('event_time') or 'n/a'}, filed {eastern_stamp(s.get('published_at'))}{lag_txt}",
+        f"WHY: {top_reasons(s.get('score_detail'))} | traded {traded}, filed {eastern_stamp(s.get('published_at'))}{lag_txt}",
         f"FILING: {_link(s.get('official_url'))}",
     ]
 
@@ -168,10 +228,10 @@ def brief_congress_trade(s: dict[str, Any]) -> list[str]:
     size = amount_range(s.get("amount_min"), s.get("amount_max")) + " (range as disclosed)"
     ref = d.get("ref_price") or {}
     if ref.get("close") is not None:
-        size += f"; entry ref {usd(float(ref['close']), cents=True)} close on {ref.get('date', s.get('event_time'))}"
-        if ref.get("last") is not None and float(ref["close"]) > 0:
-            change = (float(ref["last"]) / float(ref["close"]) - 1.0) * 100.0
-            size += f", last {usd(float(ref['last']), cents=True)} ({change:+.1f}%)"
+        size += f"; entry ref {share_price(ref['close'])} close on {ref.get('date', s.get('event_time'))}"
+        close, last = number(ref["close"]), number(ref.get("last"))
+        if close is not None and last is not None and close > 0:
+            size += f", last {share_price(last)} ({(last / close - 1.0) * 100.0:+.1f}%)"
     else:
         size += "; entry price not disclosed in PTRs"
     if instrument.endswith("option"):
@@ -219,13 +279,13 @@ def brief_whale_cluster(s: dict[str, Any]) -> list[str]:
         k = int(against["wallets"])
         who += f" | {k} other tracked wallet{'' if k == 1 else 's'} went the other way ({usd(against.get('usd'))})"
     size = (
-        f"{usd(s.get('amount_usd'))} net buying - {qty(s.get('quantity'))} shares @ {float(s['entry_price']):.3f} avg"
-        if s.get("entry_price") is not None
+        f"{usd(s.get('amount_usd'))} net buying - {qty(s.get('quantity'))} shares @ {odds(s['entry_price'])} avg"
+        if number(s.get("entry_price")) is not None
         else f"{usd(s.get('amount_usd'))} net buying"
     )
     now = d.get("price_now") or {}
-    if now.get("best_bid") is not None and now.get("best_ask") is not None:
-        size += f"; now {float(now['best_bid']):.3f} bid / {float(now['best_ask']):.3f} ask"
+    if number(now.get("best_bid")) is not None and number(now.get("best_ask")) is not None:
+        size += f"; now {odds(now['best_bid'])} bid / {odds(now['best_ask'])} ask"
     outcome = esc(d.get("outcome") or "?")
     verified = d.get("onchain_verified")
     if verified is True:

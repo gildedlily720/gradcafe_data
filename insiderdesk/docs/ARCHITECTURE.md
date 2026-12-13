@@ -19,7 +19,7 @@ web terminal. It reads public records and never places a trade.
 | `models.py` | Vocabulary: sources, dispositions, kill reasons, `Filing`, `Transaction`, `Signal`, `Score`, `RunStats`. |
 | `store.py` | SQLite (WAL). Filings and their rows, whale fills, signals, scores, alerts, bot runs, reference data, paper ledger. |
 | `http.py` | The only way out to the network: identity per host, pacing, conditional GETs, retries, cool-down after a refusal. |
-| `timeutil.py` | UTC/Eastern conversion, US federal holidays, business days, EDGAR operating hours. |
+| `timeutil.py` | UTC/Eastern conversion, US federal holidays, business days, EDGAR operating hours, NYSE closing times (early closes). |
 | `sources/*.py` | One module per outside system. They fetch and parse; they do not decide anything. |
 | `bots/*.py` | The five bots. Source bots apply the hard filters and emit signals; CONVERGENCE scores; BRIEF delivers. |
 | `scoring/` | Rubric loading (`data/scoring.yaml`), evidence gathering from the store, the scoring arithmetic. |
@@ -84,7 +84,11 @@ Use `self.ctx.now()` for the current time (tests pin the clock).
 A source bot emits one `Signal` per candidate event with `store.upsert_signal`. Emitting the same
 `(kind, key)` again refreshes the facts and flags it for re-scoring. After saving a filing whose
 rows could change another signal's cluster evidence, call
-`store.mark_rescore(kind, subject, since=<look-back>, exclude_id=<own id>)`.
+`store.mark_rescore(kind, subject, since=<look-back>, exclude_id=<own id>)`, and
+`scoring.evidence.mark_overlap_rescore(store, filing)` for the other source's signals whose
+cross-source overlap its kept purchases join (a Form 4 for congressional buys, a PTR for insider
+buys). Write the filing, its signals and these flags inside one `with store.atomic():` block, with
+no `await` in it: a failed write then leaves none of them, and the filing is read again later.
 
 The scorer and the brief read the fields below. Keys marked * are required.
 
@@ -115,9 +119,11 @@ among the owners), `is_entity`* (the buyer is a fund or company, not a person), 
 kept purchase rows), `first_tx_date`*, `last_tx_date`*, `shares_after` (shares owned after the last
 kept row, same ownership line), `holding_increase_pct` (purchased shares as a percentage of the
 holding before them; `None` when unknown), `new_position`* (nothing was held before the purchases),
-`business_days_to_file`* (from the last kept purchase to the filing date), `late`* (`True` when
-that exceeds 2, `None` when unknown; computed from the dates, while the filer's own timeliness
-mark, `E` or `L`, is read but not used), `footnote_flags`* (list drawn from `offering_hint`,
+`business_days_to_file`* (from the first kept purchase to the filing date), `late`* (`True` when
+any kept purchase was filed more than 2 business days after it, the same as that count exceeding
+2; `False` only when every kept purchase is dated, on or before the filing date and on time;
+`None` otherwise; computed from the dates: the filer's own `L` mark never makes a filing late on
+its own but stops a `False`, `E` is unused), `footnote_flags`* (list drawn from `offering_hint`,
 `plan_hint`, `price_range`, `indirect`), `sic`, `sector`, `security_titles`* (the titles of the
 kept rows' securities as filed: Table I can carry preferred stock, units or notes as well as common
 stock), `equity_swap`* (`True` when a kept row says an equity swap was involved), `amends` (for a
@@ -348,7 +354,7 @@ brief, the terminal and `insiderdesk explain <id>`. A signal ends as `killed`
 ## Storage
 
 `store.py` owns the schema. Bots use the typed methods (`save_filing`, `known_filing_ids`,
-`kept_rows`, `upsert_signal`, `mark_rescore`, `save_whale_trades`, `save_unreadable_rows`,
+`kept_rows`, `upsert_signal`, `mark_rescore`, `atomic`, `save_whale_trades`, `save_unreadable_rows`,
 `put_entities`, `replace_members`, `kv_get` / `kv_set`, ...). The key-value table holds cursors and the Senate
 session; it is never exposed by the API.
 

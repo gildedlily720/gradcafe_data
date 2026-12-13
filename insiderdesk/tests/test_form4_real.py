@@ -1358,7 +1358,7 @@ def test_a_small_open_market_purchase_is_kept_once_the_threshold_is_below_it() -
         "last_tx_date": "2026-11-24",
         "shares_after": 582828.0,
         "new_position": False,
-        "business_days_to_file": 0,
+        "business_days_to_file": 2,  # from the first purchase, 2026-11-20
         "late": False,
         "footnote_flags": ["indirect"],
         "sic": "5211",

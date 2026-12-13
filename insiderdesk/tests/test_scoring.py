@@ -4,6 +4,7 @@ so a change to scoring.yaml that moves one of them fails loudly instead of silen
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import replace
 
 import pytest
@@ -128,6 +129,18 @@ def test_late_filing_costs_points_and_unknown_timing_scores_nothing(rubric):
     assert on_time.total - late.total == 15
     assert points(late, "late") == -10 and points(late, "timely") is None
     assert points(unknown, "late") is None and points(unknown, "timely") is None
+
+
+def test_a_late_reason_names_the_purchase_that_was_late(rubric):
+    one = score_signal(as_row(insider_signal(late=True, business_days_to_file=5)), Evidence(), rubric)
+    several = insider_signal(
+        late=True, business_days_to_file=9, rows=2, first_tx_date="2026-11-30", event_time="2026-12-10"
+    )
+    two = score_signal(as_row(several), Evidence(), rubric)
+    reason = {c.code: c.reason for c in one.components}["late"]
+    assert reason == "filed late (5 business days after the trade; 2 allowed)"
+    reason = {c.code: c.reason for c in two.components}["late"]
+    assert reason == "filed late (9 business days after the purchase of 2026-11-30; 2 allowed)"
 
 
 def test_conviction_tiers(rubric):
@@ -491,3 +504,71 @@ def test_unknown_kind_is_an_error(rubric):
 )
 def test_money(value, text):
     assert money(value) == text
+
+
+@pytest.mark.parametrize(
+    "value, text",
+    [
+        (999_499, "$999K"),
+        (999_500, "$1.00M"),
+        (999_999, "$1.00M"),
+        (9_999.6, "$10K"),
+        (999_999_999, "$1.00B"),
+        (-1_500_000, "$-1.50M"),
+    ],
+)
+def test_money_picks_the_unit_after_rounding(value, text):
+    # $999,999 is $1.00M, never "$1000K".
+    assert money(value) == text
+
+
+def test_a_reason_never_shows_a_number_past_the_boundary_it_was_scored_against(rubric):
+    # $999,700 earns the $500K tier: "$1.00M paid" (or "$1000K") next to it would claim the $1M one.
+    under_1m = score_signal(as_row(insider_signal(amount=999_700, shares=9_997)), Evidence(), rubric)
+    assert points(under_1m, "size") == 10 and reason(under_1m, "size") == "$999K paid ($500K+ tier)"
+    under_5m = score_signal(as_row(insider_signal(amount=4_999_990, shares=49_999.9)), Evidence(), rubric)
+    assert points(under_5m, "size") == 20 and reason(under_5m, "size") == "$4.99M paid ($1.00M+ tier)"
+    almost_doubled = score_signal(as_row(insider_signal(holding_increase_pct=99.6)), Evidence(), rubric)
+    assert points(almost_doubled, "conviction") == 5
+    assert reason(almost_doubled, "conviction") == "holding increased 99%"
+    # $99,999.70 of net buying earns the $25K tier, not the $100K one.
+    wallets = [wallet(3, 40_000), wallet(14, 35_000), wallet(22, 24_999.7)]
+    combined = score_signal(as_row(whale_signal(wallets=wallets)), Evidence(), rubric)
+    assert points(combined, "size") == 8 and reason(combined, "size") == "$99K net buying combined"
+    thin = score_signal(as_row(whale_signal(liquidity=9_999.6)), Evidence(), rubric)
+    assert reason(thin, "thin_market") == "thin market ($9,999 liquidity)"  # under $10,000
+    # Above 0.97 is near-certain and below 0.03 a long shot: "entry 0.970" or "0.030" would not be.
+    near = score_signal(as_row(whale_signal(price=0.9704)), Evidence(), rubric)
+    assert reason(near, "price_room") == "entry 0.971: outcome is already priced as near-certain"
+    long_shot = score_signal(as_row(whale_signal(price=0.0299)), Evidence(), rubric)
+    assert reason(long_shot, "price_room") == "entry 0.029: a long shot"
+    exact = score_signal(
+        as_row(congress_signal(amount_min=50_000.7, amount_max=50_000.7)), Evidence(), rubric
+    )
+    assert points(exact, "amount") == 5 and reason(exact, "amount") == "disclosed range $50,000-$50,000"
+
+
+def test_the_penny_stock_reason_shows_a_sub_cent_price(rubric):
+    score = score_signal(
+        as_row(insider_signal(amount=270_000, shares=60_000_000, price=0.0045)), Evidence(), rubric
+    )
+    assert reason(score, "penny_stock") == "paid $0.0045 a share (under $1)"
+    score = score_signal(
+        as_row(insider_signal(amount=450_000, shares=1_000_000, price=0.45)), Evidence(), rubric
+    )
+    assert reason(score, "penny_stock") == "paid $0.45 a share (under $1)"
+
+
+def test_a_broken_number_reads_as_missing_in_every_reason(rubric):
+    inf, nan = float("inf"), float("nan")
+    assert money(inf) == "n/a" and money(-inf) == "n/a" and money(nan) == "n/a"
+    whale = whale_signal(price=inf, liquidity=-inf)
+    whale.amount_usd = inf
+    insider = insider_signal(holding_increase_pct=inf)
+    reasons = [
+        c.reason
+        for signal in (whale, insider)
+        for c in score_signal(as_row(signal), Evidence(), rubric).components
+    ]
+    assert "n/a net buying combined" in reasons and "holding increased n/a" in reasons
+    assert not any(re.search(r"\b(?:inf|nan)\b", text, re.IGNORECASE) for text in reasons), reasons

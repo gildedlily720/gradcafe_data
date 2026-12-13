@@ -1,6 +1,8 @@
-// Formatting. A missing value is always an em dash: the page never shows NaN, undefined or null.
+// Formatting. A missing value is always an em dash: the page never shows NaN, undefined or null,
+// and an amount, price, count or percent of 1e15 or more (no real figure) reads as missing too.
 // A negative number carries a true minus sign (U+2212), never a hyphen.
-// Money: $1,250,000 (no cents from $1,000 up, cents below and for prices); ranges with an en dash.
+// Money: $1,250,000 (no cents from $1,000 up, cents below); ranges with an en dash. A share price
+// has cents from $1 up, up to four decimals below $1 and two significant digits below a cent.
 // Times: US Eastern with the zone abbreviation; dates as 2026-12-11. Percent to one decimal.
 
 export const DASH = "—";
@@ -12,8 +14,22 @@ const nf0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const nf2 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const nfPrice = new Intl.NumberFormat("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+const nfUpTo = new Map(); // at least two decimals and at most n, by n
+
+/** At least two decimals and at most `places`: 0.45, 0.4567, 0.0045. */
+function upTo(places) {
+  if (!nfUpTo.has(places)) {
+    nfUpTo.set(places, new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: places }));
+  }
+  return nfUpTo.get(places);
+}
+
+// A figure this large is no real amount, price or count: it reads as missing, never as 16 digits.
+const ABSURD = 1e15;
 
 export const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+/** A number the page can show as an amount, a price, a count or a percent. */
+const isFigure = (v) => isNum(v) && Math.abs(v) < ABSURD;
 export const isText = (v) => typeof v === "string" && v.trim() !== "";
 export const text = (v) => (isText(v) ? v : DASH);
 
@@ -25,12 +41,12 @@ function signed(format, v) {
 
 /** A count with thousands separators. */
 export function int(v) {
-  return isNum(v) ? signed(nf0, Math.round(v)) : DASH;
+  return isFigure(v) ? signed(nf0, Math.round(v)) : DASH;
 }
 
 /** A plain figure to one decimal, with thousands separators: 3.5, 1,204.0. */
 export function decimal(v) {
-  return isNum(v) ? signed(nf1, v) : DASH;
+  return isFigure(v) ? signed(nf1, v) : DASH;
 }
 
 /** A setting at the precision it was written with: 0.02, 900. */
@@ -40,7 +56,7 @@ export function figure(v) {
 
 /** Dollars: no cents from $1,000 up, cents below. */
 export function usd(v) {
-  if (!isNum(v)) return DASH;
+  if (!isFigure(v)) return DASH;
   const abs = Math.abs(v);
   const body = abs >= 1000 ? nf0.format(Math.round(abs)) : nf2.format(abs);
   return (v < 0 && body !== "0.00" ? MINUS : "") + "$" + body;
@@ -48,38 +64,43 @@ export function usd(v) {
 
 /** Dollars with an explicit sign (P&L). */
 export function usdSigned(v) {
-  if (!isNum(v)) return DASH;
+  if (!isFigure(v)) return DASH;
   const body = usd(Math.abs(v));
   if (body === "$0.00") return body;
   return (v < 0 ? MINUS : "+") + body;
 }
 
-/** A share price, in dollars with cents; a negative one keeps a true minus sign before the $. */
+/** A share price as the briefs print it: $25.50 from $1 up, up to four decimals below $1 ($0.4567,
+ * $0.45) and two significant digits below a cent ($0.0045, $0.005), so a sub-cent price never reads
+ * $0.00. A negative one keeps a true minus sign before the $. */
 export function price(v) {
-  if (!isNum(v)) return DASH;
-  const body = nf2.format(Math.abs(v));
-  return (v < 0 && body !== "0.00" ? MINUS : "") + "$" + body;
+  if (!isFigure(v)) return DASH;
+  const abs = Math.abs(v);
+  if (abs > 0 && abs < 1e-6) return DASH;
+  const places = abs >= 1 || abs === 0 ? 2 : abs >= 0.01 ? 4 : 1 - Math.floor(Math.log10(abs));
+  const body = (places === 2 ? nf2 : upTo(places)).format(abs);
+  return (v < 0 && /[1-9]/.test(body) ? MINUS : "") + "$" + body;
 }
 
 /** A prediction-market outcome price (0 to 1), three decimals as the briefs print it. */
 export function outcomePrice(v) {
-  return isNum(v) ? signed(nfPrice, v) : DASH;
+  return isFigure(v) ? signed(nfPrice, v) : DASH;
 }
 
 /** A disclosed amount range: $1,000,001–$5,000,000; open-ended ranges say so. */
 export function range(min, max) {
-  if (!isNum(min) && !isNum(max)) return DASH;
-  if (!isNum(max)) return `${usd(min)} or more`;
-  if (!isNum(min)) return `up to ${usd(max)}`;
+  if (!isFigure(min) && !isFigure(max)) return DASH;
+  if (!isFigure(max)) return `${usd(min)} or more`;
+  if (!isFigure(min)) return `up to ${usd(max)}`;
   return `${usd(min)}${NDASH}${usd(max)}`;
 }
 
 export function pct(v) {
-  return isNum(v) ? `${signed(nf1, v)}%` : DASH;
+  return isFigure(v) ? `${signed(nf1, v)}%` : DASH;
 }
 
 export function pctSigned(v) {
-  if (!isNum(v)) return DASH;
+  if (!isFigure(v)) return DASH;
   const body = nf1.format(Math.abs(v));
   if (body === "0.0") return "0.0%";
   return `${v < 0 ? MINUS : "+"}${body}%`;

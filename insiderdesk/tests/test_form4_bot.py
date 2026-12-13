@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import re
+import sqlite3
 import time
 import traceback
 from collections.abc import Iterator
@@ -22,6 +23,7 @@ import httpx
 import pytest
 import respx
 
+from factories import ARMED_SERVICES_MATCH, congress_signal, house_filing
 from helpers import no_sleep, run
 from insiderdesk.bots import get_bot_class
 from insiderdesk.bots.base import Context
@@ -42,10 +44,21 @@ from insiderdesk.bots.form4 import (
 )
 from insiderdesk.form4_rules import evaluate
 from insiderdesk.http import ConfigurationError, HostBlocked, Http
-from insiderdesk.models import ERROR, KEPT, KILL_REASONS, KILLED, KIND_INSIDER_BUY, SRC_FORM4, UNPARSED
+from insiderdesk.models import (
+    DIR_BUY,
+    DIR_SELL,
+    ERROR,
+    KEPT,
+    KILL_REASONS,
+    KILLED,
+    KIND_CONGRESS_TRADE,
+    KIND_INSIDER_BUY,
+    SRC_FORM4,
+    UNPARSED,
+)
 from insiderdesk.sectors import sector_for_sic
 from insiderdesk.sources.edgar import EdgarError
-from insiderdesk.store import SIG_KILLED, SIG_PASSED
+from insiderdesk.store import SIG_BRIEFED, SIG_KILLED, SIG_PASSED
 from sec_helpers import FakeSec, Listed, index_url, listed, ownership_xml, submissions_doc, utc
 
 THURSDAY = "2026-12-10T22:30:00Z"  # 17:30 Eastern, EDGAR open
@@ -438,6 +451,44 @@ def test_a_refusal_in_the_middle_of_a_pass_propagates_and_keeps_the_rest_waiting
     assert stored(store, acc(1))["disposition"] == KILLED and store.find_filing(SRC_FORM4, acc(2)) is None
     assert [w["accession"] for w in store.kv_get(WAITING_KEY)] == [acc(2), acc(3)]
     assert store.kv_get(ATTEMPTS_KEY) is None  # a refusal is not the filing's failure
+
+
+def fail_once(store, monkeypatch, method: str) -> None:
+    """Make one store method raise "database is locked" once, as after the busy timeout."""
+    real = getattr(store, method)
+    failures = [sqlite3.OperationalError("database is locked")]
+
+    def flaky(*args, **kwargs):
+        if failures:
+            raise failures.pop()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, method, flaky)
+
+
+@pytest.mark.parametrize("method", ["upsert_signal", "mark_rescore"])
+def test_a_failed_signal_write_leaves_nothing_and_the_next_pass_stores_filing_and_signal(
+    settings, store, sec, monkeypatch, method
+):
+    """The filing, its signal and the re-score flags are written in one transaction: when a write
+    fails the pass fails with nothing of the filing on file, so the next pass reads it again,
+    instead of finding a kept filing on file and never writing its signal."""
+    sec.add(CEO)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO)
+    bot, _ = make_bot(settings, store)
+    fail_once(store, monkeypatch, method)
+    with pytest.raises(sqlite3.OperationalError):
+        run(bot.run_once())
+    left = (store.find_filing(SRC_FORM4, CEO.accession), store.signals(), store.kv_get(WAITING_KEY))
+
+    again = run(bot.run_once())
+    assert (again.scanned, again.kept, again.signals) == (1, 1, 1)
+    (signal,) = store.signals()
+    assert signal["key"] == CEO.accession and signal["filing_ids"] == [stored(store, CEO.accession)["id"]]
+    funnel = store.funnel()
+    assert (funnel["scanned"], funnel[KEPT]) == (1, 1)  # counted once
+    assert left[:2] == (None, [])
+    assert [entry["accession"] for entry in left[2]] == [CEO.accession]
 
 
 def test_a_missing_contact_raises_configuration_error_before_any_request(settings, store, sec):
@@ -956,6 +1007,84 @@ def test_a_later_co_buyer_flags_the_earlier_signal_for_re_scoring(settings, stor
     rescored = store.get_signal(first["id"])
     assert (rescored["score"], rescored["status"], rescored["rescore"]) == (88, SIG_PASSED, 0)
     assert any(c["code"] == "cluster" for c in rescored["score_detail"]["components"])
+
+
+def congress_buy(
+    store, doc_id: str, *, traded: str, published: str, low: float = 50_001, high: float = 100_000,
+    side: str = DIR_BUY,
+) -> int:  # fmt: skip
+    """A House PTR purchase of EXRB on file with its signal, as CONGRESS RADAR stores them: a member
+    on a committee with jurisdiction, through a spouse, disclosed six days after the trade. At
+    $50,001 - $100,000 it scores 70 on its own, 80 with an insider buying within 30 days."""
+    filing = house_filing(
+        doc_id=doc_id, ticker="EXRB", tx_date=traded, tx_code="purchase" if side == DIR_BUY else "sale_full",
+        amount_min=low, amount_max=high, owner="spouse", committee_level="specific", published_at=published,
+    )  # fmt: skip
+    filing_id, _ = store.save_filing(filing)
+    signal = congress_signal(
+        doc_id=doc_id, ticker="EXRB", direction=side, amount_min=low, amount_max=high, event_time=traded,
+        published_at=published, lag_days=6, owner="spouse", committee_match=ARMED_SERVICES_MATCH,
+    )  # fmt: skip
+    signal.filing_ids = [filing_id]
+    return store.upsert_signal(signal)[0]
+
+
+def test_an_insider_purchase_after_a_congressional_buy_re_scores_that_buy(settings, store, sec):
+    """The congressional buy was scored before the insider bought: the Form 4 flags it for
+    re-scoring, and the insider-overlap points make it pass. Buys traded more than 30 days from the
+    purchase, and sales, are left alone: their score cannot change."""
+    bot, _ = make_bot(settings, store)
+    buy = congress_buy(store, "20039001", traded="2026-12-03", published="2026-12-09T05:00:00Z")
+    far = congress_buy(store, "20039002", traded="2026-11-06", published="2026-11-12T05:00:00Z")
+    sale = congress_buy(
+        store, "20039003", traded="2026-12-03", published="2026-12-09T05:00:00Z", side=DIR_SELL
+    )
+    run(Convergence(bot.ctx).run_once())
+    first = store.get_signal(buy)
+    assert (first["status"], first["kill_reason"], first["score"]) == (
+        SIG_KILLED,
+        "score_below_threshold",
+        70,
+    )
+
+    sec.add(CEO)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO)
+    run(bot.run_once())
+    assert [store.get_signal(i)["rescore"] for i in (buy, far, sale)] == [1, 0, 0]
+
+    run(Convergence(bot.ctx).run_once())
+    rescored = store.get_signal(buy)
+    assert (rescored["status"], rescored["score"], rescored["rescore"]) == (SIG_PASSED, 80, 0)
+    overlap = {c["code"]: c["reason"] for c in rescored["score_detail"]["components"]}["insider_overlap"]
+    assert "QUILLFEATHER MARTA J" in overlap
+
+
+def test_a_cross_source_re_score_never_briefs_stale_news_or_a_briefed_signal_again(settings, store, sec):
+    """Re-scoring follows CONVERGENCE's age rules: a buy that has grown too old by the time the
+    insider's filing arrives is scored again but killed as stale, and one already briefed keeps its
+    one alert."""
+    bot, clock = make_bot(settings, store, at="2026-12-10T12:00:00Z")
+    aging = congress_buy(store, "20038001", traded="2026-12-02", published="2026-12-08T05:00:00Z")
+    briefed = congress_buy(
+        store, "20039001", traded="2026-12-03", published="2026-12-09T05:00:00Z", low=250_001, high=500_000
+    )
+    run(Convergence(bot.ctx).run_once())
+    run(Brief(bot.ctx).run_once())
+    assert [store.get_signal(i)["status"] for i in (aging, briefed)] == [SIG_KILLED, SIG_BRIEFED]
+
+    clock.set(FRIDAY)  # the aging buy was disclosed 89.5 hours ago: older than 48 hours plus a day
+    sec.add(CEO)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO)
+    run(bot.run_once())
+    assert [store.get_signal(i)["rescore"] for i in (aging, briefed)] == [1, 1]
+    run(Convergence(bot.ctx).run_once())
+    run(Brief(bot.ctx).run_once())
+
+    old, kept = store.get_signal(aging), store.get_signal(briefed)
+    assert (old["status"], old["kill_reason"], old["score"]) == (SIG_KILLED, "stale_at_first_sight", 80)
+    assert (kept["status"], kept["score"]) == (SIG_BRIEFED, 90)
+    alerts = store.query("SELECT signal_id, kind FROM alerts ORDER BY id")
+    assert [a["signal_id"] for a in alerts if a["kind"] == KIND_CONGRESS_TRADE] == [briefed]
 
 
 # --- links ----------------------------------------------------------------------------------------------

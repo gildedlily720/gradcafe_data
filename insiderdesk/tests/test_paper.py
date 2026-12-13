@@ -10,7 +10,7 @@ from factories import congress_signal, insider_signal, whale_signal
 from helpers import no_sleep, run
 from insiderdesk import paper
 from insiderdesk.http import Http
-from insiderdesk.models import DIR_SELL
+from insiderdesk.models import DIR_SELL, KIND_CONGRESS_TRADE, KIND_INSIDER_BUY
 from insiderdesk.paper import CLOSED, OPEN, PENDING, SKIPPED, Ledger
 from insiderdesk.sources.prices import Bar, PriceError, Quote
 from insiderdesk.timeutil import iso
@@ -58,6 +58,17 @@ def fake_history(
     return history
 
 
+def failing(history, *tickers: str):
+    """``history`` with the lookups for ``tickers`` failing, as a 503 from the price source would."""
+
+    async def wrapped(http, ticker, start: date, end: date):
+        if ticker in tickers:
+            raise PriceError(f"price lookup failed for {ticker}: HTTP 503")
+        return await history(http, ticker, start, end)
+
+    return wrapped
+
+
 def ledger(settings, store, clock, **kw) -> Ledger:
     settings.price_provider = "yahoo"
     return Ledger(settings, store, Http(settings, store, sleep=no_sleep), now=clock, **kw)
@@ -72,6 +83,13 @@ def ledger(settings, store, clock, **kw) -> Ledger:
         ("2026-12-09T20:46:00", "2026-12-10"),  # 15:46 ET: too late, next session
         ("2026-12-10T02:30:00", "2026-12-10"),  # 21:30 ET on the 9th: the close has passed
         ("2026-07-01T19:50:00", "2026-07-02"),  # summer time: 15:50 EDT is after the cut-off
+        # NYSE early-close days end at 13:00 ET, so the cut-off is 12:45 ET.
+        ("2026-12-24T17:30:00", "2026-12-24"),  # Christmas Eve 12:30 ET: the 13:00 close is still ahead
+        ("2026-12-24T17:45:00", "2026-12-24"),  # 12:45 ET exactly: the last moment that still counts
+        ("2026-12-24T17:46:00", "2026-12-25"),  # 12:46 ET: next session (the series then gives Dec 28)
+        ("2026-12-24T19:00:00", "2026-12-25"),  # 14:00 ET: that day's close was an hour earlier
+        ("2026-11-27T19:00:00", "2026-11-28"),  # the day after Thanksgiving, 14:00 ET
+        ("2025-07-03T18:00:00", "2025-07-04"),  # July 3, 14:00 EDT
     ],
 )
 def test_entry_session(alerted, expected):
@@ -85,6 +103,33 @@ def test_a_daily_bar_is_final_only_after_its_session_has_settled():
     assert paper.is_final("2026-12-08", at("2026-12-09T14:00:00"))
     assert paper.close_stamp("2026-12-09") == "2026-12-09T21:00:00Z"
     assert paper.close_stamp("2026-07-01") == "2026-07-01T20:00:00Z"  # daylight time
+
+
+def test_early_close_days_are_stamped_at_their_real_13_00_close():
+    assert paper.close_stamp("2026-12-24") == "2026-12-24T18:00:00Z"  # 13:00 EST
+    assert paper.close_stamp("2026-11-27") == "2026-11-27T18:00:00Z"
+    assert paper.close_stamp("2025-07-03") == "2025-07-03T17:00:00Z"  # 13:00 EDT
+    # The bar is taken as final from 16:15 as on any day: later than the close, never earlier.
+    assert not paper.is_final("2026-12-24", at("2026-12-24T17:59:00"))  # 12:59 ET: still trading
+    assert not paper.is_final("2026-12-24", at("2026-12-24T18:15:00"))
+    assert paper.is_final("2026-12-24", at("2026-12-24T21:15:00"))
+
+
+def test_a_brief_after_an_early_close_enters_at_the_next_sessions_close(settings, store):
+    # Thursday 2026-12-24: the NYSE closes at 13:00 ET; the brief arrives at 14:00 ET.
+    alert_for(store, insider_signal(price=100.0), "2026-12-24T19:00:00Z")
+    # The same day at 12:30 ET: that day's 13:00 close could still be traded.
+    alert_for(store, insider_signal(accession="0000999001-26-000012", ticker="EXMPL"), "2026-12-24T17:30:00Z")
+    series = {"ACME": [("2026-12-23", 100.0), ("2026-12-24", 101.0), ("2026-12-28", 120.0)],
+              "EXMPL": [("2026-12-23", 50.0), ("2026-12-24", 51.0), ("2026-12-28", 55.0)],
+              "SPY": [("2026-12-23", 600.0), ("2026-12-24", 601.0), ("2026-12-28", 610.0)]}  # fmt: skip
+    clock = Clock("2026-12-28T22:00:00")
+    run(ledger(settings, store, clock, history=fake_history(series)).refresh())
+    entry = {p["instrument"]: (p["entry_price"], p["entry_at"]) for p in store.paper_positions()}
+    assert entry["ACME"] == (120.0, "2026-12-28T21:00:00Z")  # not the 13:00 close before the brief
+    assert entry["EXMPL"] == (51.0, "2026-12-24T18:00:00Z")  # stamped at the real 13:00 close
+    spy = {p["instrument"]: p["benchmark_entry"] for p in store.paper_positions()}
+    assert spy == {"ACME": 610.0, "EXMPL": 601.0}
 
 
 # --- stocks -----------------------------------------------------------------------------------------
@@ -223,6 +268,101 @@ def test_no_price_provider_means_no_requests_and_no_invented_prices(settings, st
     assert calls == []
 
 
+def test_without_a_price_source_a_stock_position_waits_and_is_priced_once_prices_are_on(settings, store):
+    clock = Clock("2026-12-01T15:00:00")  # 10:00 ET
+    alert_for(store, insider_signal(), iso(clock.now))
+    series = {"ACME": [("2026-12-01", 100.0), ("2026-12-11", 104.0)],
+              "SPY": [("2026-12-01", 600.0), ("2026-12-11", 606.0)]}  # fmt: skip
+    calls: list[str] = []
+    book = ledger(settings, store, clock, history=fake_history(series, calls=calls))
+    settings.price_provider = "none"
+    clock.now = at("2026-12-02T22:00:00")
+    run(book.refresh())
+    clock.now = at("2026-12-12T22:00:00")  # eleven days after the alert, still no price source
+    assert run(book.refresh())["skipped"] == 0
+    (p,) = store.paper_positions()
+    assert (p["status"], p["note"]) == (PENDING, "no price source (PRICE_PROVIDER=none)")
+    assert calls == []
+    settings.price_provider = "yahoo"  # prices are switched on: the whole series is there
+    assert run(book.refresh())["entered"] == 1
+    (p,) = store.paper_positions()
+    assert (p["status"], p["note"]) == (OPEN, "")
+    # The close of the alert's own session, never today's price.
+    assert (p["entry_price"], p["entry_at"]) == (100.0, "2026-12-01T21:00:00Z")
+    assert paper.position_view(p)["benchmark_return_pct"] == 1.0
+
+
+def test_an_open_position_keeps_its_last_mark_while_prices_are_off(settings, store):
+    clock = Clock("2026-12-07T15:00:00")
+    alert_for(store, insider_signal(), iso(clock.now))
+    series = {"ACME": [("2026-12-07", 100.0), ("2026-12-08", 110.0), ("2026-12-09", 120.0)],
+              "SPY": [("2026-12-07", 500.0), ("2026-12-08", 505.0), ("2026-12-09", 550.0)]}  # fmt: skip
+    clock.now = at("2026-12-08T21:30:00")
+    book = ledger(settings, store, clock, history=fake_history(series))
+    run(book.refresh())
+    settings.price_provider = "none"
+    clock.now = at("2026-12-20T21:30:00")
+    run(book.refresh())
+    (p,) = store.paper_positions()
+    assert (p["status"], p["last_price"], p["note"]) == (OPEN, 110.0, "no price source (PRICE_PROVIDER=none)")
+    settings.price_provider = "yahoo"
+    run(book.refresh())
+    (p,) = store.paper_positions()
+    assert (p["status"], p["last_price"], p["note"]) == (OPEN, 120.0, "")  # the reason went with the outage
+
+
+def test_switching_prices_on_clears_the_no_price_source_reason_before_the_entry_close(settings, store):
+    clock = Clock("2026-12-09T15:00:00")  # 10:00 ET
+    alert_for(store, insider_signal(), iso(clock.now))
+    series = {"ACME": [("2026-12-08", 104.0), ("2026-12-09", 110.0)],
+              "SPY": [("2026-12-08", 600.0), ("2026-12-09", 606.0)]}  # fmt: skip
+    book = ledger(settings, store, clock, history=fake_history(series))
+    settings.price_provider = "none"
+    run(book.refresh())
+    assert store.paper_positions()[0]["note"] == "no price source (PRICE_PROVIDER=none)"
+    settings.price_provider = "yahoo"
+    clock.now = at("2026-12-09T16:00:00")  # 11:00 ET: waiting for the day's close, no longer for prices
+    assert run(book.refresh())["entered"] == 0
+    (p,) = store.paper_positions()
+    assert (p["status"], p["note"]) == (PENDING, "")
+
+
+def test_the_give_up_clock_runs_only_while_prices_are_on(settings, store):
+    clock = Clock("2026-12-01T15:00:00")
+    alert_for(store, insider_signal(ticker="ZZZZ"), iso(clock.now))
+    book = ledger(settings, store, clock, history=fake_history({"SPY": [("2026-12-01", 500.0)]}))
+    settings.price_provider = "none"
+    run(book.refresh())
+    clock.now = at("2026-12-20T15:00:00")  # nineteen days later prices are switched on
+    settings.price_provider = "yahoo"
+    assert run(book.refresh())["skipped"] == 0  # one failed lookup is not ten days of them
+    (p,) = store.paper_positions()
+    assert p["status"] == PENDING and "No data found" in p["note"]
+    clock.now = at("2026-12-31T15:00:00")  # eleven days with prices on
+    assert run(book.refresh())["skipped"] == 1
+    (p,) = store.paper_positions()
+    assert p["status"] == SKIPPED and p["note"] == "never priced: No data found for ZZZZ"
+
+
+def test_a_position_skipped_only_for_want_of_a_price_source_is_reopened_once_prices_are_on(settings, store):
+    alert_for(store, insider_signal(), "2026-12-01T15:00:00Z")
+    alert_for(store, congress_signal(direction=DIR_SELL), "2026-12-01T15:00:00Z")
+    series = {"ACME": [("2026-12-01", 100.0), ("2026-12-11", 104.0)],
+              "SPY": [("2026-12-01", 600.0), ("2026-12-11", 606.0)]}  # fmt: skip
+    book = ledger(settings, store, Clock("2026-12-12T22:00:00"), history=fake_history(series))
+    book.open_new()
+    # What an earlier version recorded after ten days without a price source.
+    (stock,) = [p for p in store.paper_positions() if p["kind"] == KIND_INSIDER_BUY]
+    store.update_paper_position(
+        stock["id"], status=SKIPPED, note="never priced: no price source (PRICE_PROVIDER=none)"
+    )
+    assert run(book.refresh())["entered"] == 1
+    by_kind = {p["kind"]: p for p in store.paper_positions()}
+    assert (by_kind[KIND_INSIDER_BUY]["status"], by_kind[KIND_INSIDER_BUY]["entry_price"]) == (OPEN, 100.0)
+    sale = by_kind[KIND_CONGRESS_TRADE]  # a skip for any other reason stays a skip
+    assert (sale["status"], sale["note"]) == (SKIPPED, "sale disclosure: the ledger is long-only")
+
+
 def test_benchmark_failure_does_not_stop_the_positions(settings, store):
     clock = Clock("2026-12-09T15:00:00")
     alert_for(store, insider_signal(), iso(clock.now))
@@ -231,6 +371,55 @@ def test_benchmark_failure_does_not_stop_the_positions(settings, store):
     assert run(book.refresh())["entered"] == 1
     view = paper.position_view(store.paper_positions()[0])
     assert view["entry_price"] == 110.0 and view["benchmark_return_pct"] is None
+
+
+def test_a_position_closed_while_spy_is_missing_gets_spys_own_exit_close_later(settings, store):
+    settings.paper_hold_days = 90
+    alert_for(store, insider_signal(price=100.0), "2026-08-31T15:00:00Z")  # Monday 11:00 ET
+    series = {"ACME": [("2026-08-31", 100.0), ("2026-11-20", 110.0), ("2026-11-30", 130.0)],
+              "SPY": [("2026-08-31", 500.0), ("2026-11-20", 510.0), ("2026-11-30", 550.0)]}  # fmt: skip
+    clock = Clock("2026-11-20T22:00:00")
+    run(ledger(settings, store, clock, history=fake_history(series)).refresh())  # entered, marked
+    assert paper.position_view(store.paper_positions()[0])["benchmark_return_pct"] == 2.0
+
+    clock.now = at("2026-11-30T22:00:00")  # the exit close is final; only the SPY lookup fails
+    no_spy = failing(fake_history(series), "SPY")
+    assert run(ledger(settings, store, clock, history=no_spy).refresh())["closed"] == 1
+    view = paper.position_view(store.paper_positions()[0])
+    assert (view["status"], view["exit_price"], view["return_pct"]) == (CLOSED, 130.0, 30.0)
+    # The 11-20 mark is not SPY's exit close: the comparison is unknown, and left out of the totals.
+    assert view["benchmark_return_pct"] is None and view["excess_return_pct"] is None
+    assert paper.summarize(store.paper_positions())["benchmark"]["positions"] == 0
+
+    clock.now = at("2026-12-01T22:00:00")  # SPY answers again
+    assert run(ledger(settings, store, clock, history=fake_history(series)).refresh())["benchmarked"] == 1
+    view = paper.position_view(store.paper_positions()[0])
+    assert (view["benchmark_entry"], view["benchmark_last"]) == (500.0, 550.0)
+    assert (view["benchmark_return_pct"], view["excess_return_pct"]) == (10.0, 20.0)
+    bench = paper.summarize(store.paper_positions())["benchmark"]
+    assert (bench["positions"], bench["benchmark_pnl_usd"], bench["excess_pnl_usd"]) == (1, 10.0, 20.0)
+    # The stock leg stayed frozen, and the row is not looked at again.
+    assert (view["exit_price"], view["exit_at"]) == (130.0, "2026-11-30T21:00:00Z")
+    calls: list[str] = []
+    run(ledger(settings, store, clock, history=fake_history(series, calls=calls)).refresh())
+    assert calls == []
+
+
+def test_a_failed_spy_round_leaves_no_older_spy_mark_beside_a_fresh_stock_mark(settings, store):
+    clock = Clock("2026-12-07T15:00:00")
+    alert_for(store, insider_signal(), iso(clock.now))
+    series = {"ACME": [("2026-12-07", 100.0), ("2026-12-08", 110.0), ("2026-12-09", 120.0)],
+              "SPY": [("2026-12-07", 500.0), ("2026-12-08", 505.0), ("2026-12-09", 550.0)]}  # fmt: skip
+    clock.now = at("2026-12-08T21:30:00")
+    run(ledger(settings, store, clock, history=fake_history(series)).refresh())
+    assert paper.position_view(store.paper_positions()[0])["benchmark_return_pct"] == 1.0
+    clock.now = at("2026-12-09T21:30:00")
+    run(ledger(settings, store, clock, history=failing(fake_history(series), "SPY")).refresh())
+    view = paper.position_view(store.paper_positions()[0])
+    assert view["last_price"] == 120.0 and view["return_pct"] == 20.0  # the stock is still marked
+    assert view["benchmark_return_pct"] is None  # not yesterday's SPY beside today's stock price
+    run(ledger(settings, store, clock, history=fake_history(series)).refresh())
+    assert paper.position_view(store.paper_positions()[0])["benchmark_return_pct"] == 10.0
 
 
 # --- prediction markets -----------------------------------------------------------------------------

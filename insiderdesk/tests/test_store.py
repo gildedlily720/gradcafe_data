@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import sqlite3
 import threading
+from dataclasses import replace
 
 import pytest
 
@@ -14,6 +16,7 @@ from insiderdesk.models import (
     SRC_FORM4,
     SRC_HOUSE,
     SRC_POLYMARKET,
+    SRC_SENATE,
     UNPARSED,
     Filing,
     RunStats,
@@ -305,7 +308,7 @@ def test_lag_stats(store: Store):
     store.save_filing(ptr("2", "2026-12-01", "2026-12-11T15:00:00Z"))  # 10 days
     store.save_filing(ptr("3", "2026-11-21", "2026-12-11T15:00:00Z"))  # 20 days
     assert store.lag_stats(SRC_HOUSE) == {
-        "n": 3, "min": 10, "median": 20, "mean": 23.3, "p90": 40, "max": 40, "negative": 0,
+        "n": 3, "min": 10, "median": 20, "mean": 23.3, "p90": 40, "max": 40, "negative": 0, "amended_left_out": 0,
     }  # fmt: skip
 
 
@@ -346,6 +349,60 @@ def test_the_median_is_exact_and_the_percentile_is_an_observed_value(store: Stor
     assert store.lag_stats(SRC_HOUSE)["median"] == 5
     store.save_filing(ptr("6", "2026-12-05"))  # 6 days: 5 and 6 in the middle
     assert store.lag_stats(SRC_HOUSE)["median"] == 5.5
+
+
+def test_an_amendment_counts_its_trades_from_the_report_it_amends(store: Store):
+    def report(source, ext, filed, rows, *, form_type="PTR", **payload):
+        return Filing(source=source, ext_id=ext, url="u", actor="Sen X", disposition=KEPT, form_type=form_type,
+                      published_at=f"{filed}T15:00:00Z", payload={"filing_date": filed, **payload},
+                      transactions=rows)  # fmt: skip
+
+    def row(seq, tx_date, kill_reason=None, tx_code="purchase", **details):
+        return Transaction(seq=seq, tx_code=tx_code, direction=DIR_BUY, disposition=KILLED if kill_reason else KEPT,
+                           kill_reason=kill_reason, ticker="ACME", tx_date=tx_date, details=details)  # fmt: skip
+
+    # The original Senate report, filed 17 days after the trade.
+    store.save_filing(report(SRC_SENATE, "orig", "2024-11-15", [row(1, "2024-10-29")]))
+    # Its second amendment, filed in 2026. The row that repeats the trade on file is left out (it is
+    # counted once, from the original); the other rows count from the date of the report they amend
+    # (16 days), not from the amendment's own filing date (644 days).
+    amended = {"report_date": "2024-11-15", "link_date": "2024-11-15"}
+    store.save_filing(report(SRC_SENATE, "amend-2", "2026-08-05", [
+        row(1, "2024-10-29", "ptr_amendment_duplicate"),
+        row(2, "2024-10-30"),
+        row(3, "2024-10-30", "ptr_below_min_amount"),
+    ], form_type="PTR/A", amendment=2, source_extra=amended))  # fmt: skip
+    # A heading that could not be read leaves the date in the listing's link.
+    store.save_filing(report(SRC_SENATE, "amend-1", "2026-08-20", [row(1, "2025-04-22")], form_type="PTR/A",
+                             amendment=1, source_extra={"report_date": None, "link_date": "2025-05-14"}))  # fmt: skip
+    stats = store.lag_stats(SRC_SENATE, limit_days=45)
+    assert (stats["n"], stats["median"], stats["max"], stats["over_limit"]) == (4, 16.5, 22, 0)
+    assert stats["amended_left_out"] == 1
+    # A trade dated after the report an amendment amends was not in that report: it counts from the
+    # amendment's own date (20 days), and is no "row dated after its own report".
+    store.save_filing(report(SRC_SENATE, "amend-3", "2026-08-21", [row(1, "2026-08-01")], form_type="PTR/A",
+                             amendment=1, source_extra={"report_date": "2025-05-14"}))  # fmt: skip
+    stats = store.lag_stats(SRC_SENATE)
+    assert (stats["n"], stats["max"], stats["negative"], stats["amended_left_out"]) == (5, 22, 0, 1)
+
+    # The House marks an amended row without naming the report it amends: with no date to count
+    # from, that row is left out. A row printed as new in the same report is a new disclosure.
+    store.save_filing(report(SRC_HOUSE, "20099001", "2026-05-15", [
+        row(1, "2025-12-26", filing_status="Amended"),
+        row(2, "2026-05-01", filing_status="New"),
+    ], form_type="PTR/A", amendment=0))  # fmt: skip
+    house = store.lag_stats(SRC_HOUSE)
+    assert (house["n"], house["max"]) == (1, 14) and house["amended_left_out"] == 1
+
+    # A Form 4/A: the purchase it repeats is counted from the original, and its other rows have no
+    # original date on file.
+    store.save_filing(form4())
+    store.save_filing(replace(form4("0001-26-000002", rows=[
+        row(0, "2026-06-01", "f4_amendment_duplicate", tx_code="P"),
+        row(1, "2026-06-01", "f4_sale", tx_code="S"),
+    ]), form_type="4/A"))  # fmt: skip
+    form = store.lag_stats(SRC_FORM4)
+    assert (form["n"], form["max"]) == (2, 1) and form["amended_left_out"] == 2
 
 
 def test_visibility_delay_is_measured_only_for_reports_seen_to_appear(store: Store):
@@ -398,6 +455,43 @@ def test_readers_on_other_threads_see_committed_writes(store: Store):
     t.start()
     t.join()
     assert seen == [1]
+
+
+def test_atomic_writes_a_filing_and_its_signal_together_or_not_at_all(store: Store):
+    with pytest.raises(RuntimeError):
+        with store.atomic():
+            store.save_filing(form4())
+            store.upsert_signal(signal())
+            raise RuntimeError("the next write failed")
+    assert store.find_filing(SRC_FORM4, "0001-26-000001") is None and store.signals() == []
+
+    with store.atomic():
+        filing_id, created = store.save_filing(form4())
+        store.upsert_signal(signal())
+    assert created and store.find_filing(SRC_FORM4, "0001-26-000001")["id"] == filing_id
+    assert [s["key"] for s in store.signals()] == ["k1"]
+
+
+def test_inside_atomic_a_failed_write_undoes_only_itself_and_readers_wait_for_the_commit(store: Store):
+    seen: list[int] = []
+
+    def count_from_another_thread() -> None:
+        reader = threading.Thread(target=lambda: seen.append(store.scalar("SELECT COUNT(*) FROM filings")))
+        reader.start()
+        reader.join()
+
+    with store.atomic():
+        store.save_filing(form4())
+        with pytest.raises(sqlite3.IntegrityError):
+            with store.tx() as conn:
+                conn.execute("INSERT INTO kv(key, value, updated_at) VALUES('a', '1', 'now')")
+                conn.execute("INSERT INTO kv(key, value, updated_at) VALUES('a', '2', 'now')")
+        with store.atomic():  # a block inside a block is part of it
+            store.kv_set("b", 2)
+        count_from_another_thread()
+    count_from_another_thread()
+    assert seen == [0, 1]
+    assert store.kv_get("a") is None and store.kv_get("b") == 2
 
 
 def test_in_memory_store_is_shared_across_threads():

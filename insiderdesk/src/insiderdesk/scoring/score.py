@@ -6,8 +6,11 @@ the terminal show, so a score is never a black box.
 
 from __future__ import annotations
 
+import math
+from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import Any
 
+from ..briefing import number, odds, percent, share_price
 from ..models import (
     DIR_BUY,
     KIND_CONGRESS_TRADE,
@@ -34,17 +37,38 @@ ROLE_LABELS = {
 FUND_OR_SHELL_SIC = {"6726", "6770"}  # unit investment trusts / closed-end funds; blank-check companies
 
 
-def money(value: float | None) -> str:
-    if value is None:
+# The short forms of money, largest first: (from, divided by, suffix, rounded to).
+MONEY_UNITS = (
+    (Decimal(1_000_000_000), Decimal(1_000_000_000), "B", Decimal("0.01")),
+    (Decimal(1_000_000), Decimal(1_000_000), "M", Decimal("0.01")),
+    (Decimal(10_000), Decimal(1_000), "K", Decimal(1)),
+    (Decimal(0), Decimal(1), "", Decimal(1)),
+)
+
+
+def money(value: float | None, *, floor: bool = False) -> str:
+    """Dollars in short form: $950, $9,999, $250K, $1.25M, $3.40B. The unit is chosen after
+    rounding, so 999,500 reads $1.00M, not $1000K. With ``floor`` the figure is cut, never rounded
+    up: a reason then never shows an amount past the tier boundary it was scored against."""
+    amount = number(value)
+    if amount is None:
         return "n/a"
-    value = float(value)
-    if abs(value) >= 1_000_000_000:
-        return f"${value / 1_000_000_000:.2f}B"
-    if abs(value) >= 1_000_000:
-        return f"${value / 1_000_000:.2f}M"
-    if abs(value) >= 10_000:
-        return f"${value / 1_000:.0f}K"
-    return f"${value:,.0f}"
+    mode = ROUND_DOWN if floor else ROUND_HALF_UP
+    size = abs(Decimal(repr(amount)))
+    unit = next(i for i, (start, *_) in enumerate(MONEY_UNITS) if size >= start)
+    shown = (size / MONEY_UNITS[unit][1]).quantize(MONEY_UNITS[unit][3], rounding=mode)
+    if unit > 0 and shown * MONEY_UNITS[unit][1] >= MONEY_UNITS[unit - 1][0]:
+        unit -= 1  # rounding reached the next unit up: 999,999 is $1.00M
+        shown = (size / MONEY_UNITS[unit][1]).quantize(MONEY_UNITS[unit][3], rounding=mode)
+    suffix = MONEY_UNITS[unit][2]
+    sign = "-" if amount < 0 and shown else ""
+    return f"${sign}{shown:,}{suffix}" if not suffix else f"${sign}{shown}{suffix}"
+
+
+def _dollars(value: Any) -> str:
+    """Whole dollars, cut rather than rounded, as a disclosed range is printed: $15,001."""
+    amount = number(value)
+    return "n/a" if amount is None else f"${math.trunc(amount):,}"
 
 
 def _tier_min(tiers: list[dict[str, Any]], value: float) -> dict[str, Any] | None:
@@ -101,7 +125,9 @@ def score_insider_buy(signal: dict[str, Any], evidence: Evidence, rubric: Rubric
     if tier:
         out.append(
             ScoreComponent(
-                "size", float(tier["points"]), f"{money(amount)} paid ({money(tier['min'])}+ tier)"
+                "size",
+                float(tier["points"]),
+                f"{money(amount, floor=True)} paid ({money(tier['min'])}+ tier)",
             )
         )
 
@@ -134,15 +160,20 @@ def score_insider_buy(signal: dict[str, Any], evidence: Evidence, rubric: Rubric
         pct = float(d["holding_increase_pct"])
         tier = _tier_min(conviction.get("tiers") or [], pct)
         if tier:
-            out.append(ScoreComponent("conviction", float(tier["points"]), f"holding increased {pct:,.0f}%"))
+            out.append(
+                ScoreComponent("conviction", float(tier["points"]), f"holding increased {percent(pct)}")
+            )
 
     if d.get("late") is True:
         days = d.get("business_days_to_file")
+        first, last = d.get("first_tx_date"), d.get("last_tx_date")
+        # The days count from the earliest purchase, the late one: name it when there are several.
+        trade = f"the purchase of {first}" if first and last and first != last else "the trade"
         out.append(
             ScoreComponent(
                 "late",
                 float(r.get("late", 0)),
-                f"filed late ({days} business days after the trade; 2 allowed)",
+                f"filed late ({days} business days after {trade}; 2 allowed)",
             )
         )
     elif d.get("late") is False:
@@ -190,7 +221,7 @@ def score_insider_buy(signal: dict[str, Any], evidence: Evidence, rubric: Rubric
             ScoreComponent(
                 "penny_stock",
                 float(pen.get("penny_stock", 0)),
-                f"paid ${float(price):.2f} a share (under $1)",
+                f"paid {share_price(price)} a share (under $1)",
             )
         )
     if str(d.get("sic") or "") in FUND_OR_SHELL_SIC:
@@ -225,7 +256,7 @@ def score_congress_trade(signal: dict[str, Any], evidence: Evidence, rubric: Rub
     tier = _tier_min(r["amount"], low)
     if tier:
         high = signal.get("amount_max")
-        rng = f"${low:,.0f}+" if high is None else f"${low:,.0f}-${float(high):,.0f}"
+        rng = f"{_dollars(low)}+" if high is None else f"{_dollars(low)}-{_dollars(high)}"
         out.append(ScoreComponent("amount", float(tier["points"]), f"disclosed range {rng}"))
 
     match = d.get("committee_match") or {}
@@ -350,7 +381,9 @@ def score_whale_cluster(signal: dict[str, Any], evidence: Evidence, rubric: Rubr
     amount = float(signal.get("amount_usd") or 0.0)
     tier = _tier_min(r["size"], amount)
     if tier:
-        out.append(ScoreComponent("size", float(tier["points"]), f"{money(amount)} net buying combined"))
+        out.append(
+            ScoreComponent("size", float(tier["points"]), f"{money(amount, floor=True)} net buying combined")
+        )
 
     top10 = sum(1 for w in wallets if _list_rank(w) is not None and _list_rank(w) <= 10)
     rank = r.get("rank") or {}
@@ -385,24 +418,28 @@ def score_whale_cluster(signal: dict[str, Any], evidence: Evidence, rubric: Rubr
                 ScoreComponent(
                     "price_room",
                     float(near["points"]),
-                    f"entry {price:.3f}: outcome is already priced as near-certain",
+                    f"entry {odds(price, rounding=ROUND_CEILING)}: outcome is already priced as near-certain",
                 )
             )
         elif long_shot and price < float(long_shot["below"]):
             out.append(
-                ScoreComponent("price_room", float(long_shot["points"]), f"entry {price:.3f}: a long shot")
+                ScoreComponent(
+                    "price_room",
+                    float(long_shot["points"]),
+                    f"entry {odds(price, rounding=ROUND_FLOOR)}: a long shot",
+                )
             )
         elif info and float(info["low"]) <= price <= float(info["high"]):
             out.append(
                 ScoreComponent(
-                    "price_room", float(info["points"]), f"entry {price:.3f}: the outcome is still open"
+                    "price_room", float(info["points"]), f"entry {odds(price)}: the outcome is still open"
                 )
             )
 
-    span = d.get("span_seconds")
+    span = number(d.get("span_seconds"))
     tight = r.get("tight") or {}
-    if span is not None and tight and float(span) <= float(tight["within_seconds"]):
-        out.append(ScoreComponent("tight", float(tight["points"]), f"cluster formed in {int(float(span))}s"))
+    if span is not None and tight and span <= float(tight["within_seconds"]):
+        out.append(ScoreComponent("tight", float(tight["points"]), f"cluster formed in {int(span)}s"))
 
     meaningful = r.get("every_wallet_meaningful") or {}
     if (
@@ -433,7 +470,9 @@ def score_whale_cluster(signal: dict[str, Any], evidence: Evidence, rubric: Rubr
     if liquidity is not None and thin and float(liquidity) < float(thin["below_liquidity_usd"]):
         out.append(
             ScoreComponent(
-                "thin_market", float(thin["points"]), f"thin market ({money(float(liquidity))} liquidity)"
+                "thin_market",
+                float(thin["points"]),
+                f"thin market ({money(liquidity, floor=True)} liquidity)",
             )
         )
 
