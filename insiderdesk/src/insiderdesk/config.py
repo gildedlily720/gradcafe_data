@@ -75,6 +75,11 @@ ENV_VARS: dict[str, tuple[str, str]] = {
     ),
     # --- bot 3: WHALE TRACKER ---------------------------------------------------------------
     "WHALE_TOP_N": ("50", "Track this many wallets from the top of the Polymarket profit leaderboard."),
+    "WHALE_LEADERBOARD_PERIOD": (
+        "all",
+        "Which profit leaderboard defines the top wallets: 'all' (all-time), 'month', 'week' or 'day'. "
+        "Many all-time leaders no longer trade; the terminal shows how many tracked wallets are active.",
+    ),
     "WHALE_POLL_SECONDS": ("60", "How often to pull recent trades for the tracked wallets."),
     "WHALE_WINDOW_SECONDS": (
         "900",
@@ -124,6 +129,7 @@ ENV_VARS: dict[str, tuple[str, str]] = {
 }
 
 SENSITIVE = {"SEC_USER_AGENT", "DISCORD_WEBHOOK_URL"}
+WHALE_PERIODS = ("all", "month", "week", "day")
 _TRUE = {"1", "true", "yes", "on", "y"}
 
 # Placeholder values shown in .env.example for variables whose default is empty.
@@ -171,6 +177,17 @@ def env_example() -> str:
         out += [f"# {line}" for line in _wrap(description)]
         out.append(f"# {name}={_EXAMPLE_VALUES.get(name, default)}")
     return "\n".join(out) + "\n"
+
+
+def settings_markdown() -> str:
+    """The settings tables in README.md, generated from :data:`ENV_VARS` so the two cannot drift."""
+    out: list[str] = []
+    for name, (default, description) in ENV_VARS.items():
+        if name in _SECTIONS:
+            out += ["", f"**{_SECTIONS[name]}**", "", "| Setting | Default | What it does |", "|---|---|---|"]
+        shown = f"`{default}`" if default else "*(empty)*"
+        out.append(f"| `{name}` | {shown} | {description.replace('|', '/')} |")
+    return "\n".join(out).strip() + "\n"
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
@@ -257,6 +274,7 @@ class Settings:
     congress_backfill_days: int = 45
     # bot 3
     whale_top_n: int = 50
+    whale_leaderboard_period: str = "all"
     whale_poll_seconds: float = 60.0
     whale_window_seconds: float = 900.0
     whale_min_wallets: int = 3
@@ -292,6 +310,9 @@ class Settings:
         provider = text("PRICE_PROVIDER").lower() or "none"
         if provider not in {"yahoo", "none"}:
             raise ValueError(f"PRICE_PROVIDER={provider!r} must be 'yahoo' or 'none'")
+        period = text("WHALE_LEADERBOARD_PERIOD").lower() or "all"
+        if period not in WHALE_PERIODS:
+            raise ValueError(f"WHALE_LEADERBOARD_PERIOD={period!r} must be one of {', '.join(WHALE_PERIODS)}")
         threshold = _num(env, "CONVERGENCE_THRESHOLD", float, 0)
         if threshold > 100:
             raise ValueError("CONVERGENCE_THRESHOLD must be between 0 and 100")
@@ -310,6 +331,7 @@ class Settings:
             congress_cluster_days=_num(env, "CONGRESS_CLUSTER_DAYS", int, 1),
             congress_backfill_days=_num(env, "CONGRESS_BACKFILL_DAYS", int, 0),
             whale_top_n=_num(env, "WHALE_TOP_N", int, 1),
+            whale_leaderboard_period=period,
             whale_poll_seconds=_num(env, "WHALE_POLL_SECONDS", float, 10),
             whale_window_seconds=_num(env, "WHALE_WINDOW_SECONDS", float, 60),
             whale_min_wallets=_num(env, "WHALE_MIN_WALLETS", int, 2),
@@ -351,6 +373,7 @@ class Settings:
             "congress_cluster_days": self.congress_cluster_days,
             "congress_backfill_days": self.congress_backfill_days,
             "whale_top_n": self.whale_top_n,
+            "whale_leaderboard_period": self.whale_leaderboard_period,
             "whale_poll_seconds": self.whale_poll_seconds,
             "whale_window_seconds": self.whale_window_seconds,
             "whale_min_wallets": self.whale_min_wallets,

@@ -59,15 +59,24 @@ class Convergence(Bot):
 
     # -- decisions ---------------------------------------------------------------------------------
     def _is_stale(self, signal: dict[str, Any]) -> bool:
+        """Old news is never briefed. Age counts from the moment the record became public.
+
+        Most sources stamp that moment (``published_at``). A list that is refreshed in batches and
+        carries no publication time (the House Clerk's) can reveal a report days after it was
+        filed; the bot that saw it appear between two polls records ``details.visible_at``, and
+        that is the clock used here.
+        """
         if signal.get("is_backfill"):
             return True
         limit = self.settings.alert_max_age_hours
         if limit <= 0:
             return False
-        stamp = parse_iso(signal.get("published_at")) or parse_iso(signal.get("created_at"))
+        details = signal.get("details") or {}
+        visible = parse_iso(details.get("visible_at"))
+        stamp = visible or parse_iso(signal.get("published_at")) or parse_iso(signal.get("created_at"))
         if stamp is None:
             return False
-        if (signal.get("details") or {}).get("published_precision") == "date":
+        if visible is None and details.get("published_precision") == "date":
             limit += DATE_PRECISION_SLACK_HOURS
         return (self.ctx.now() - stamp) > timedelta(hours=limit)
 

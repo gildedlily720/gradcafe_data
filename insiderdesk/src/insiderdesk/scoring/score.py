@@ -205,7 +205,7 @@ def score_congress_trade(signal: dict[str, Any], evidence: Evidence, rubric: Rub
         ScoreComponent(
             "base",
             float(r["base"].get("buy" if is_buy else "sell", 0)),
-            f"stock/option {verb} by a sitting member, from the official report",
+            f"stock/option {verb} by a member of Congress, from the official report",
         )
     ]
 

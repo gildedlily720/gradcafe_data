@@ -77,6 +77,23 @@ def test_date_precision_sources_get_a_day_of_slack(settings, store):
     assert store.get_signal(late)["kill_reason"] == "stale_at_first_sight"
 
 
+def test_a_report_that_surfaced_late_is_judged_by_when_it_became_visible(settings, store):
+    # The House Clerk refreshes its lists in batches: a report filed on Friday 2026-12-04 can first
+    # appear on Monday. Seen appearing between two polls an hour ago, it is news; without that
+    # observation the same report is stale.
+    now = datetime(2026, 12, 7, 16, 0, tzinfo=timezone.utc)
+    filed = dict(published_at="2026-12-04T15:00:00Z", committee_match=ARMED_SERVICES_MATCH)
+    seen, _ = store.upsert_signal(congress_signal(visible_at="2026-12-07T14:00:00Z", **filed))
+    unseen, _ = store.upsert_signal(congress_signal(doc_id="20039098", **filed))
+    old, _ = store.upsert_signal(
+        congress_signal(doc_id="20039097", visible_at="2026-12-04T16:00:00Z", **filed)
+    )
+    score_all(make(settings, store, now=now))
+    assert store.get_signal(seen)["status"] == SIG_PASSED
+    assert store.get_signal(unseen)["kill_reason"] == "stale_at_first_sight"
+    assert store.get_signal(old)["kill_reason"] == "stale_at_first_sight"  # visible for 72 hours
+
+
 def test_staleness_check_can_be_disabled(settings, store):
     settings.alert_max_age_hours = 0
     sid, _ = store.upsert_signal(insider_signal(published_at="2026-01-05T21:00:00Z"))

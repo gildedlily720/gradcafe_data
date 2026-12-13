@@ -1,0 +1,38 @@
+# systemd user unit: keeps the desk running on a Linux box and restarts it after a crash or reboot.
+#
+#   git clone <your fork> ~/insiderdesk-repo && cd ~/insiderdesk-repo/insiderdesk
+#   python3 -m venv .venv && .venv/bin/pip install .
+#   cp .env.example .env                      # fill in SEC_USER_AGENT etc.; chmod 600 .env
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/insiderdesk.service ~/.config/systemd/user/
+#   # edit the three paths below if your checkout lives somewhere else
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now insiderdesk
+#   loginctl enable-linger "$USER"            # keep it running after you log out
+#   journalctl --user -u insiderdesk -f       # the log
+#
+# The terminal listens on 127.0.0.1:8765 by default. To look at it from another machine use an SSH
+# tunnel (ssh -L 8765:127.0.0.1:8765 you@server); it has no login and should not face the internet.
+
+[Unit]
+Description=insiderdesk: watches official insider, Congress and whale feeds (read-only, never trades)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/insiderdesk-repo/insiderdesk
+EnvironmentFile=%h/insiderdesk-repo/insiderdesk/.env
+ExecStart=%h/insiderdesk-repo/insiderdesk/.venv/bin/insiderdesk run
+Restart=on-failure
+RestartSec=20
+TimeoutStopSec=25
+# The desk only needs to write its database folder.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/insiderdesk-repo/insiderdesk/var
+
+[Install]
+WantedBy=default.target

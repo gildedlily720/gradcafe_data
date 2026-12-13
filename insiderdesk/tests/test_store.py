@@ -273,9 +273,9 @@ def test_entities_and_members(store: Store):
 
 
 def test_lag_stats(store: Store):
-    def ptr(ext, tx_date, published):
+    def ptr(ext, tx_date, published, **payload):
         return Filing(source=SRC_HOUSE, ext_id=ext, url="u", actor="Rep X", disposition=KEPT, form_type="PTR",
-                      published_at=published,
+                      published_at=published, payload=payload,
                       transactions=[Transaction(seq=0, tx_code="purchase", direction=DIR_BUY, disposition=KEPT,
                                                 ticker="ACME", tx_date=tx_date)])  # fmt: skip
 
@@ -283,7 +283,30 @@ def test_lag_stats(store: Store):
     store.save_filing(ptr("1", "2026-11-01", "2026-12-11T15:00:00Z"))  # 40 days
     store.save_filing(ptr("2", "2026-12-01", "2026-12-11T15:00:00Z"))  # 10 days
     store.save_filing(ptr("3", "2026-11-21", "2026-12-11T15:00:00Z"))  # 20 days
-    assert store.lag_stats(SRC_HOUSE) == {"n": 3, "min": 10, "median": 20, "mean": 23.3, "p90": 40, "max": 40}
+    assert store.lag_stats(SRC_HOUSE) == {
+        "n": 3, "min": 10, "median": 20, "mean": 23.3, "p90": 40, "max": 40, "negative": 0,
+    }  # fmt: skip
+
+
+def test_lag_uses_the_eastern_filing_day_and_reports_late_and_impossible_rows(store: Store):
+    def ptr(ext, tx_date, published, **payload):
+        return Filing(source=SRC_HOUSE, ext_id=ext, url="u", actor="Rep X", disposition=KEPT, form_type="PTR",
+                      published_at=published, payload=payload,
+                      transactions=[Transaction(seq=0, tx_code="purchase", direction=DIR_BUY, disposition=KEPT,
+                                                ticker="ACME", tx_date=tx_date)])  # fmt: skip
+
+    # Filed 2026-12-03 22:48 Eastern, which is already 12-04 in UTC: the lag is 2 days, not 3.
+    store.save_filing(ptr("1", "2026-12-01", "2026-12-04T03:48:32Z"))
+    # A date-only stamp (midnight UTC) names the filing day itself.
+    store.save_filing(ptr("2", "2026-10-01", "2026-12-01T00:00:00Z"))  # 61 days: past the limit
+    # The source's own filing date wins over the timestamp.
+    store.save_filing(ptr("3", "2026-11-25", "2026-12-09T15:00:00Z", filing_date="2026-12-05"))  # 10
+    # A trade dated after its own report is a data error in the document, not a negative lag.
+    store.save_filing(ptr("4", "2026-12-09", "2026-12-08T15:00:00Z"))
+    stats = store.lag_stats(SRC_HOUSE, limit_days=45)
+    assert (stats["n"], stats["min"], stats["median"], stats["max"]) == (3, 2, 10, 61)
+    assert stats["negative"] == 1
+    assert (stats["limit_days"], stats["over_limit"], stats["over_limit_pct"]) == (45, 1, 33.3)
 
 
 def test_paper_positions(store: Store):

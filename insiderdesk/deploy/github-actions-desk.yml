@@ -1,0 +1,93 @@
+# OPT-IN TEMPLATE. It does nothing while it lives in insiderdesk/deploy/.
+#
+# This runs one pass of the desk (`insiderdesk once`) on GitHub's schedulers, so briefs keep
+# arriving without a machine of your own. To switch it on:
+#
+#   1. Copy this file to .github/workflows/insiderdesk-desk.yml on the repository's default branch.
+#   2. Repository Settings > Secrets and variables > Actions > New repository secret:
+#        SEC_USER_AGENT        Your Name you@example.com     (SEC asks automated clients to declare
+#                                                             a contact; without it FORM 4 WATCH is off)
+#        DISCORD_WEBHOOK_URL   the webhook briefs are posted to (optional: without it briefs are
+#                              only written to the run log)
+#   3. Optional repository variables (same page, "Variables" tab) for any setting in .env.example,
+#      then add them to the env block below.
+#
+# What to expect:
+#   - Scheduled workflows start late when GitHub is busy and cannot run more often than every five
+#     minutes. This is a periodic sweep, not a process that watches every minute. WHALE TRACKER
+#     needs minute-level polling to see a 15-minute cluster form: for that, run `insiderdesk run`
+#     on a machine (deploy/Dockerfile or deploy/insiderdesk.service).
+#   - The database travels between runs in the Actions cache. GitHub drops caches that are not
+#     used for seven days; if that happens the next run starts fresh, loads recent filings as
+#     context and alerts on nothing old.
+#   - The Senate feed stays off. Enabling it means accepting the Senate eFD agreement yourself:
+#     read docs/SENATE_AGREEMENT.md first, then add SENATE_EFD_ACCEPT_AGREEMENT: "true" below.
+#   - On a public repository the run log is public. The desk never prints the contact address or
+#     the webhook, but the log does show counts and the names that appear in public filings.
+#
+# This template has not been run on GitHub by its author; `insiderdesk once` itself is covered by
+# the test suite. Check the first few runs.
+
+name: insiderdesk desk
+
+on:
+  schedule:
+    # Every 15 minutes, offset from the top of the hour (the busiest scheduling slot).
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: insiderdesk-desk
+  cancel-in-progress: false
+
+jobs:
+  once:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: insiderdesk
+    env:
+      INSIDERDESK_DB: ${{ github.workspace }}/insiderdesk/var/insiderdesk.db
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+          activate-environment: true
+
+      - name: Install insiderdesk
+        run: uv pip install .
+
+      - name: Restore the desk database
+        uses: actions/cache/restore@v4
+        with:
+          path: insiderdesk/var
+          key: insiderdesk-db-${{ github.run_id }}
+          restore-keys: |
+            insiderdesk-db-
+
+      - name: One pass of every bot
+        run: insiderdesk once
+
+      - name: Funnel for the last 24 hours
+        if: always()
+        run: |
+          {
+            echo '```'
+            insiderdesk stats --window 24h
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the desk database
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: insiderdesk/var
+          key: insiderdesk-db-${{ github.run_id }}

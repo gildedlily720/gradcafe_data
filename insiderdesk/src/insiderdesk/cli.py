@@ -453,6 +453,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 # --- read-only reports ------------------------------------------------------------------------------
+def _lag_text(lag: dict[str, Any]) -> str:
+    """'24d median, 2.7% over 45d (n=221)': the measured gap between a trade and its disclosure."""
+    if not lag:
+        return ""
+    late = f", {lag['over_limit_pct']}% over {lag['limit_days']}d" if lag.get("limit_days") else ""
+    return f"{lag['median']}d median{late} (n={lag['n']:,})"
+
+
 def cmd_stats(args: argparse.Namespace) -> int:
     from .web.app import overview
 
@@ -491,7 +499,7 @@ def cmd_stats(args: argparse.Namespace) -> int:
                 s["unparsed"],
                 s["errors"],
                 "" if s["noise_killed_pct"] is None else f"{s['noise_killed_pct']}%",
-                f"{lag['median']}d median (n={lag['n']})" if lag else "",
+                _lag_text(lag),
             ]  # fmt: skip
         )
     out(

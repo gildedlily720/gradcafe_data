@@ -1,0 +1,34 @@
+# insiderdesk with Docker Compose.
+#
+#   cd insiderdesk
+#   cp .env.example .env        # then fill in SEC_USER_AGENT and, if you want pings, DISCORD_WEBHOOK_URL
+#   docker compose -f deploy/docker-compose.yml up -d --build
+#   docker compose -f deploy/docker-compose.yml logs -f
+#   open http://127.0.0.1:8765/
+#
+# One-off commands run in the same image:
+#   docker compose -f deploy/docker-compose.yml run --rm insiderdesk doctor
+#   docker compose -f deploy/docker-compose.yml run --rm insiderdesk stats
+
+services:
+  insiderdesk:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: insiderdesk:local
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      INSIDERDESK_DB: /data/insiderdesk.db
+      INSIDERDESK_HOST: 0.0.0.0
+      INSIDERDESK_PORT: "8765"
+    volumes:
+      - insiderdesk-data:/data
+    ports:
+      # The terminal has no login: keep it on localhost, or put your own authenticating proxy in front.
+      - "127.0.0.1:8765:8765"
+    stop_grace_period: 20s
+
+volumes:
+  insiderdesk-data:

@@ -87,10 +87,11 @@ KILL_REASONS: dict[str, str] = {
     "ptr_exchange": "Exchange / corporate action, not a market trade",
     "ptr_below_min_amount": "Amount range below the minimum",
     "ptr_no_ticker": "Security could not be identified (no ticker)",
-    "ptr_not_member": "Filer is not a sitting member of Congress",
+    "ptr_not_member": "Filer was not a member of Congress when the trade was made",
     "ptr_amendment_duplicate": "Amendment repeating a trade already recorded",
     "ptr_paper_unparsed": "Paper filing (scanned image): cannot be read automatically",
     "ptr_no_transactions": "Report lists no transactions",
+    "ptr_unreadable_row": "Row could not be read reliably (type, date or amount missing or inconsistent)",
     # WHALE TRACKER (fill level)
     "pm_not_buy": "Not a buy (sell or non-trade activity)",
     "pm_dust": "Fill below the minimum size",

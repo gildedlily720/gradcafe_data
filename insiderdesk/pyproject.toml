@@ -38,6 +38,8 @@ filterwarnings = ["ignore:Using `httpx` with `starlette.testclient` is deprecate
 line-length = 110
 target-version = "py310"
 src = ["src", "tests"]
+# Recon notes quote reference code verbatim and fixtures are captured records: neither is project code.
+extend-exclude = ["docs", "tests/fixtures"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]

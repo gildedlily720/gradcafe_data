@@ -51,6 +51,7 @@ KIND_LABELS = {
 WINDOWS = {"session": None, "24h": 24, "7d": 24 * 7, "30d": 24 * 30, "all": None}
 SOURCE_BOT = {SRC_FORM4: "form4", SRC_HOUSE: "congress", SRC_SENATE: "congress", SRC_POLYMARKET: "whales"}
 LAG_SOURCES = (SRC_FORM4, SRC_HOUSE, SRC_SENATE)
+LAG_LIMIT_DAYS = {SRC_HOUSE: 45, SRC_SENATE: 45}  # the STOCK Act's outer limit for a PTR
 EXPLORER_TX = "https://polygonscan.com/tx/"
 
 CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
@@ -150,7 +151,9 @@ def overview(
                 "noise_killed_pct": _pct(killed, scanned),
                 "reasons": _reasons(b.get("reasons", {}), 6),
                 "history": int(history["by_source"].get(key, 0)),
-                "lag_days": store.lag_stats(key) if key in LAG_SOURCES else None,
+                "lag_days": store.lag_stats(key, limit_days=LAG_LIMIT_DAYS.get(key))
+                if key in LAG_SOURCES
+                else None,
             }
         )
 

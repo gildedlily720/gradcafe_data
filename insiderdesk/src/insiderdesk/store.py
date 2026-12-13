@@ -16,6 +16,7 @@ import threading
 import uuid
 from collections.abc import Iterable, Sequence
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,7 @@ from .models import (
     Score,
     Signal,
 )
-from .timeutil import iso, utcnow
+from .timeutil import iso, parse_date, parse_iso, to_eastern, utcnow
 
 SCHEMA_VERSION = 1
 
@@ -272,6 +273,17 @@ def _now() -> str:
 
 def _dumps(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True, default=str)
+
+
+def _filing_day(stamp: str | None) -> date | None:
+    """The US Eastern calendar day of a publication stamp. A stamp at exactly midnight UTC is the
+    convention for "only the date is known" and already names the day."""
+    moment = parse_iso(stamp)
+    if moment is None:
+        return parse_date(stamp)
+    if (moment.hour, moment.minute, moment.second) == (0, 0, 0):
+        return moment.date()
+    return to_eastern(moment).date()
 
 
 def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -1170,10 +1182,19 @@ class Store:
             "signals": int(self.scalar("SELECT COUNT(*) FROM signals WHERE is_backfill = 1") or 0),
         }
 
-    def lag_stats(self, source: str, since: str | None = None) -> dict[str, Any] | None:
-        """Disclosure lag for a source: days from transaction date to official publication."""
+    def lag_stats(
+        self, source: str, since: str | None = None, *, limit_days: int | None = None
+    ) -> dict[str, Any] | None:
+        """Disclosure lag for a source: calendar days from the trade to its official filing.
+
+        The filing day is the source's own filing date when the filing recorded one
+        (``payload["filing_date"]``), otherwise the US Eastern calendar day of ``published_at``.
+        A row dated after its own report is an error in the source document: it is counted in
+        ``negative`` and left out of the distribution. With ``limit_days`` (45 for Congress) the
+        number and share of rows disclosed later than the limit are reported too.
+        """
         sql = (
-            "SELECT CAST(julianday(substr(f.published_at, 1, 10)) - julianday(t.tx_date) AS INTEGER) AS lag "
+            "SELECT t.tx_date AS tx_date, f.published_at AS published_at, f.payload AS payload "
             "FROM transactions t JOIN filings f ON f.id = t.filing_id "
             "WHERE t.source = ? AND t.tx_date IS NOT NULL AND f.published_at IS NOT NULL"
         )
@@ -1181,19 +1202,37 @@ class Store:
         if since:
             sql += " AND f.published_at >= ?"
             params.append(since)
-        lags = sorted(r[0] for r in self.conn.execute(sql, params) if r[0] is not None and r[0] >= 0)
+        lags: list[int] = []
+        negative = 0
+        for r in self.query(sql, params):
+            traded = parse_date(r["tx_date"])
+            payload = r["payload"] if isinstance(r["payload"], dict) else {}
+            filed = parse_date(payload.get("filing_date")) or _filing_day(r["published_at"])
+            if traded is None or filed is None:
+                continue
+            lag = (filed - traded).days
+            if lag < 0:
+                negative += 1
+            else:
+                lags.append(lag)
         if not lags:
             return None
+        lags.sort()
         n = len(lags)
 
         def pct(p: float) -> int:
             return lags[min(n - 1, int(round(p * (n - 1))))]
 
-        return {
+        out: dict[str, Any] = {
             "n": n,
             "min": lags[0],
             "median": pct(0.5),
             "mean": round(sum(lags) / n, 1),
             "p90": pct(0.9),
             "max": lags[-1],
+            "negative": negative,
         }
+        if limit_days is not None:
+            over = sum(1 for lag in lags if lag > limit_days)
+            out.update(limit_days=limit_days, over_limit=over, over_limit_pct=round(100.0 * over / n, 1))
+        return out

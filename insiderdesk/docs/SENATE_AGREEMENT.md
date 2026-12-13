@@ -1,0 +1,141 @@
+# The Senate eFD access agreement
+
+The Senate's financial disclosure site, `efdsearch.senate.gov`, serves no report until the visitor
+has accepted an agreement. For that reason insiderdesk's Senate feed is **off by default**. It
+stays off until you, the person running insiderdesk, have read the agreement and switched the
+feed on yourself.
+
+This page shows the agreement, explains its fingerprint, and says exactly what switching the feed
+on makes insiderdesk do in your name.
+
+## The text
+
+This is the agreement as the site showed it on 2026-12-13 (`https://efdsearch.senate.gov/search/home/`,
+the card headed "Get Access"). The words are exact. The numbers are drawn by the browser from two
+nested numbered lists; they are written out here because item 2 refers to "paragraph (1)".
+
+```text
+Get Access
+
+You must agree to the following to be able to search reports.
+
+Title 1 of the Ethics in Government Act of 1978, as amended, 5 U.S.C. app. § 105(c), states that:
+
+1. It shall be unlawful for any person to obtain or use a report:
+   1. for any unlawful purpose;
+   2. for any commercial purpose, other than by news and communications media for dissemination to the general public;
+   3. for determining or establishing the credit rating of any individual; or
+   4. for use, directly or indirectly, in the solicitation of money for any political, charitable, or other purpose.
+2. The Attorney General may bring a civil action against any person who obtains or uses a report for any purpose prohibited in paragraph (1) of this subsection. The court in which such action is brought may assess against such person a penalty in any amount not to exceed $10,000. Such remedy shall be in addition to any other remedy available under statutory or common law.
+
+[checkbox] I understand the prohibitions on obtaining and use of financial disclosure reports.
+```
+
+`[checkbox]` stands for the tick box in front of the last sentence. A visitor accepts the
+agreement by ticking it: the page then submits a form to the site.
+
+The site can change this text at any time. `insiderdesk senate-agreement` fetches the page and
+prints the text the site shows at that moment, with its fingerprint. The command only reads; it
+submits nothing and works while the feed is off. Read the live text, not only this copy.
+
+## What the text is, and what this tool cannot tell you
+
+The text restates legal limits on obtaining and using the reports. It names the statute it takes
+them from and the penalty. The limits include the commercial-purpose limit: a report may not be
+obtained or used for any commercial purpose, other than by news and communications media for
+dissemination to the general public. The others are: no unlawful purpose, no use for determining
+or establishing a credit rating, and no use in soliciting money.
+
+The limits are about obtaining a report and about using it. insiderdesk obtains reports from this
+site for you and turns them into alerts, briefs and paper-ledger entries.
+
+- Whether a particular use of the reports, or of what insiderdesk derives from them, is allowed
+  is your own judgement.
+- insiderdesk gives no legal advice. Nothing in this repository says that any use is permitted,
+  and the software cannot know what you do with its output.
+- If you are not sure, leave the feed off or ask a lawyer.
+
+## The fingerprint
+
+```text
+a28497d13861e886c61c800339d2956bc3cdcab9e3610e973f0c74952ba5a9d8
+```
+
+This is the SHA-256 of the canonical form of the text above. The canonical form is nine strings:
+the lead sentence, the citation sentence, item 1, its four sub-items, item 2 and the checkbox
+sentence. Each has every run of whitespace collapsed to one space and is trimmed; they are
+joined with a single line feed and encoded as UTF-8 (1,000 characters, 1,001 bytes: the section
+sign is the only character outside ASCII). The heading "Get Access", the list numbers and the
+`[checkbox]` marker are not part of it.
+
+The code that computes it is `agreement_fingerprint` in `src/insiderdesk/sources/senate.py`. You
+can check the value without insiderdesk: save the text block above, from "You must agree" to its
+last line, as `agreement.txt` and run
+
+```python
+import hashlib
+import re
+
+lines = [line.strip() for line in open("agreement.txt", encoding="utf-8") if line.strip()]
+parts = [re.sub(r"^(\d+\. |\[checkbox\] )", "", line) for line in lines]
+print(hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest())
+```
+
+The fingerprint exists so that insiderdesk can tell, each time it is about to accept the agreement
+for you, whether the site still shows the text you read.
+
+## What `SENATE_EFD_ACCEPT_AGREEMENT=true` does
+
+Setting it is your statement that you have read the agreement and accept it for your use of this
+feed. `SENATE_EFD_AGREEMENT_SHA256` says which text that statement covers; its default is the
+fingerprint above. From then on insiderdesk acts for you:
+
+1. When it needs a session with the site, it loads the agreement page and computes the fingerprint
+   of the text shown at that moment.
+2. If that fingerprint equals `SENATE_EFD_AGREEMENT_SHA256`, it submits the site's own form: the
+   request a browser sends when the box is ticked (the field `prohibition_agreement=1` and the
+   page's form token). The site answers with a session cookie, and insiderdesk can then query the
+   search and read report pages. The time of the submission and the fingerprint are written to
+   the local database (key `senate_efd_agreement_accepted`).
+3. Sessions end; how long one lasts is not known. When the site asks for the agreement again,
+   insiderdesk repeats steps 1 and 2 without asking you, so the same text is accepted for you
+   again each time. It does this at most once for one search or one report request; if the site
+   asks yet again straight afterwards, the feed pauses for a day instead of submitting the form
+   in a loop.
+4. If the text is not the one you accepted, it **stops**: nothing is submitted, the change is
+   recorded, and the Senate feed switches itself off. This covers a text with another fingerprint
+   and also an agreement card that this version cannot read completely (for example a paragraph
+   added outside the parts the fingerprint covers). `insiderdesk senate-agreement` then shows the
+   new text and its fingerprint. The feed stays off until you have read the new text and set
+   `SENATE_EFD_AGREEMENT_SHA256` to that fingerprint.
+
+What it does not do:
+
+- While the setting is absent or false, no form is submitted, the search is not queried and no
+  report is requested. The only contact with the site is the read-only command
+  `insiderdesk senate-agreement`, when you run it.
+- It never accepts a text other than the one whose fingerprint you set.
+- If the site refuses a request, it does not retry in a loop, does not disguise itself and does
+  not look for the data elsewhere. It pauses the feed for a day and reports the refusal.
+
+Requests go out from the machine insiderdesk runs on, with the User-Agent configured in
+`INSIDERDESK_USER_AGENT`. The session cookie is kept in the local database (key
+`senate_efd_session`) so that a restart does not need a new acceptance; it is sent to
+`efdsearch.senate.gov` only and is never shown in logs, briefs or the dashboard.
+
+To switch the feed off again, remove the setting or set it to `false`. insiderdesk then sends
+nothing more to the site. Reports already stored stay in your database.
+
+## The House feed
+
+The House Clerk's disclosure site carries its own notice on the use of its reports. insiderdesk
+has no separate switch for that notice, but it is there to be read before you use the House
+feed: it is quoted in [docs/sources/house.md](sources/house.md), section 1.1 ("Statutory use
+notice shown on the search page").
+
+## Where the details are
+
+- How the site's gate works, what was verified and what is still open:
+  [docs/sources/senate.md](sources/senate.md).
+- The captured agreement pages the tests run against: `tests/fixtures/senate/home_agreement.html`
+  and `home_agreement_gate_notice.html`.

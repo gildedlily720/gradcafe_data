@@ -1,3 +1,294 @@
 # insiderdesk
 
-A five-bot monitoring terminal over free official feeds. (Full README is written at the end of the build.)
+Five bots that watch free, official disclosure feeds and tell you when several independent pieces
+of public evidence line up:
+
+| Bot | Watches | Keeps |
+|---|---|---|
+| **FORM 4 WATCH** | SEC EDGAR, every Form 4 as it is accepted | only open-market cash purchases (code P) of at least $250K. Grants, option exercises, tax withholding, gifts, sales, 10b5-1 plan trades and offering purchases are killed, each with its reason |
+| **CONGRESS RADAR** | House Clerk and Senate eFD periodic transaction reports as they publish | stock and option trades by sitting members, with the member's committees matched against the issuer's sector |
+| **WHALE TRACKER** | the 50 most profitable Polymarket wallets | a market outcome that at least 3 of them bought inside 15 minutes |
+| **CONVERGENCE** | every candidate the three bots keep | scores it 0-100 with a published rubric: cluster buying, role, size, committee jurisdiction, freshness, cross-source overlap. Anything under 80 dies |
+| **BRIEF** | what CONVERGENCE passes | a five-line message to Discord (or the console): what, who, exact size and price, why, and the link to the official record |
+
+Around them: a funnel that accounts for **every** record scanned (kept or killed, and why), a live
+terminal in the browser, a paper ledger that tracks what a fixed stake on every brief would have
+done against SPY, and a command line.
+
+insiderdesk only **reads public records**. It has no brokerage connection, holds no keys, and
+cannot place a trade.
+
+## Read this first
+
+This project was built from a viral post claiming five bots turned $100 into $864 overnight by
+watching Congress trades, insider buys and whale wallets. The pipeline in that post is real and
+useful, and this is a careful implementation of it. The result in that post is not something a
+filing watcher can produce, and nothing here pretends otherwise:
+
+- **Congress disclosures are old news by law.** Members have up to 45 days to report a trade. In
+  the Senate reports measured while building this, the median gap between trade and publication
+  was about four weeks. A "Congress trade alert" is an alert about last month.
+- **Insider filings are faster but not instant.** A Form 4 is due two business days after the
+  trade, and EDGAR only accepts filings from 06:00 to 22:00 Eastern on business days. Nothing
+  arrives "while you sleep" on a weekend.
+- **Open-market insider buying is a studied, modest signal**, strongest for clusters of insiders
+  and for smaller companies, measured over months. It does not multiply money overnight.
+- **A score is not a prediction.** The 0-100 rubric is a transparent way to rank evidence. Its
+  weights are a judgement, not a backtest. See [docs/SCORING.md](docs/SCORING.md).
+- **The paper ledger is how you find out.** It records a hypothetical fixed stake on every brief,
+  entered at the first close you could really have traded, next to the same dollars in SPY. Let it
+  run for a few months before believing anything, including this tool.
+
+Nothing in this repository is investment advice.
+
+## Quick start
+
+Requires Python 3.10 or newer.
+
+```bash
+cd insiderdesk
+python3 -m venv .venv
+.venv/bin/pip install -e .
+```
+
+See every panel of the terminal on clearly fictional sample records (no network, nothing is sent):
+
+```bash
+.venv/bin/insiderdesk demo
+```
+
+Then set it up for real:
+
+```bash
+cp .env.example .env
+```
+
+Open `.env` and set at least:
+
+- `SEC_USER_AGENT` to your name and e-mail address, for example `Jane Doe jane@example.com`. SEC's
+  fair-access policy asks every automated client to declare a contact, and refuses clients that do
+  not. insiderdesk sends it to sec.gov hosts only, never logs it, and keeps FORM 4 WATCH switched
+  off until it is set.
+- `DISCORD_WEBHOOK_URL` if you want briefs in a Discord channel (Channel settings > Integrations >
+  Webhooks > New Webhook > Copy Webhook URL). Without it, briefs print to the console.
+
+Check the setup, then open the desk:
+
+```bash
+.venv/bin/insiderdesk doctor
+```
+
+```bash
+.venv/bin/insiderdesk run
+```
+
+The terminal is at <http://127.0.0.1:8765/>. Stop the desk with Ctrl-C; it resumes where it left
+off, because everything is in one SQLite file (`var/insiderdesk.db`).
+
+On first start each bot loads recent history as **context** (so clusters can be recognised) and
+marks it as such: history is shown in the tape but is never counted in the funnel and never
+alerted. Only records published after the desk opened can become briefs.
+
+## What a brief looks like
+
+```text
+INSIDER BUY · EXMPL - Example Robotics Inc (fictional) · score 90/100
+WHO: Sample, Jordan A. (Chief Executive Officer)
+SIZE: $1,250,000 - 50,000 sh @ $25.00 avg (open market, code P); holding +50%
+WHY: +25 buyer is Chief Executive Officer; +20 $1.25M paid ($1.00M+ tier); +5 holding increased 50% | traded 2026-12-10, filed 2026-12-11 21:31 ET (1 business day after)
+FILING: https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=4
+```
+
+Every number is copied from the filing or computed from stored records. Where a source does not
+disclose something, the brief says so: congressional reports give an amount *range* and no price,
+so the brief shows the range and the words "entry price not disclosed". Print the three formats
+with `insiderdesk test-brief`; add `--send` to post one, marked as a test, to your webhook.
+
+## The sources
+
+| Source | Where it comes from | How fresh it can be |
+|---|---|---|
+| SEC Form 4 | EDGAR's latest-filings feed, then each filing's complete submission (one request per filing) | minutes after EDGAR accepts it; the trade itself is up to two business days older |
+| House PTRs | the Clerk of the House's yearly disclosure index and the report PDFs it lists | the day the Clerk publishes; the trade is up to 45 days older. Reports filed on paper are scans and are counted as *unreadable*, not guessed at |
+| Senate PTRs | the Senate's eFD search and report pages | as above. **Off by default**: see below |
+| Polymarket | Polymarket's public profit leaderboard, trade history, market and order-book APIs; fills can be checked against the Polygon chain | about a minute |
+| Committees | the public-domain `unitedstates/congress-legislators` roster, refreshed automatically (a new Congress convenes on 2027-01-03) | daily |
+| Prices | Yahoo's keyless chart API, used only for the paper ledger. Unofficial and optional: `PRICE_PROVIDER=none` turns it off | daily closes |
+
+Per-source notes, formats and what was verified against the live services are in
+[docs/sources/](docs/sources/).
+
+**The Senate feed needs your own decision.** The Senate's site serves reports only after the
+visitor accepts an agreement about the legal limits on obtaining and using them (5 U.S.C. app.
+§ 105(c): among others, no commercial use other than by news media, and no use for credit rating
+or solicitation). insiderdesk will not accept that for you. `insiderdesk senate-agreement` prints
+the text as the site shows it today; if you accept it for your use, set
+`SENATE_EFD_ACCEPT_AGREEMENT=true`. If the site ever changes the text, the feed switches itself
+off until you have read the new one. Whether your use fits those limits is your call, and this
+tool is not legal advice. See [docs/SENATE_AGREEMENT.md](docs/SENATE_AGREEMENT.md).
+
+insiderdesk is a polite client: it identifies itself, paces its requests well under each
+service's published limits, uses conditional requests, backs off when a host refuses it, and never
+works around a refusal.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `insiderdesk run` | open the desk: all bots plus the terminal (`--no-web`, `--bots form4,congress`, `--port`) |
+| `insiderdesk once` | one pass of every bot, then exit; for cron or CI (`--strict`, `--json`) |
+| `insiderdesk serve` | the terminal only, as a read-only view of the database |
+| `insiderdesk demo` | the terminal on fictional sample records; no network, nothing is sent |
+| `insiderdesk doctor` | check settings, credentials and that every feed answers (`--offline`) |
+| `insiderdesk stats` | the funnel: scanned, killed and why, kept, briefed (`--window 24h`, `--json`) |
+| `insiderdesk signals` | every candidate CONVERGENCE scored, with its fate (`--status`, `--kind`) |
+| `insiderdesk explain <id>` | why one signal scored what it did, component by component |
+| `insiderdesk alerts` | the briefs that were sent |
+| `insiderdesk paper` | the paper ledger (`--refresh` fetches prices first) |
+| `insiderdesk rubric` | the scoring rubric in effect |
+| `insiderdesk config` | the settings in effect, secrets hidden (`--example` prints a `.env` template) |
+| `insiderdesk test-brief` | example briefs; `--send` posts one to Discord, marked as a test |
+| `insiderdesk senate-agreement` | the Senate eFD agreement text and its fingerprint; submits nothing |
+
+Every command takes `--db PATH` to use another database file.
+
+## The terminal
+
+`insiderdesk run` serves a read-only dashboard: the funnel for the window you choose, the state of
+the five bots, a tape of every record scanned with its verdict, every scored signal with its full
+reasoning, the briefs as sent, why things died, the measured disclosure lag of each source, the
+paper ledger and the tracked wallets. It has no login and binds to `127.0.0.1`; keep it there, or
+put your own authenticating proxy in front of it.
+
+## The paper ledger
+
+For every brief the ledger records what `PAPER_STAKE_USD` (default $100) would have done:
+
+- a stock enters at the close of the first regular session you could still have traded after the
+  brief (the same day if the brief arrived before 15:45 Eastern, otherwise the next session) and
+  exits at the first close `PAPER_HOLD_DAYS` (default 90) calendar days later;
+- the same dollars go into SPY at the same closes, so every return has a benchmark beside it;
+- congressional sales, option trades and issuers without a ticker are recorded as skipped, with
+  the reason;
+- a prediction-market position enters at the best ask, is marked at the best bid, and settles at
+  the market's payout.
+
+No fees, no slippage, no leverage, equal stakes. It is a measuring stick, not a track record of
+real trades, and it is the honest replacement for a screenshot of profits.
+
+## Settings
+
+All settings are environment variables, read from the real environment first and then from `.env`.
+`insiderdesk config` shows what is in effect.
+
+<!-- settings:start -->
+**Identity and credentials**
+
+| Setting | Default | What it does |
+|---|---|---|
+| `SEC_USER_AGENT` | *(empty)* | REQUIRED for Form 4 Watch. SEC fair-access policy: 'Name contact@email' declared as the User-Agent. Sent to sec.gov hosts only. Example: 'Jane Doe jane@example.com'. |
+| `INSIDERDESK_USER_AGENT` | `insiderdesk/0.1.0 (public filings monitor)` | User-Agent for every non-SEC host (no personal details). |
+| `DISCORD_WEBHOOK_URL` | *(empty)* | Discord webhook for briefs. Empty = briefs print to the console only. |
+| `SENATE_EFD_ACCEPT_AGREEMENT` | `false` | Set to 'true' to enable the Senate feed. By doing so YOU accept the eFD site's agreement on the statutory limits on obtaining and using the reports (shown by `insiderdesk doctor`). |
+| `SENATE_EFD_AGREEMENT_SHA256` | `a28497d13861e886c61c800339d2956bc3cdcab9e3610e973f0c74952ba5a9d8` | Fingerprint of the agreement text your acceptance covers (default: the text as of 2026-12-13, printed in docs/SENATE_AGREEMENT.md). If the site changes its text the Senate feed switches itself off until you read the new text (`insiderdesk senate-agreement`) and set this to its fingerprint. |
+
+**Bot 1 - FORM 4 WATCH**
+
+| Setting | Default | What it does |
+|---|---|---|
+| `FORM4_MIN_USD` | `250000` | Keep only open-market purchases (code P) totalling at least this many dollars. |
+| `FORM4_POLL_SECONDS` | `300` | How often to pull the EDGAR current-filings feed while EDGAR is open. |
+| `FORM4_CLUSTER_DAYS` | `14` | Look-back window for counting distinct insiders buying the same issuer. |
+
+**Bot 2 - CONGRESS RADAR**
+
+| Setting | Default | What it does |
+|---|---|---|
+| `HOUSE_POLL_SECONDS` | `600` | How often to re-check the House Clerk disclosure index. |
+| `SENATE_POLL_SECONDS` | `900` | How often to re-check the Senate eFD search. |
+| `CONGRESS_MIN_USD` | `15001` | Ignore PTR rows whose amount range tops out below this (lowest bracket is $1,001-$15,000). |
+| `CONGRESS_CLUSTER_DAYS` | `30` | Look-back window for counting distinct members trading the same ticker. |
+| `CONGRESS_BACKFILL_DAYS` | `45` | On first start, load PTRs filed within this many days as context (no alerts). |
+
+**Bot 3 - WHALE TRACKER**
+
+| Setting | Default | What it does |
+|---|---|---|
+| `WHALE_TOP_N` | `50` | Track this many wallets from the top of the Polymarket profit leaderboard. |
+| `WHALE_LEADERBOARD_PERIOD` | `all` | Which profit leaderboard defines the top wallets: 'all' (all-time), 'month', 'week' or 'day'. Many all-time leaders no longer trade; the terminal shows how many tracked wallets are active. |
+| `WHALE_POLL_SECONDS` | `60` | How often to pull recent trades for the tracked wallets. |
+| `WHALE_WINDOW_SECONDS` | `900` | Cluster window: wallets must buy the same outcome within this many seconds. |
+| `WHALE_MIN_WALLETS` | `3` | Fire when at least this many distinct tracked wallets buy the same outcome in the window. |
+| `WHALE_MIN_TRADE_USD` | `100` | Ignore fills smaller than this when counting a wallet into a cluster. |
+| `WHALE_LEADERBOARD_REFRESH_SECONDS` | `3600` | How often to refresh the top-N wallet list. |
+
+**Bot 4 - CONVERGENCE**
+
+| Setting | Default | What it does |
+|---|---|---|
+| `CONVERGENCE_THRESHOLD` | `80` | Signals scoring below this (0-100) die and are never briefed. |
+| `INSIDERDESK_SCORING` | *(empty)* | Path to a scoring.yaml overriding the packaged rubric. |
+
+**Bot 5 - BRIEF**
+
+| Setting | Default | What it does |
+|---|---|---|
+| `ALERT_MAX_AGE_HOURS` | `48` | Never brief a signal whose official publication is older than this (startup backlog protection). |
+
+**Optional helpers**
+
+| Setting | Default | What it does |
+|---|---|---|
+| `PRICE_PROVIDER` | `yahoo` | 'yahoo' (keyless, unofficial quote API used only for context lines and the paper ledger) or 'none'. |
+| `POLYGON_RPC_URL` | *(empty)* | Optional Polygon JSON-RPC endpoint used to verify whale fills on-chain. Empty = packaged default. |
+| `PAPER_STAKE_USD` | `100` | Notional stake per alert in the paper ledger (it never places a real order). 0 = ledger off. |
+| `PAPER_HOLD_DAYS` | `90` | The paper ledger closes a stock position this many calendar days after entry. 0 = never close. |
+
+**Runtime**
+
+| Setting | Default | What it does |
+|---|---|---|
+| `INSIDERDESK_DB` | *(empty)* | Path of the SQLite database (default: <project>/var/insiderdesk.db). |
+| `INSIDERDESK_HOME` | *(empty)* | Folder holding a .env file with the variables above. |
+| `INSIDERDESK_HOST` | `127.0.0.1` | Bind address of the terminal web UI. |
+| `INSIDERDESK_PORT` | `8765` | Port of the terminal web UI. |
+| `INSIDERDESK_BOTS` | *(empty)* | Comma-separated subset of bots to run (form4,congress,whales,convergence,brief). Empty = all. |
+| `INSIDERDESK_LOG_LEVEL` | `INFO` | Logging level. |
+<!-- settings:end -->
+
+## Running it all day
+
+- **Docker**: `docker compose -f deploy/docker-compose.yml up -d --build` (see the notes at the top
+  of [deploy/docker-compose.yml](deploy/docker-compose.yml)).
+- **systemd**: [deploy/insiderdesk.service](deploy/insiderdesk.service) is a user unit with the
+  install steps in its header.
+- **GitHub Actions**: [deploy/github-actions-desk.yml](deploy/github-actions-desk.yml) is an
+  opt-in template that runs `insiderdesk once` every 15 minutes. It does nothing until you copy it
+  into `.github/workflows/` and add your secrets. It suits FORM 4 WATCH and CONGRESS RADAR; WHALE
+  TRACKER needs the minute-level polling of a real process.
+
+## How it is built
+
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the modules and the contracts between them.
+In short: each source bot fetches official records, gives every one a verdict (kept, or killed with
+a reason, or unreadable) and stores it; kept records become signals; CONVERGENCE scores signals
+from stored evidence; BRIEF delivers; the ledger and the terminal read the same database.
+
+```bash
+.venv/bin/pip install -e '.[dev]'
+```
+
+```bash
+.venv/bin/python -m pytest
+```
+
+```bash
+.venv/bin/ruff check . && .venv/bin/ruff format --check .
+```
+
+The default test run is offline. Tests that contact the real services are marked `live` and run
+only when asked for (`pytest -m live`).
+
+## Licence
+
+MIT. The data belongs to its publishers and is subject to their terms; see the Senate note above.

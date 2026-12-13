@@ -158,7 +158,7 @@ One signal per kept PTR row.
 | `direction`* | `buy` or `sell` |
 | `amount_min`*, `amount_max` | the disclosed range (`amount_max` `None` = open-ended) |
 | `event_time`* | transaction date |
-| `published_at`* | when the report became public, UTC ISO (House: filing date at 00:00 Eastern) |
+| `published_at`* | the chamber's own filing stamp, UTC ISO (House e-filings: the report's `Last-Modified`, which is the filing instant; otherwise the filing date at 00:00 Eastern) |
 | `official_url`* | the report on the chamber's own site |
 
 `details`: `chamber`* (`house`/`senate`), `bioguide`*, `member`* (`{name, party, state, district,
@@ -169,14 +169,24 @@ chamber}`), `owner`* (`self`, `spouse`, `joint`, `child`), `asset_type`* (`stock
 member sits on), `committee_match`* (`{level: "specific" | "broad" | None, committee,
 committee_name, sector, why, chair_or_ranking, title}`), `leadership` (title or `None`),
 `published_precision` (`"date"` when the source publishes a date rather than a time; gives the
-staleness rule a day of slack), `amendment` (number, when the report is an amendment),
+staleness rule a day of slack), `visible_at` (UTC ISO, optional: when the report first appeared
+in the chamber's public list, as seen between two consecutive polls. The House Clerk's lists are
+refreshed in batches, so a report can become visible days after its filing stamp; when
+`visible_at` is present the staleness rule counts age from it instead of `published_at`),
+`amendment` (number, when the report is an amendment),
 `ref_price` (`{date, close, last, source}`, optional context from the price helper).
 
 Row dispositions: `ptr_non_equity_asset`, `ptr_fund_or_etf`, `ptr_exchange`,
 `ptr_below_min_amount` (range tops out below `CONGRESS_MIN_USD`), `ptr_no_ticker`,
-`ptr_not_member` (filer is not a sitting member: candidates, former members, staff),
-`ptr_amendment_duplicate`; filing level: `ptr_paper_unparsed` (disposition `unparsed`),
-`ptr_no_transactions`.
+`ptr_not_member` (the filer was not a member of Congress on the transaction date: the roster
+decides, per row, so a departed member's report about trades made while in office still counts),
+`ptr_amendment_duplicate`, `ptr_unreadable_row` (the row's transaction type, date or amount could
+not be read, or contradict each other; it is counted and linked, never guessed); filing level:
+`ptr_paper_unparsed` (disposition `unparsed`), `ptr_no_transactions`.
+
+Row rules are applied in this order and the first that fires decides: not a member, unreadable
+row, exchange, non-equity asset, fund or ETF, no ticker, below the minimum amount, amendment
+duplicate; otherwise the row is kept.
 
 `Transaction` rows: `tx_code` = `purchase` / `sale_full` / `sale_partial` / `exchange`,
 `actor_id` = bioguide id, `actor_role` as above, `amount_min` / `amount_max`, `owner`, and

@@ -9,7 +9,7 @@ examples are scored by the real rubric inside a throwaway database.
 from __future__ import annotations
 
 import tempfile
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .briefing import build_brief
@@ -28,15 +28,32 @@ from .models import (
 from .scoring import load_rubric, score_signal
 from .scoring.evidence import gather
 from .store import SIG_PASSED, Store
-from .timeutil import iso, utcnow
+from .timeutil import business_days_between, edgar_is_open, is_business_day, iso, to_eastern, utcnow
 
 TEST_BANNER = "TEST MESSAGE from insiderdesk - fictional example, not a real signal"
 
 
+def _last_edgar_hour(now: datetime) -> datetime:
+    """A recent moment at which EDGAR was accepting filings (business days, 06:00-22:00 Eastern),
+    so the fictional Form 4 is never 'filed' on a weekend."""
+    stamp = now - timedelta(hours=3)
+    for _ in range(24 * 6):
+        if edgar_is_open(stamp):
+            break
+        stamp -= timedelta(hours=1)
+    return stamp
+
+
 def sample_signals() -> list[Signal]:
     now = utcnow().replace(microsecond=0)
-    traded = (now - timedelta(days=2)).date().isoformat()
-    filed = iso(now - timedelta(hours=3))
+    filed_at = _last_edgar_hour(now)
+    filed_day = to_eastern(filed_at).date()
+    traded_day = filed_day - timedelta(days=1)
+    while not is_business_day(traded_day):
+        traded_day -= timedelta(days=1)
+    to_file = business_days_between(traded_day, filed_day)
+    traded = traded_day.isoformat()
+    filed = iso(filed_at)
     insider = Signal(
         kind=KIND_INSIDER_BUY,
         key="0000000000-00-000001",
@@ -65,8 +82,8 @@ def sample_signals() -> list[Signal]:
             "shares_after": 150_000.0,
             "holding_increase_pct": 50.0,
             "new_position": False,
-            "business_days_to_file": 2,
-            "late": False,
+            "business_days_to_file": to_file,
+            "late": to_file > 2,
             "footnote_flags": [],
             "sic": "3569",
             "sector": "industrials",
