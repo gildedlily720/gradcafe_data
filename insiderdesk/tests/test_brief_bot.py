@@ -1,4 +1,5 @@
-"""BRIEF: one alert per passed signal, delivered once, retried with backoff, never dropped."""
+"""BRIEF: one alert per passed signal, retried with backoff for as long as it is news, never sent once
+its signal stops passing, and never dropped without a recorded reason."""
 
 from __future__ import annotations
 
@@ -12,11 +13,12 @@ import respx
 from factories import insider_signal, whale_signal
 from helpers import no_sleep, run
 from insiderdesk.bots.base import Context
-from insiderdesk.bots.brief import MAX_ATTEMPTS, Brief, retry_wait
+from insiderdesk.bots.brief import MAX_ATTEMPTS, RETRY_CAP_SECONDS, Brief, retry_wait
 from insiderdesk.bots.convergence import Convergence
-from insiderdesk.http import Http
+from insiderdesk.http import Http, HTTPError
+from insiderdesk.paper import Ledger
 from insiderdesk.sources import discord
-from insiderdesk.store import SIG_BRIEFED
+from insiderdesk.store import SIG_BRIEFED, SIG_KILLED, SIG_SUPPRESSED
 from insiderdesk.timeutil import utcnow
 
 WEBHOOK = "https://discord.com/api/webhooks/123456789012345678/abcDEF_ghi-JKL.mno"
@@ -138,6 +140,7 @@ def test_delivery_gives_up_after_the_attempt_limit(settings, store):
         and alert["delivered_at"] is None
         and "Unknown Webhook" in alert["delivery_error"]
     )
+    assert alert["status"] == "given_up" and "Unknown Webhook" in alert["status_reason"]
     assert bot.pending() == 0
 
 
@@ -183,3 +186,284 @@ def test_payload_refuses_empty_content_and_truncates():
     with pytest.raises(discord.DiscordError):
         discord.payload("   ")
     assert len(discord.payload("x" * 5000)["content"]) == 2000
+
+
+# --- a brief is sent only while its signal still passes -----------------------------------------------
+def contradicted(store, signal_id: int):
+    """The cluster as WHALE TRACKER records it once the chain contradicts its fills (flagged for a
+    re-score, every other fact kept)."""
+    stored = store.get_signal(signal_id)
+    later = whale_signal(onchain_verified=False, onchain_reason="the chain contradicts 1 of 4 fill(s)")
+    later.published_at = stored["published_at"]
+    return later
+
+
+@respx.mock
+def test_a_brief_vetoed_while_its_delivery_is_retried_is_withdrawn_and_never_sent(settings, store):
+    settings.discord_webhook_url = WEBHOOK
+    route = respx.post(WEBHOOK).mock(
+        side_effect=[httpx.Response(503, text="upstream down"), httpx.Response(204)]
+    )
+    bot, clock, ids, http = pipeline(settings, store, [whale_signal()])
+    run(bot.run_once())  # Discord is down: the brief waits for a retry
+    ledger = Ledger(settings, store, http)
+    assert ledger.open_new() == 1
+    store.upsert_signal(contradicted(store, ids[0]))
+    run(Convergence(bot.ctx).run_once())
+    clock.advance(retry_wait(1) + 1)
+    run(bot.run_once())
+    run(http.aclose())
+    assert route.call_count == 1, "a vetoed brief must never go out"
+    signal = store.get_signal(ids[0])
+    assert (signal["status"], signal["kill_reason"]) == (SIG_KILLED, "score_below_threshold")
+    alert = store.recent_alerts()[0]
+    assert alert["delivered_at"] is None and alert["status"] == "withdrawn"
+    assert alert["status_reason"].startswith(
+        "withdrawn before it was sent: re-scored and vetoed (the Polygon chain"
+    )
+    assert store.paper_positions() == [] and ledger.open_new() == 0
+    assert bot.pending() == 0
+
+
+@respx.mock
+def test_a_withdrawn_brief_is_written_again_if_its_signal_passes_again(settings, store):
+    settings.discord_webhook_url = WEBHOOK
+    route = respx.post(WEBHOOK).mock(
+        side_effect=[httpx.Response(503, text="upstream down"), httpx.Response(204)]
+    )
+    bot, clock, ids, http = pipeline(settings, store, [whale_signal()])
+    run(bot.run_once())
+    store.upsert_signal(contradicted(store, ids[0]))
+    convergence = Convergence(bot.ctx)
+    run(convergence.run_once())
+    assert store.recent_alerts()[0]["status"] == "withdrawn"
+    again = whale_signal(onchain_verified=True)  # a later check finds the fills after all
+    again.published_at = store.get_signal(ids[0])["published_at"]
+    store.upsert_signal(again)
+    run(convergence.run_once())
+    clock.advance(60)
+    run(bot.run_once())
+    ledger = Ledger(settings, store, http)
+    assert ledger.open_new() == 1
+    run(http.aclose())
+    (alert,) = store.recent_alerts()
+    assert route.call_count == 2 and alert["status"] == "delivered" and alert["attempts"] == 1
+    assert store.get_signal(ids[0])["status"] == SIG_BRIEFED
+
+
+@respx.mock
+def test_a_brief_waits_while_new_evidence_on_its_signal_is_scored(settings, store):
+    settings.discord_webhook_url = WEBHOOK
+    route = respx.post(WEBHOOK).mock(
+        side_effect=[httpx.Response(503, text="upstream down"), httpx.Response(204)]
+    )
+    bot, clock, ids, http = pipeline(settings, store, [whale_signal()])
+    run(bot.run_once())
+    # The contradiction lands between two BRIEF runs; CONVERGENCE has not re-scored the cluster yet.
+    store.upsert_signal(contradicted(store, ids[0]))
+    clock.advance(retry_wait(1) + 1)
+    assert bot.pending() == 0
+    run(bot.run_once())
+    assert route.call_count == 1
+    run(Convergence(bot.ctx).run_once())
+    run(bot.run_once())
+    run(http.aclose())
+    assert route.call_count == 1 and store.recent_alerts()[0]["status"] == "withdrawn"
+
+
+@respx.mock
+def test_each_attempt_reads_its_signal_again_even_within_one_pass(settings, store):
+    settings.discord_webhook_url = WEBHOOK
+    bot, _, ids, http = pipeline(settings, store, [insider_signal(), whale_signal()])
+
+    def first_post(request):
+        # While the first brief is being posted, WHALE TRACKER records the chain's contradiction.
+        store.upsert_signal(contradicted(store, ids[1]))
+        return httpx.Response(204)
+
+    route = respx.post(WEBHOOK).mock(side_effect=[first_post, httpx.Response(204)])
+    run(bot.run_once())
+    assert route.call_count == 1  # the cluster's brief was held, not sent on the score read before
+    run(Convergence(bot.ctx).run_once())
+    run(bot.run_once())
+    run(http.aclose())
+    assert route.call_count == 1
+    assert [a["status"] for a in store.query("SELECT status FROM alerts ORDER BY id")] == [
+        "delivered",
+        "withdrawn",
+    ]
+
+
+@respx.mock
+def test_a_brief_killed_on_a_rescore_hands_its_subject_to_the_duplicate_it_held_back(settings, store):
+    settings.discord_webhook_url = WEBHOOK
+    route = respx.post(WEBHOOK).mock(
+        side_effect=[httpx.Response(503, text="upstream down"), httpx.Response(204)]
+    )
+    bot, clock, ids, http = pipeline(settings, store, [insider_signal()])  # 85
+    run(bot.run_once())
+    stamp = store.get_signal(ids[0])["published_at"]
+    second, _ = store.upsert_signal(insider_signal(accession="0000999001-26-000050", published_at=stamp))
+    convergence = Convergence(bot.ctx)
+    run(convergence.run_once())
+    assert store.get_signal(second)["status"] == SIG_SUPPRESSED  # 85 does not beat the alert's 85 by 10
+    # A correction shrinks the first purchase: re-scored, it falls under the threshold before it went out.
+    store.upsert_signal(
+        insider_signal(amount=300_000, role_class="director", role="Director", published_at=stamp)
+    )
+    run(convergence.run_once())
+    run(convergence.run_once())  # the duplicate it held back is decided again
+    clock.advance(retry_wait(1) + 1)
+    run(bot.run_once())
+    run(http.aclose())
+    assert store.get_signal(ids[0])["status"] == SIG_KILLED
+    assert store.get_signal(second)["status"] == SIG_BRIEFED
+    assert (
+        route.call_count == 2
+        and "0000999001-26-000050" in json.loads(route.calls.last.request.content)["content"]
+    )
+    first = store.query("SELECT * FROM alerts WHERE signal_id = ?", (ids[0],))[0]
+    assert first["status"] == "withdrawn" and "scored 55, under the threshold of 80" in first["status_reason"]
+
+
+def test_a_veto_after_the_brief_went_out_keeps_the_alert_and_says_so(settings, store, capsys):
+    bot, _, ids, http = pipeline(settings, store, [whale_signal()])
+    run(bot.run_once())  # printed to the console: sent
+    ledger = Ledger(settings, store, http)
+    assert ledger.open_new() == 1
+    store.upsert_signal(contradicted(store, ids[0]))
+    run(Convergence(bot.ctx).run_once())
+    signal = store.get_signal(ids[0])
+    assert signal["status"] == SIG_BRIEFED and signal["score_detail"]["vetoed"] is True
+    alert = store.recent_alerts()[0]
+    assert alert["status"] == "delivered" and alert["delivered_at"]
+    assert alert["status_reason"].startswith(
+        "re-scored after the brief was sent and vetoed (the Polygon chain"
+    )
+    assert alert["status_reason"].endswith("a sent brief cannot be recalled")
+    assert len(store.paper_positions()) == 1  # the call was published, so it stays on the scoreboard
+
+
+# --- an outage delays a brief; only the end of its news value stops it ---------------------------------
+@respx.mock
+def test_an_outage_outlasting_the_attempt_limit_still_delivers_the_brief(settings, store):
+    settings.discord_webhook_url = WEBHOOK
+    failures = MAX_ATTEMPTS + 4
+    route = respx.post(WEBHOOK).mock(
+        side_effect=[httpx.Response(503, text="upstream down")] * failures + [httpx.Response(204)]
+    )
+    bot, clock, _, http = pipeline(settings, store, [insider_signal()])
+    for _ in range(failures + 1):
+        run(bot.run_once())
+        clock.advance(RETRY_CAP_SECONDS + 1)
+    run(http.aclose())
+    alert = store.recent_alerts()[0]
+    assert route.call_count == failures + 1
+    assert alert["delivered_at"] and alert["attempts"] == failures + 1 and alert["status"] == "delivered"
+
+
+@respx.mock
+def test_a_brief_still_failing_when_it_is_no_longer_news_is_given_up_with_a_reason(settings, store):
+    settings.discord_webhook_url = WEBHOOK
+    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(503, text="upstream down"))
+    bot, clock, _, http = pipeline(settings, store, [insider_signal()])
+    end = clock.now + timedelta(hours=settings.alert_max_age_hours + 2)
+    while clock.now < end:
+        run(bot.run_once())
+        clock.advance(3600)
+    tried = route.call_count
+    assert tried > MAX_ATTEMPTS  # retried for as long as the brief was news
+    alert = store.recent_alerts()[0]
+    assert alert["status"] == "given_up" and alert["delivered_at"] is None
+    assert "no longer news" in alert["status_reason"] and "HTTP 503" in alert["status_reason"]
+    assert bot.pending() == 0
+    run(bot.run_once())
+    assert route.call_count == tried
+    # The terminal, the stats and the doctor all show it.
+    assert bot.describe()["not_sent"] == {"waiting": 0, "withdrawn": 0, "given_up": 1}
+    assert store.funnel()["alerts"]["given_up"] == 1
+    respx.get(WEBHOOK).mock(return_value=httpx.Response(200, json={"name": "desk", "channel_id": "42"}))
+    webhook, undelivered = run(bot.doctor())
+    run(http.aclose())
+    assert webhook.ok is True and undelivered.ok is False
+    assert undelivered.detail.startswith("1 given up in the last 7 days; latest: no longer news")
+
+
+@respx.mock
+def test_with_no_age_limit_a_failing_brief_is_still_retried_for_a_bounded_time(settings, store):
+    settings.discord_webhook_url = WEBHOOK
+    settings.alert_max_age_hours = 0
+    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(503, text="upstream down"))
+    bot, clock, _, http = pipeline(settings, store, [insider_signal()])
+    for _ in range(24 * 5):
+        run(bot.run_once())
+        clock.advance(3600)
+    run(http.aclose())
+    alert = store.recent_alerts()[0]
+    assert alert["status"] == "given_up" and bot.pending() == 0
+    assert MAX_ATTEMPTS < route.call_count < 24 * 5
+
+
+# --- Discord: a POST that may have arrived is not repeated at once ------------------------------------
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ReadTimeout("timed out"),
+        httpx.WriteTimeout("timed out"),
+        httpx.RemoteProtocolError("Server disconnected without sending a response."),
+        httpx.Response(500),
+        httpx.Response(503),
+        httpx.Response(504),
+    ],
+    ids=["read-timeout", "write-timeout", "disconnected", "500", "503", "504"],
+)
+def test_a_post_that_may_have_reached_discord_is_not_sent_again_at_once(settings, failure):
+    async def go():
+        async with Http(settings, sleep=no_sleep) as http:  # the production retry setting
+            return await discord.send(http, WEBHOOK, "a brief")
+
+    with respx.mock:
+        route = respx.post(WEBHOOK).mock(side_effect=[failure, httpx.Response(200, json={"id": "1"})])
+        with pytest.raises(HTTPError):
+            run(go())
+    assert route.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ConnectError("connection refused"),
+        httpx.ConnectTimeout("timed out"),
+        httpx.Response(502),
+        httpx.Response(429, headers={"Retry-After": "3"}, json={"retry_after": 3.0}),
+    ],
+    ids=["refused", "connect-timeout", "502", "429"],
+)
+def test_a_post_discord_never_received_is_sent_again(settings, failure):
+    slept: list[float] = []
+
+    async def record(seconds: float) -> None:
+        slept.append(seconds)
+
+    async def go():
+        async with Http(settings, sleep=record) as http:
+            return await discord.send(http, WEBHOOK, "a brief")
+
+    with respx.mock:
+        route = respx.post(WEBHOOK).mock(side_effect=[failure, httpx.Response(200, json={"id": "1"})])
+        assert run(go()) == {"id": "1"}
+    assert route.call_count == 2
+    if isinstance(failure, httpx.Response) and failure.status_code == 429:
+        assert 3.0 in slept  # Discord's rate limit is waited out
+
+
+def test_discord_is_asked_a_bounded_number_of_times_in_one_go(settings):
+    async def go():
+        async with Http(settings, sleep=no_sleep) as http:
+            return await discord.send(http, WEBHOOK, "a brief")
+
+    with respx.mock:
+        route = respx.post(WEBHOOK).mock(return_value=httpx.Response(502))
+        with pytest.raises(HTTPError):
+            run(go())
+    assert route.call_count == discord.SEND_TRIES

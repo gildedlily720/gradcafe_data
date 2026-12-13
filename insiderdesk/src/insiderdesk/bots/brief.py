@@ -1,25 +1,39 @@
 """Bot 5 - BRIEF.
 
 Writes the five-line brief for every signal CONVERGENCE passed and delivers it: to Discord when a
-webhook is configured, otherwise to the console. An alert is created exactly once per signal and
-delivery is retried with backoff, so a Discord outage delays a brief but never drops or repeats it.
+webhook is configured, otherwise to the console. An alert is created exactly once per signal.
+
+Before every delivery attempt the signal is read again. A brief whose signal no longer passes (a
+veto, a re-score under the threshold) is withdrawn and never sent; one whose signal has new evidence
+waiting for CONVERGENCE waits for that score. What is sent is rebuilt from the signal as it stands.
+
+A failed delivery is retried with capped backoff for as long as the brief is news (the alert age
+limit, ``ALERT_MAX_AGE_HOURS``); a failure that will not pass by itself (a deleted webhook, a bad
+URL) gets :data:`MAX_ATTEMPTS` tries. Then the alert is given up with the reason on record, so a
+brief is never dropped silently. Delivery is at-least-once: a POST that timed out may still have
+been posted, and it is tried again (see ``sources/discord.py``).
 """
 
 from __future__ import annotations
 
-from datetime import timedelta
+import asyncio
+from datetime import datetime, timedelta
 from typing import Any
 
 from ..briefing import build_brief, plain
-from ..models import BOT_BRIEF, RunStats
+from ..http import HTTPError
+from ..models import BOT_BRIEF, RunStats, kill_label
 from ..sources import discord
-from ..store import SIG_PASSED
-from ..timeutil import parse_iso
+from ..store import ALERT_GIVEN_UP, ALERT_PENDING, ALERT_WITHDRAWN, SIG_BRIEFED, SIG_KILLED, SIG_PASSED
+from ..timeutil import iso, parse_iso
 from .base import Bot, Check
+from .convergence import news_deadline, unbriefable
 
-MAX_ATTEMPTS = 8
+MAX_ATTEMPTS = 8  # tries for a brief whose failure will not pass by itself (a deleted webhook, a bad URL)
 RETRY_BASE_SECONDS = 30.0
 RETRY_CAP_SECONDS = 900.0
+NO_AGE_LIMIT_RETRY_HOURS = 48.0  # how long a failing brief is retried when ALERT_MAX_AGE_HOURS is 0
+DOCTOR_LOOKBACK_DAYS = 7
 
 CHANNEL_DISCORD = "discord"
 CHANNEL_CONSOLE = "console"
@@ -28,6 +42,13 @@ CHANNEL_CONSOLE = "console"
 def retry_wait(attempts: int) -> float:
     """Seconds to wait after ``attempts`` failed deliveries before trying again."""
     return min(RETRY_CAP_SECONDS, RETRY_BASE_SECONDS * 2 ** max(0, attempts - 1))
+
+
+def transient(exc: BaseException) -> bool:
+    """A failure that can pass by itself: an outage, a timeout, a rate limit, a broken pipe."""
+    if isinstance(exc, HTTPError):
+        return exc.status == 0 or exc.status in (408, 429) or exc.status >= 500
+    return isinstance(exc, (OSError, asyncio.TimeoutError))
 
 
 class Brief(Bot):
@@ -41,23 +62,51 @@ class Brief(Bot):
         return CHANNEL_DISCORD if self.settings.discord_webhook_url else CHANNEL_CONSOLE
 
     def describe(self) -> dict[str, object]:
-        return {"channel": self.channel, "max_attempts": MAX_ATTEMPTS}
+        limit = self.settings.alert_max_age_hours
+        counts = self.store.alert_counts()
+        return {
+            "channel": self.channel,
+            "retried_for": f"as long as a brief is news ({limit:g} h after publication)"
+            if limit > 0
+            else f"{NO_AGE_LIMIT_RETRY_HOURS:g} h after it was written",
+            "tries_when_refused": MAX_ATTEMPTS,
+            "not_sent": {
+                "waiting": counts[ALERT_PENDING],
+                "withdrawn": counts[ALERT_WITHDRAWN],
+                "given_up": counts[ALERT_GIVEN_UP],
+            },
+        }
 
     def _to_brief(self) -> list[dict[str, Any]]:
         rows = self.store.signals(status=SIG_PASSED, include_backfill=False, limit=200)
         return sorted(rows, key=lambda s: s["id"])
 
+    def _deadline(self, alert: dict[str, Any], signal: dict[str, Any] | None) -> datetime:
+        """Until when a brief is worth sending: while its signal is news by CONVERGENCE's own age rule,
+        or for :data:`NO_AGE_LIMIT_RETRY_HOURS` after it was written when there is no age limit."""
+        deadline = news_deadline(signal, self.settings.alert_max_age_hours) if signal else None
+        if deadline is None:
+            written = parse_iso(alert.get("created_at")) or self.ctx.now()
+            deadline = written + timedelta(hours=NO_AGE_LIMIT_RETRY_HOURS)
+        return deadline
+
     def _due(self) -> list[dict[str, Any]]:
+        """Alerts to act on now: those past their backoff, unless new evidence on the signal waits
+        for CONVERGENCE (it may veto the brief), and those whose time is up, to be closed."""
         now = self.ctx.now()
         due = []
-        for alert in self.store.pending_alerts(MAX_ATTEMPTS):
-            last = parse_iso(alert.get("last_attempt_at"))
-            if (
-                alert["attempts"]
-                and last is not None
-                and now - last < timedelta(seconds=retry_wait(alert["attempts"]))
-            ):
-                continue
+        for alert in self.store.pending_alerts():
+            signal = self.store.get_signal(alert["signal_id"])
+            if signal is not None and now < self._deadline(alert, signal):
+                if signal["rescore"]:
+                    continue
+                last = parse_iso(alert.get("last_attempt_at"))
+                if (
+                    alert["attempts"]
+                    and last is not None
+                    and now - last < timedelta(seconds=retry_wait(alert["attempts"]))
+                ):
+                    continue
             due.append(alert)
         return due
 
@@ -65,25 +114,43 @@ class Brief(Bot):
         return len(self._to_brief()) + len(self._due())
 
     async def doctor(self) -> list[Check]:
-        """Check the webhook without posting: Discord serves a webhook's own name and channel."""
+        """Check the webhook without posting (Discord serves a webhook's own name and channel), and
+        name the briefs that were given up lately."""
+        checks = [await self._webhook_check()]
+        since = iso(self.ctx.now() - timedelta(days=DOCTOR_LOOKBACK_DAYS))
+        given_up = self.store.alert_counts(since=since)[ALERT_GIVEN_UP]
+        if given_up:
+            latest = self.store.query_one(
+                "SELECT status_reason FROM alerts WHERE status = ? ORDER BY id DESC LIMIT 1",
+                (ALERT_GIVEN_UP,),
+            )
+            checks.append(
+                Check(
+                    "Undelivered briefs",
+                    False,
+                    f"{given_up} given up in the last {DOCTOR_LOOKBACK_DAYS} days; latest: "
+                    f"{(latest or {}).get('status_reason') or 'no reason recorded'}",
+                )
+            )
+        return checks
+
+    async def _webhook_check(self) -> Check:
         url = self.settings.discord_webhook_url
         if not url:
-            return [
-                Check("Discord webhook", None, "not set - briefs print to the console (DISCORD_WEBHOOK_URL)")
-            ]
+            return Check(
+                "Discord webhook", None, "not set - briefs print to the console (DISCORD_WEBHOOK_URL)"
+            )
         if not discord.is_webhook_url(url):
-            return [Check("Discord webhook", False, "DISCORD_WEBHOOK_URL is not a Discord webhook URL")]
+            return Check("Discord webhook", False, "DISCORD_WEBHOOK_URL is not a Discord webhook URL")
         try:
             meta = await discord.check(self.http, url)
         except Exception as exc:  # the HTTP layer redacts the webhook token from its messages
-            return [Check("Discord webhook", False, f"not reachable: {type(exc).__name__}: {exc}")]
-        return [
-            Check(
-                "Discord webhook",
-                True,
-                f"reachable: webhook '{meta.get('name')}' in channel {meta.get('channel_id')}",
-            )
-        ]
+            return Check("Discord webhook", False, f"not reachable: {type(exc).__name__}: {exc}")
+        return Check(
+            "Discord webhook",
+            True,
+            f"reachable: webhook '{meta.get('name')}' in channel {meta.get('channel_id')}",
+        )
 
     async def deliver(self, brief: str) -> str:
         if self.settings.discord_webhook_url:
@@ -93,6 +160,38 @@ class Brief(Bot):
         print(plain(brief) + "\n", flush=True)
         return CHANNEL_CONSOLE
 
+    # -- what may still go out ---------------------------------------------------------------------
+    @staticmethod
+    def _unbriefable(signal: dict[str, Any] | None) -> str | None:
+        """Why a brief may not go out any more (its signal stopped passing), or None."""
+        if signal is None:
+            return "its signal is gone"
+        if signal["status"] != SIG_BRIEFED:
+            why = f" ({kill_label(signal.get('kill_reason'))})" if signal.get("kill_reason") else ""
+            return f"its signal is now {signal['status']}{why}"
+        return unbriefable(signal.get("score_detail"))
+
+    def _too_late(self, alert: dict[str, Any]) -> str:
+        limit = self.settings.alert_max_age_hours
+        window = (
+            f"past the alert age limit of {limit:g} h"
+            if limit > 0
+            else f"{NO_AGE_LIMIT_RETRY_HOURS:g} h after it was written"
+        )
+        if not alert["attempts"]:
+            return f"no longer news ({window}) before it could be sent"
+        return f"no longer news ({window}) after {alert['attempts']} attempt(s); last error {alert['delivery_error']}"
+
+    def _current_text(self, alert: dict[str, Any], signal: dict[str, Any]) -> str:
+        """The brief rebuilt from the signal as it stands, stored before it is sent, so the alert
+        always holds what went out (a re-score since it was written changes the score line)."""
+        text = build_brief(signal)
+        score = float(signal["score"] or 0.0)
+        if text != alert["brief"] or score != float(alert["score"]):
+            self.store.refresh_alert(alert["id"], score=score, brief=text)
+        return text
+
+    # -- the pass ----------------------------------------------------------------------------------
     async def run_once(self) -> RunStats:
         stats = RunStats()
         for signal in self._to_brief():
@@ -101,6 +200,10 @@ class Brief(Bot):
             except Exception:
                 self.log.exception("could not format a brief for signal %s", signal.get("id"))
                 stats.errors += 1
+                # Parked like a signal that cannot be scored; the duplicates it held back are
+                # scored again, so the strongest of them can still go out.
+                self.store.set_signal_status(signal["id"], SIG_KILLED, "score_error")
+                self.store.reopen_suppressed(signal["kind"], signal["subject"], exclude_id=signal["id"])
                 continue
             _, created = self.store.create_alert(
                 signal["id"],
@@ -111,21 +214,47 @@ class Brief(Bot):
             )
             if created:
                 stats.scanned += 1
+        withdrawn = given_up = 0
         for alert in self._due():
+            # Read again right before the attempt: a source bot may have changed it meanwhile.
+            signal = self.store.get_signal(alert["signal_id"])
+            why = self._unbriefable(signal)
+            if why:
+                if self.store.withdraw_alert(alert["id"], f"withdrawn before it was sent: {why}"):
+                    withdrawn += 1
+                    if signal is not None:
+                        self.store.reopen_suppressed(
+                            signal["kind"], signal["subject"], exclude_id=signal["id"]
+                        )
+                continue
+            if signal is None or self.ctx.now() >= self._deadline(alert, signal):
+                given_up += self.store.give_up_alert(alert["id"], self._too_late(alert))
+                continue
+            if signal["rescore"]:
+                continue  # new evidence arrived during this pass: CONVERGENCE scores it first
             try:
-                channel = await self.deliver(alert["brief"])
+                channel = await self.deliver(self._current_text(alert, signal))
             except Exception as exc:
                 stats.errors += 1
-                self.store.mark_alert_failed(alert["id"], f"{type(exc).__name__}: {exc}")
-                self.log.warning(
-                    "brief %s not delivered (attempt %s): %s", alert["id"], alert["attempts"] + 1, exc
-                )
+                error = f"{type(exc).__name__}: {exc}"
+                self.store.mark_alert_failed(alert["id"], error)
+                attempts = alert["attempts"] + 1
+                if not transient(exc) and attempts >= MAX_ATTEMPTS:
+                    given_up += self.store.give_up_alert(
+                        alert["id"],
+                        f"{attempts} attempts failed for a reason retrying will not fix; last error {error}",
+                    )
+                self.log.warning("brief %s not delivered (attempt %s): %s", alert["id"], attempts, exc)
                 continue
             self.store.mark_alert_delivered(alert["id"], channel)
             stats.signals += 1
             stats.kept += 1
-        if stats.signals or stats.errors:
-            stats.note = f"delivered {stats.signals} via {self.channel}" + (
-                f", {stats.errors} failed" if stats.errors else ""
-            )
+        notes = [f"delivered {stats.signals} via {self.channel}"] if stats.signals or stats.errors else []
+        if stats.errors:
+            notes.append(f"{stats.errors} failed")
+        if withdrawn:
+            notes.append(f"{withdrawn} withdrawn (signal no longer passes)")
+        if given_up:
+            notes.append(f"{given_up} given up")
+        stats.note = ", ".join(notes)
         return stats

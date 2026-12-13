@@ -526,6 +526,18 @@ def test_summary_counts_only_priced_positions_and_compares_like_with_like():
     assert paper.summarize([])["return_pct"] is None
 
 
+def test_a_withdrawn_alert_never_has_a_position(settings, store):
+    clock = Clock("2026-12-09T15:00:00")
+    book = ledger(settings, store, clock)
+    sent = alert_for(store, insider_signal(), "2026-12-09T15:00:00Z")
+    assert book.open_new() == 1
+    store.withdraw_alert(sent, "vetoed before it was sent")
+    assert store.paper_positions() == [] and book.open_new() == 0
+    never = alert_for(store, congress_signal(), "2026-12-09T15:00:00Z")
+    store.withdraw_alert(never, "re-scored under the threshold before it was sent")
+    assert book.open_new() == 0 and store.paper_positions() == []
+
+
 def test_ledger_is_off_when_the_stake_is_zero(settings, store):
     settings.paper_stake_usd = 0
     assert ledger(settings, store, Clock("2026-12-09T15:00:00")).enabled() == (False, "PAPER_STAKE_USD is 0")

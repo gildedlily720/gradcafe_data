@@ -35,7 +35,7 @@ from .models import (
 )
 from .timeutil import iso, parse_date, parse_iso, to_eastern, utcnow
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: alerts carry a status and its reason
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -200,7 +200,9 @@ CREATE TABLE IF NOT EXISTS alerts (
   delivered_at TEXT,
   delivery_error TEXT,
   attempts INTEGER NOT NULL DEFAULT 0,
-  last_attempt_at TEXT
+  last_attempt_at TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  status_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS alerts_created ON alerts(created_at);
 CREATE INDEX IF NOT EXISTS alerts_subject ON alerts(kind, subject, created_at);
@@ -278,6 +280,13 @@ SIG_PASSED = "passed"  # cleared the threshold; waiting for BRIEF
 SIG_BRIEFED = "briefed"  # an alert exists for it
 SIG_SUPPRESSED = "suppressed"  # cleared the threshold but duplicates a recent alert on the same subject
 SIGNAL_STATUSES = (SIG_NEW, SIG_KILLED, SIG_PASSED, SIG_BRIEFED, SIG_SUPPRESSED)
+
+# Alert lifecycle. An alert is never deleted: one that is not sent keeps the reason it was not.
+ALERT_PENDING = "pending"  # waiting for its first delivery attempt or a retry
+ALERT_DELIVERED = "delivered"  # sent; a sent brief cannot be recalled
+ALERT_WITHDRAWN = "withdrawn"  # its signal stopped being briefable before the brief went out
+ALERT_GIVEN_UP = "given_up"  # delivery failed until the brief was no longer worth sending
+ALERT_STATUSES = (ALERT_PENDING, ALERT_DELIVERED, ALERT_WITHDRAWN, ALERT_GIVEN_UP)
 
 
 def _now() -> str:
@@ -377,10 +386,21 @@ class Store:
         self._anchor = self._connect()  # keeps an in-memory database alive
         with self._anchor:
             self._anchor.executescript(SCHEMA)
+            self._migrate(self._anchor)
             self._anchor.execute(
-                "INSERT INTO meta(key, value) VALUES('schema_version', ?) ON CONFLICT(key) DO NOTHING",
+                "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (str(SCHEMA_VERSION),),
             )
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        """Bring a database written by an earlier version up to :data:`SCHEMA` (safe to repeat)."""
+        alert_columns = {row["name"] for row in conn.execute("PRAGMA table_info(alerts)")}
+        if "status" not in alert_columns:  # schema 1: an alert was only delivered or not
+            conn.execute("ALTER TABLE alerts ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'")
+            conn.execute("ALTER TABLE alerts ADD COLUMN status_reason TEXT")
+            conn.execute("UPDATE alerts SET status = ? WHERE delivered_at IS NOT NULL", (ALERT_DELIVERED,))
 
     # -- connections -----------------------------------------------------------------------------
     def _connect(self) -> sqlite3.Connection:
@@ -989,34 +1009,76 @@ class Store:
             "UPDATE signals SET status = ?, kill_reason = ? WHERE id = ?", (status, kill_reason, signal_id)
         )
 
+    def reopen_suppressed(self, kind: str, subject: str, *, exclude_id: int | None = None) -> int:
+        """Flag the signals held back as duplicates on one subject for re-scoring: the brief that held
+        them back will not go out, so the strongest of them may."""
+        sql = "UPDATE signals SET rescore = 1 WHERE kind = ? AND subject = ? AND status = ?"
+        params: list[Any] = [kind, subject, SIG_SUPPRESSED]
+        if exclude_id is not None:
+            sql += " AND id != ?"
+            params.append(exclude_id)
+        return self.execute(sql, params)
+
     # -- alerts ----------------------------------------------------------------------------------
     def create_alert(
         self, signal_id: int, *, kind: str, subject: str, score: float, brief: str
     ) -> tuple[int, bool]:
-        """One alert per signal. Returns ``(id, created)``; marks the signal briefed."""
-        with self.tx() as conn:
-            existing = conn.execute("SELECT id FROM alerts WHERE signal_id = ?", (signal_id,)).fetchone()
-            if existing is not None:
-                return int(existing["id"]), False
-            cur = conn.execute(
-                "INSERT INTO alerts(signal_id, kind, subject, score, brief, created_at) VALUES(?,?,?,?,?,?)",
-                (signal_id, kind, subject, score, brief, _now()),
-            )
-            conn.execute("UPDATE signals SET status = ? WHERE id = ?", (SIG_BRIEFED, signal_id))
-            return int(cur.lastrowid), True
+        """One alert per signal. Returns ``(id, created)``; marks the signal briefed.
 
-    def pending_alerts(self, max_attempts: int = 8) -> list[dict[str, Any]]:
-        return self.query(
-            "SELECT * FROM alerts WHERE delivered_at IS NULL AND attempts < ? ORDER BY id",
-            (int(max_attempts),),
+        A signal whose alert was withdrawn and that passes again (its veto lifted) gets that alert
+        written afresh, the earlier withdrawal kept in ``status_reason``.
+        """
+        now = _now()
+        with self.tx() as conn:
+            existing = conn.execute(
+                "SELECT id, status, status_reason FROM alerts WHERE signal_id = ?", (signal_id,)
+            ).fetchone()
+            if existing is not None and existing["status"] != ALERT_WITHDRAWN:
+                return int(existing["id"]), False
+            if existing is None:
+                alert_id = int(
+                    conn.execute(
+                        "INSERT INTO alerts(signal_id, kind, subject, score, brief, created_at) VALUES(?,?,?,?,?,?)",
+                        (signal_id, kind, subject, score, brief, now),
+                    ).lastrowid
+                )
+            else:
+                alert_id = int(existing["id"])
+                conn.execute(
+                    "UPDATE alerts SET kind = ?, subject = ?, score = ?, brief = ?, created_at = ?, channel = NULL, "
+                    "delivered_at = NULL, delivery_error = NULL, attempts = 0, last_attempt_at = NULL, "
+                    "status = ?, status_reason = ? WHERE id = ?",
+                    (kind, subject, score, brief, now, ALERT_PENDING,
+                     f"written again after a withdrawal: {existing['status_reason'] or ''}"[:500], alert_id),
+                )  # fmt: skip
+            conn.execute("UPDATE signals SET status = ? WHERE id = ?", (SIG_BRIEFED, signal_id))
+            return alert_id, True
+
+    def alert_for_signal(self, signal_id: int) -> dict[str, Any] | None:
+        return self.query_one("SELECT * FROM alerts WHERE signal_id = ?", (signal_id,))
+
+    def pending_alerts(self, max_attempts: int | None = None) -> list[dict[str, Any]]:
+        """Alerts still to be delivered, oldest first; ``max_attempts`` keeps those tried fewer times."""
+        sql = "SELECT * FROM alerts WHERE status = ?"
+        params: list[Any] = [ALERT_PENDING]
+        if max_attempts is not None:
+            sql += " AND attempts < ?"
+            params.append(int(max_attempts))
+        return self.query(sql + " ORDER BY id", params)
+
+    def refresh_alert(self, alert_id: int, *, score: float, brief: str) -> None:
+        """Bring an alert that has not gone out up to its signal's current score and brief."""
+        self.execute(
+            "UPDATE alerts SET score = ?, brief = ? WHERE id = ? AND status = ?",
+            (score, brief, alert_id, ALERT_PENDING),
         )
 
     def mark_alert_delivered(self, alert_id: int, channel: str) -> None:
         now = _now()
         self.execute(
             "UPDATE alerts SET delivered_at = ?, channel = ?, delivery_error = NULL, attempts = attempts + 1, "
-            "last_attempt_at = ? WHERE id = ?",
-            (now, channel, now, alert_id),
+            "last_attempt_at = ?, status = ? WHERE id = ?",
+            (now, channel, now, ALERT_DELIVERED, alert_id),
         )
 
     def mark_alert_failed(self, alert_id: int, error: str) -> None:
@@ -1024,6 +1086,47 @@ class Store:
             "UPDATE alerts SET delivery_error = ?, attempts = attempts + 1, last_attempt_at = ? WHERE id = ?",
             (error[:500], _now(), alert_id),
         )
+
+    def withdraw_alert(self, alert_id: int, reason: str) -> bool:
+        """Withdraw an alert that was not sent: it stays on record as ``withdrawn`` with the reason,
+        is never sent, and loses its paper position, so the ledger never scores a withdrawn call.
+        Returns False when the alert was sent or is already withdrawn."""
+        with self.tx() as conn:
+            changed = conn.execute(
+                "UPDATE alerts SET status = ?, status_reason = ? WHERE id = ? AND status IN (?, ?)",
+                (ALERT_WITHDRAWN, reason[:500], alert_id, ALERT_PENDING, ALERT_GIVEN_UP),
+            ).rowcount
+            if changed:
+                conn.execute("DELETE FROM paper_positions WHERE alert_id = ?", (alert_id,))
+            return bool(changed)
+
+    def give_up_alert(self, alert_id: int, reason: str) -> bool:
+        """Stop delivering an alert: it stays on record as ``given_up`` with the reason."""
+        return bool(
+            self.execute(
+                "UPDATE alerts SET status = ?, status_reason = ? WHERE id = ? AND status = ?",
+                (ALERT_GIVEN_UP, reason[:500], alert_id, ALERT_PENDING),
+            )
+        )
+
+    def note_alert(self, alert_id: int, note: str | None) -> None:
+        """Record what became of a sent alert's signal afterwards (a sent brief cannot be recalled);
+        ``None`` clears the note."""
+        self.execute(
+            "UPDATE alerts SET status_reason = ? WHERE id = ? AND status = ?",
+            (note[:500] if note else None, alert_id, ALERT_DELIVERED),
+        )
+
+    def alert_counts(self, *, since: str | None = None) -> dict[str, int]:
+        """Alerts by status (every status present, zeros included)."""
+        sql, params = "SELECT status, COUNT(*) AS n FROM alerts", []
+        if since:
+            sql += " WHERE created_at >= ?"
+            params.append(since)
+        counts = {status: 0 for status in ALERT_STATUSES}
+        for row in self.conn.execute(sql + " GROUP BY status", params):
+            counts[row["status"]] = int(row["n"])
+        return counts
 
     def recent_alerts(self, *, since: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         where, params = ["1=1"], []
@@ -1044,8 +1147,9 @@ class Store:
     def last_alert_for_subject(
         self, kind: str, subject: str, *, since: str | None = None
     ) -> dict[str, Any] | None:
-        sql = "SELECT * FROM alerts WHERE kind = ? AND subject = ?"
-        params: list[Any] = [kind, subject]
+        """The latest alert on a subject that was not withdrawn (a withdrawn brief never went out)."""
+        sql = "SELECT * FROM alerts WHERE kind = ? AND subject = ? AND status != ?"
+        params: list[Any] = [kind, subject, ALERT_WITHDRAWN]
         if since:
             sql += " AND created_at >= ?"
             params.append(since)
@@ -1229,11 +1333,10 @@ class Store:
         unparsed). ``noise_killed_pct`` is killed / scanned. ``since`` filters on when the record
         was first observed by this installation.
         """
-        f_where, w_where, s_where, a_where = ["1=1"], ["1=1"], ["1=1"], ["1=1"]
+        f_where, w_where, s_where = ["1=1"], ["1=1"], ["1=1"]
         f_params: list[Any] = []
         w_params: list[Any] = []
         s_params: list[Any] = []
-        a_params: list[Any] = []
         if since:
             f_where.append("observed_at >= ?")
             f_params.append(since)
@@ -1241,8 +1344,6 @@ class Store:
             w_params.append(since)
             s_where.append("created_at >= ?")
             s_params.append(since)
-            a_where.append("created_at >= ?")
-            a_params.append(since)
         if not include_backfill:
             f_where.append("is_backfill = 0")
             w_where.append("is_backfill = 0")
@@ -1295,10 +1396,7 @@ class Store:
         ):
             signals[row["status"]] = signals.get(row["status"], 0) + row["n"]
             signal_kinds.setdefault(row["kind"], {})[row["status"]] = row["n"]
-        alerts = self.conn.execute(
-            f"SELECT COUNT(*) AS total, SUM(delivered_at IS NOT NULL) AS delivered FROM alerts WHERE {' AND '.join(a_where)}",
-            a_params,
-        ).fetchone()
+        alerts = self.alert_counts(since=since)
 
         scanned = sum(b["scanned"] for b in by_source.values())
         killed = sum(b[KILLED] for b in by_source.values())
@@ -1319,7 +1417,7 @@ class Store:
             "kill_reasons": dict(sorted(reasons.items(), key=lambda kv: -kv[1])),
             "signals": {"total": sum(signals.values()), **signals},
             "signals_by_kind": signal_kinds,
-            "alerts": {"total": int(alerts["total"] or 0), "delivered": int(alerts["delivered"] or 0)},
+            "alerts": {"total": sum(alerts.values()), **alerts},
         }
 
     def history_counts(self) -> dict[str, Any]:

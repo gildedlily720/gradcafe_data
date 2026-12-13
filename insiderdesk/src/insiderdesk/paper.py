@@ -37,7 +37,7 @@ from .config import Settings
 from .http import Http
 from .models import DIR_BUY, KIND_CONGRESS_TRADE, KIND_INSIDER_BUY, KIND_WHALE_CLUSTER
 from .sources import prices
-from .store import Store
+from .store import ALERT_WITHDRAWN, Store
 from .timeutil import iso, nyse_close_at, parse_date, parse_iso, to_eastern, utcnow
 
 log = logging.getLogger("insiderdesk.paper")
@@ -210,11 +210,13 @@ class Ledger:
 
     # -- opening -------------------------------------------------------------------------------------
     def open_new(self) -> int:
-        """Create a ledger row for every alert that does not have one yet. No network."""
+        """Create a ledger row for every alert that does not have one yet, a withdrawn alert (never
+        sent, its call taken back) excepted. No network."""
         rows = self.store.query(
             "SELECT a.id AS alert_id, a.kind, a.subject, a.created_at, s.subject_name, s.direction, s.details "
             "FROM alerts a JOIN signals s ON s.id = a.signal_id "
-            "LEFT JOIN paper_positions p ON p.alert_id = a.id WHERE p.id IS NULL ORDER BY a.id"
+            "LEFT JOIN paper_positions p ON p.alert_id = a.id WHERE p.id IS NULL AND a.status != ? ORDER BY a.id",
+            (ALERT_WITHDRAWN,),
         )
         opened = 0
         for alert in rows:

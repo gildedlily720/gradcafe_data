@@ -81,7 +81,7 @@ from insiderdesk.sources.ptr import (
     PtrRow,
     ReportRef,
 )
-from insiderdesk.store import SIG_KILLED, SIG_NEW, SIG_PASSED, Store
+from insiderdesk.store import SIG_KILLED, SIG_NEW, SIG_PASSED, SIG_SUPPRESSED, Store
 from insiderdesk.timeutil import parse_date, parse_iso
 
 # --- the invented world ------------------------------------------------------------------------------
@@ -1769,7 +1769,9 @@ def test_old_reports_are_history_recent_ones_are_live_and_one_seen_to_appear_is_
     } == {
         "old": (SIG_KILLED, "stale_at_first_sight"),
         "recent": (SIG_PASSED, None),
-        "late": (SIG_PASSED, None),
+        # Live, not stale: it passes too, and as the same ticker scores no higher than the recent
+        # report it gives way to it (one brief per subject inside the cool-down).
+        "late": (SIG_SUPPRESSED, "duplicate_recent_alert"),
     }
 
     # After a gap longer than ALERT_MAX_AGE_HOURS the previous list proves nothing any more.

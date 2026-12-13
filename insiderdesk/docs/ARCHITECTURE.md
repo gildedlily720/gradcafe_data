@@ -319,7 +319,7 @@ min_profit_ratio, active_days}`: the settings the tracked list was built with).
 - `false`: only on a signal that was emitted while unconfirmed and that the chain later
   contradicts. That signal keeps every fact it was emitted with, records `false` and
   `onchain_reason`, and is flagged for re-scoring. The rubric's `contradicted_on_chain` veto then
-  kills it, and a brief already sent keeps its alert.
+  kills it, and a brief already sent keeps its alert; one not sent yet is withdrawn.
 A cluster the chain contradicts before it is emitted is never emitted: its rows are recorded as
 `error`.
 
@@ -349,7 +349,11 @@ than as a feed that has gone quiet. `insiderdesk doctor` totals them by reason.
 Each component that fires carries a plain-language reason, stored with the signal and shown in the
 brief, the terminal and `insiderdesk explain <id>`. A signal ends as `killed`
 (`score_below_threshold`, `stale_at_first_sight`), `suppressed` (`duplicate_recent_alert`) or
-`passed`. BRIEF creates exactly one alert per passed signal and retries delivery with backoff.
+`passed`; of the signals on one subject only the strongest passes inside the cool-down. BRIEF
+creates exactly one alert per passed signal and reads the signal again before every delivery
+attempt: a brief whose signal stopped passing is withdrawn, never sent. A failed delivery is retried
+with capped backoff while the brief is news (`ALERT_MAX_AGE_HOURS`), then given up with the reason
+on record. Delivery is at-least-once (a post that timed out may have arrived).
 
 ## Storage
 

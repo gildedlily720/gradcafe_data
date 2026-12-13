@@ -234,7 +234,93 @@ def test_signal_lifecycle(store: Store):
     assert store.last_alert_for_subject(KIND_INSIDER_BUY, "ACME")["id"] == aid
     assert store.last_alert_for_subject(KIND_INSIDER_BUY, "ACME", since="2999-01-01T00:00:00Z") is None
     f = store.funnel()
-    assert f["signals"]["briefed"] == 1 and f["alerts"] == {"total": 1, "delivered": 1}
+    assert f["signals"]["briefed"] == 1
+    assert f["alerts"] == {"total": 1, "pending": 0, "delivered": 1, "withdrawn": 0, "given_up": 0}
+
+
+def test_an_alert_that_was_not_sent_is_withdrawn_or_given_up_never_deleted(store: Store):
+    sid, _ = store.upsert_signal(signal())
+    aid, _ = store.create_alert(sid, kind=KIND_INSIDER_BUY, subject="ACME", score=90.0, brief="b")
+    store.create_paper_position(aid, venue="equity", instrument="ACME", label="ACME", stake_usd=100)
+    assert store.withdraw_alert(aid, "vetoed: the chain contradicts the fills")
+    alert = store.alert_for_signal(sid)
+    assert (alert["status"], alert["status_reason"]) == (
+        "withdrawn",
+        "vetoed: the chain contradicts the fills",
+    )
+    assert store.pending_alerts() == [] and store.paper_positions() == []  # the ledger drops the call
+    assert store.last_alert_for_subject(KIND_INSIDER_BUY, "ACME") is None  # nothing holds back the subject
+    assert not store.withdraw_alert(aid, "twice")
+
+    # The veto lifts and the signal passes again: the same alert is written afresh.
+    assert store.create_alert(sid, kind=KIND_INSIDER_BUY, subject="ACME", score=95.0, brief="b2") == (
+        aid,
+        True,
+    )
+    alert = store.alert_for_signal(sid)
+    assert (alert["status"], alert["score"], alert["brief"], alert["attempts"]) == ("pending", 95.0, "b2", 0)
+    assert "after a withdrawal: vetoed" in alert["status_reason"]
+    assert store.get_signal(sid)["status"] == SIG_BRIEFED
+
+    store.mark_alert_failed(aid, "HTTP 503")
+    store.refresh_alert(aid, score=96.0, brief="b3")
+    assert store.give_up_alert(aid, "no longer news; last error HTTP 503")
+    alert = store.alert_for_signal(sid)
+    assert (alert["status"], alert["brief"], alert["delivery_error"]) == ("given_up", "b3", "HTTP 503")
+    assert store.pending_alerts() == [] and not store.give_up_alert(aid, "twice")
+    store.refresh_alert(aid, score=1.0, brief="never")  # only an alert still to be sent is refreshed
+    assert store.alert_for_signal(sid)["brief"] == "b3"
+    assert store.last_alert_for_subject(KIND_INSIDER_BUY, "ACME")["id"] == aid  # it was the desk's call
+    assert store.funnel()["alerts"] == {
+        "total": 1,
+        "pending": 0,
+        "delivered": 0,
+        "withdrawn": 0,
+        "given_up": 1,
+    }
+
+
+def test_a_sent_alert_cannot_be_withdrawn_only_annotated(store: Store):
+    sid, _ = store.upsert_signal(signal())
+    aid, _ = store.create_alert(sid, kind=KIND_INSIDER_BUY, subject="ACME", score=90.0, brief="b")
+    store.mark_alert_delivered(aid, "console")
+    assert not store.withdraw_alert(aid, "too late") and not store.give_up_alert(aid, "too late")
+    store.note_alert(aid, "vetoed after the brief was sent")
+    alert = store.alert_for_signal(sid)
+    assert (alert["status"], alert["status_reason"]) == ("delivered", "vetoed after the brief was sent")
+    store.note_alert(aid, None)
+    assert store.alert_for_signal(sid)["status_reason"] is None
+
+
+def test_a_database_from_before_alert_statuses_is_brought_up_to_date(tmp_path):
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript(
+        """
+        CREATE TABLE alerts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          signal_id INTEGER NOT NULL UNIQUE REFERENCES signals(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL, subject TEXT NOT NULL, score REAL NOT NULL, brief TEXT NOT NULL,
+          created_at TEXT NOT NULL, channel TEXT, delivered_at TEXT, delivery_error TEXT,
+          attempts INTEGER NOT NULL DEFAULT 0, last_attempt_at TEXT
+        );
+        INSERT INTO alerts(signal_id, kind, subject, score, brief, created_at, channel, delivered_at, attempts)
+          VALUES (1, 'insider_buy', 'ACME', 90, 'b', '2026-12-01T00:00:00Z', 'console', '2026-12-01T00:00:05Z', 1);
+        INSERT INTO alerts(signal_id, kind, subject, score, brief, created_at, delivery_error, attempts)
+          VALUES (2, 'insider_buy', 'OTHR', 85, 'b', '2026-12-01T00:00:00Z', 'HTTP 503', 3);
+        """
+    )
+    old.close()
+    for _ in range(2):  # opening it again changes nothing
+        s = Store(path)
+        try:
+            assert [(a["subject"], a["status"]) for a in s.query("SELECT * FROM alerts ORDER BY id")] == [
+                ("ACME", "delivered"),
+                ("OTHR", "pending"),
+            ]
+            assert s.scalar("SELECT value FROM meta WHERE key = 'schema_version'") == "2"
+        finally:
+            s.close()
 
 
 def test_mark_rescore_targets_same_subject_only(store: Store):

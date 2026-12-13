@@ -5,14 +5,21 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import respx
+
 from factories import ARMED_SERVICES_MATCH, congress_signal, form4_filing, insider_signal, whale_signal
 from helpers import no_sleep, run
+from insiderdesk.bots import brief as brief_module
 from insiderdesk.bots.base import Context
+from insiderdesk.bots.brief import Brief
 from insiderdesk.bots.convergence import Convergence
+from insiderdesk.bots.form4 import Form4Watch
 from insiderdesk.http import Http
-from insiderdesk.models import Signal
+from insiderdesk.models import KIND_CONGRESS_TRADE, KIND_INSIDER_BUY, Signal
+from insiderdesk.paper import Ledger
 from insiderdesk.store import SIG_BRIEFED, SIG_KILLED, SIG_NEW, SIG_PASSED, SIG_SUPPRESSED
 from insiderdesk.timeutil import utcnow
+from sec_helpers import FakeSec, Listed, ownership_xml, submissions_doc, utc
 
 NOW = datetime(2026, 12, 10, 22, 0, tzinfo=timezone.utc)  # an hour after the default insider filing
 
@@ -24,6 +31,12 @@ def make(settings, store, now=NOW):
 
 def score_all(bot):
     return run(bot.run_once())
+
+
+def brief_and_book(bot) -> int:
+    """BRIEF writes (and prints) the briefs on the same context, then the ledger books them."""
+    run(Brief(bot.ctx).run_once())
+    return Ledger(bot.settings, bot.store, bot.http).open_new()
 
 
 def test_passing_signal_is_passed_with_score_and_evidence_stored(settings, store):
@@ -208,3 +221,180 @@ def test_new_status_is_only_ever_left_by_convergence(settings, store):
     bot = make(settings, store)
     assert bot.describe() == {"threshold": 80.0, "rubric_version": bot.rubric.version, "alert_cooldown_hours": 24.0,
                               "realert_min_gain": 10.0}  # fmt: skip
+
+
+# --- one alert per subject inside the cool-down, however the signals arrive ----------------------------
+# Two insiders of one issuer buy the same evening: the CEO's $255K purchase (fixture) and a CFO's copy
+# of it for $260K. Alone the CEO scores 73; together the CEO scores 88 and the CFO 83.
+EXRB = ("0000999001", "Example Robotics Inc")
+CEO_XML = ownership_xml("ceo_single_purchase")
+CFO_XML = (
+    CEO_XML.replace("0000999101", "0000999177")
+    .replace("QUILLFEATHER MARTA J", "BRAMBLEWOOD OTIS K")
+    .replace("<isDirector>1</isDirector>", "<isDirector>0</isDirector>")
+    .replace("President and Chief Executive Officer", "Chief Financial Officer")
+    .replace("/s/ Marta J. Quillfeather", "/s/ Otis K. Bramblewood")
+    .replace("<value>10000</value>", "<value>10200</value>")
+    .replace("<value>110000</value>", "<value>60200</value>")
+)
+CEO_FILING = Listed("0000999001-26-000010", CEO_XML, utc("2026-12-10T21:05:00Z"))
+CFO_FILING = Listed("0000999001-26-000011", CFO_XML, utc("2026-12-10T21:40:00Z"))
+
+
+class EdgarDesk:
+    """The real FORM 4 WATCH over the fake EDGAR, then CONVERGENCE, BRIEF and the ledger in the
+    order the engine's cycle runs them."""
+
+    def __init__(self, settings, store, router, at: str):
+        self.sec = FakeSec(router)
+        self.now = utc(at)
+        self.published: list[Listed] = []
+        http = Http(settings, store, sleep=no_sleep, retries=0)
+        self.ctx = Context(settings=settings, store=store, http=http, now=lambda: self.now)
+        self.form4 = Form4Watch(self.ctx)
+        self.store = store
+
+    def publish(self, *filings: Listed) -> None:
+        self.sec.add(*filings)
+        self.published.extend(filings)
+        self.sec.issuers[EXRB[0]] = submissions_doc(*EXRB, self.published, tickers=("EXRB",))
+
+    def cycle(self, at: str | None = None) -> int:
+        if at:
+            self.now = utc(at)
+        run(self.form4.run_once())
+        run(Convergence(self.ctx).run_once())
+        run(Brief(self.ctx).run_once())
+        return Ledger(self.ctx.settings, self.store, self.ctx.http).open_new()
+
+    def signal(self, filing: Listed) -> dict:
+        return self.store.find_signal(KIND_INSIDER_BUY, filing.accession)
+
+
+def only_alert(store) -> dict:
+    (alert,) = store.query("SELECT * FROM alerts")
+    return alert
+
+
+def test_two_insiders_filing_in_one_poll_give_one_alert_for_the_stronger(settings, store):
+    with respx.mock(assert_all_called=False) as router:
+        desk = EdgarDesk(settings, store, router, "2026-12-10T22:30:00Z")
+        desk.publish(CEO_FILING, CFO_FILING)
+        opened = desk.cycle()
+    ceo, cfo = desk.signal(CEO_FILING), desk.signal(CFO_FILING)
+    assert (ceo["score"], cfo["score"]) == (88, 83)
+    assert cfo["id"] < ceo["id"]  # scored first, yet the stronger CEO is the one briefed
+    assert only_alert(store)["signal_id"] == ceo["id"] and ceo["status"] == SIG_BRIEFED
+    assert (cfo["status"], cfo["kill_reason"]) == (SIG_SUPPRESSED, "duplicate_recent_alert")
+    assert opened == 1 and len(store.paper_positions()) == 1
+
+
+def test_a_rescored_signal_and_a_new_one_passing_together_give_one_alert(settings, store):
+    with respx.mock(assert_all_called=False) as router:
+        desk = EdgarDesk(settings, store, router, "2026-12-10T21:30:00Z")
+        desk.publish(CEO_FILING)
+        assert desk.cycle() == 0
+        assert (desk.signal(CEO_FILING)["status"], desk.signal(CEO_FILING)["score"]) == (SIG_KILLED, 73)
+        desk.publish(CFO_FILING)  # the CFO files an hour later: the CEO is re-scored in the same pass
+        opened = desk.cycle("2026-12-10T22:30:00Z")
+    ceo, cfo = desk.signal(CEO_FILING), desk.signal(CFO_FILING)
+    assert (ceo["score"], cfo["score"]) == (88, 83)
+    assert only_alert(store)["signal_id"] == ceo["id"]
+    assert (cfo["status"], cfo["kill_reason"]) == (SIG_SUPPRESSED, "duplicate_recent_alert")
+    assert opened == 1 and len(store.paper_positions()) == 1
+
+
+def test_one_report_with_two_purchases_of_one_ticker_gives_one_alert(settings, store):
+    # CONGRESS RADAR emits one signal per kept row: two rows of one PTR, two signals on ACME.
+    rows = [congress_signal(row=n, committee_match=ARMED_SERVICES_MATCH) for n in (1, 2)]
+    first, second = (store.upsert_signal(s)[0] for s in rows)
+    bot = make(settings, store)
+    stats = score_all(bot)
+    assert (stats.scanned, stats.kept, stats.kill_reasons) == (2, 1, {"duplicate_recent_alert": 1})
+    assert store.get_signal(first)["score"] == store.get_signal(second)["score"] == 80
+    assert brief_and_book(bot) == 1
+    assert only_alert(store)["signal_id"] == first  # equal scores: the earlier row
+    assert store.get_signal(second)["status"] == SIG_SUPPRESSED
+    assert len(store.paper_positions()) == 1
+
+
+def test_a_passed_signal_not_yet_briefed_gives_way_to_a_stronger_one(settings, store):
+    now = utcnow()
+    fresh = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    weaker, _ = store.upsert_signal(insider_signal(published_at=fresh))  # 85
+    bot = make(settings, store, now=now)
+    score_all(bot)
+    assert store.get_signal(weaker)["status"] == SIG_PASSED  # BRIEF has not run yet
+    stronger, _ = store.upsert_signal(
+        insider_signal(
+            accession="0000999001-26-000031", amount=6_000_000, new_position=True, published_at=fresh
+        )
+    )  # 98
+    stats = score_all(bot)
+    assert store.get_signal(stronger)["status"] == SIG_PASSED
+    assert (store.get_signal(weaker)["status"], store.get_signal(weaker)["kill_reason"]) == (
+        SIG_SUPPRESSED,
+        "duplicate_recent_alert",
+    )
+    assert stats.kill_reasons == {"duplicate_recent_alert": 1}
+    assert brief_and_book(bot) == 1 and only_alert(store)["signal_id"] == stronger
+
+
+def test_kinds_are_independent_and_a_repeated_pass_changes_nothing(settings, store):
+    now = utcnow()
+    fresh = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    insider, _ = store.upsert_signal(insider_signal(published_at=fresh))
+    member, _ = store.upsert_signal(congress_signal(committee_match=ARMED_SERVICES_MATCH, published_at=fresh))
+    also, _ = store.upsert_signal(
+        congress_signal(row=2, committee_match=ARMED_SERVICES_MATCH, published_at=fresh)
+    )
+    bot = make(settings, store, now=now)
+    score_all(bot)
+    assert brief_and_book(bot) == 2
+    assert {a["kind"] for a in store.query("SELECT kind FROM alerts")} == {
+        KIND_INSIDER_BUY,
+        KIND_CONGRESS_TRADE,
+    }
+    before = store.query("SELECT id, status, kill_reason FROM signals ORDER BY id")
+    for kind in (KIND_INSIDER_BUY, KIND_CONGRESS_TRADE):
+        store.mark_rescore(kind, "ACME")
+    score_all(bot)
+    assert brief_and_book(bot) == 0
+    assert store.query("SELECT id, status, kill_reason FROM signals ORDER BY id") == before
+    assert (
+        store.get_signal(also)["status"] == SIG_SUPPRESSED
+        and store.scalar("SELECT COUNT(*) FROM alerts") == 2
+    )
+    assert {insider, member} == {a["signal_id"] for a in store.query("SELECT signal_id FROM alerts")}
+
+
+def test_a_chosen_signal_that_cannot_be_briefed_hands_over_to_the_next(settings, store, monkeypatch):
+    now = utcnow()
+    fresh = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    weaker, _ = store.upsert_signal(insider_signal(published_at=fresh))  # 85
+    stronger, _ = store.upsert_signal(
+        insider_signal(
+            accession="0000999001-26-000031", amount=6_000_000, new_position=True, published_at=fresh
+        )
+    )  # 98
+    bot = make(settings, store, now=now)
+    score_all(bot)
+    assert store.get_signal(weaker)["status"] == SIG_SUPPRESSED
+
+    real = brief_module.build_brief
+
+    def broken(signal):
+        if signal["id"] == stronger:
+            raise ValueError("cannot format this one")
+        return real(signal)
+
+    monkeypatch.setattr(brief_module, "build_brief", broken)
+    stats = run(Brief(bot.ctx).run_once())
+    assert stats.errors == 1 and store.query("SELECT * FROM alerts") == []
+    assert (store.get_signal(stronger)["status"], store.get_signal(stronger)["kill_reason"]) == (
+        SIG_KILLED,
+        "score_error",
+    )
+    score_all(bot)  # the sibling held back for it is decided again, now without it
+    assert store.get_signal(weaker)["status"] == SIG_PASSED
+    assert brief_and_book(bot) == 1 and only_alert(store)["signal_id"] == weaker

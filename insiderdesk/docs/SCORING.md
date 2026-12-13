@@ -36,11 +36,16 @@ cannot drift from the code.
      (`stale_at_first_sight`). Old filings are context for clusters, not news;
    - under the threshold: killed (`score_below_threshold`);
    - the same subject was already briefed inside `alert_cooldown_hours` (24) and this signal is
-     not at least `realert_min_gain` (10) points stronger: suppressed (`duplicate_recent_alert`);
-   - otherwise it passes, and BRIEF sends the five-line message exactly once.
+     not at least `realert_min_gain` (10) points stronger, or another signal on the subject,
+     passing now or waiting for BRIEF, scores higher (the earlier one on a tie): suppressed
+     (`duplicate_recent_alert`);
+   - otherwise it passes, and BRIEF writes the five-line message once and delivers it. Delivery is
+     at-least-once: a post that timed out may have arrived and is sent again.
 5. **When new evidence arrives the signal is re-scored**, from either source: an insider purchase
    filed after a congressional buy of the same ticker sends that buy back to be scored, and the
-   reverse. A director's purchase that died alone can pass a week later when two more insiders file.
+   reverse. A re-score never briefs old news: a director's purchase that died alone stays killed
+   once it is older than the age limit, but it still counts as cluster evidence, so two more
+   insiders filing later can pass on it.
 
 ## Insider buys (FORM 4 WATCH)
 
@@ -116,7 +121,7 @@ terminal has a panel for it.
 | opposing | -8 each, floor -20 | tracked wallets sold this outcome or bought the other side in the window |
 | thin market | -10 | the market has under $10,000 of liquidity |
 | dissolved | -100, veto | wallets sold out (or hedged with the other outcome) while the window was still open, and fewer than `WHALE_MIN_WALLETS` net buyers are left. The signal stays on record and is killed |
-| contradicted on chain | -100, veto | the signal was emitted before its fills could be checked on Polygon, and the chain later contradicted them (`details.onchain_verified` is `false`). The signal keeps the facts it was emitted with, stays on record and is killed; one already briefed keeps its alert |
+| contradicted on chain | -100, veto | the signal was emitted before its fills could be checked on Polygon, and the chain later contradicted them (`details.onchain_verified` is `false`). The signal keeps the facts it was emitted with, stays on record and is killed; a brief already sent keeps its alert, one not sent yet is withdrawn |
 
 A **veto** means the signal's claim no longer holds. It holds the total at 0, and the signal fails
 whatever the threshold or the other components. The -100 alone would not be enough: a very strong
