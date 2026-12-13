@@ -308,7 +308,8 @@ def test_requests_on_fresh_worker_threads_do_not_pile_up_open_files(client, sett
 @pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="counts open files through /proc")
 def test_bursts_after_the_idle_workers_retire_do_not_pile_up_open_files(settings, store, monkeypatch, capsys):
     """The server retires a worker thread after 10 s idle, so each burst of requests after a pause
-    runs on new threads (here the idle time is cut to 50 ms, and the bursts come 0.2 s apart)."""
+    runs on new threads (here the idle time is cut to 50 ms, and the bursts come at least 0.2 s
+    apart)."""
     from anyio._backends import _asyncio as anyio_backend
 
     monkeypatch.setattr(anyio_backend.WorkerThread, "MAX_IDLE_TIME", 0.05)
@@ -321,12 +322,26 @@ def test_bursts_after_the_idle_workers_retire_do_not_pile_up_open_files(settings
             with ThreadPoolExecutor(8) as pool:
                 assert set(pool.map(lambda path: client.get(path).status_code, paths)) == {200}
 
+        def settled() -> int:
+            """The open files at the same point after every burst, however many threads it used.
+            Once they are idle, the next request reuses one worker and anyio stops the others; once
+            those have ended, the first use of the store by a new thread closes their connections."""
+            time.sleep(0.2)  # every worker idle for longer than MAX_IDLE_TIME
+            assert client.get("/api/state").status_code == 200
+            deadline = time.monotonic() + 10
+            while sum(isinstance(t, anyio_backend.WorkerThread) for t in threading.enumerate()) > 1:
+                assert time.monotonic() < deadline, "the stopped worker threads did not end"
+                time.sleep(0.01)
+            fresh = threading.Thread(target=lambda: store.conn)
+            fresh.start()
+            fresh.join()
+            return _db_fds(settings.db_path)
+
         counts = []
         for _ in range(10):
             burst()
-            counts.append(_db_fds(settings.db_path))
-            time.sleep(0.2)
-    # Level, not growing: the threads of a burst that have not ended yet still hold theirs.
+            counts.append(settled())
+    # Level, not growing: a connection left behind by each retired thread adds up burst after burst.
     assert max(counts[-3:]) <= max(counts[:3]) + 4, counts
 
 
