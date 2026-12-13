@@ -10,7 +10,8 @@ waiting for CONVERGENCE waits for that score. What is sent is rebuilt from the s
 A failed delivery is retried with capped backoff for as long as the brief is news (the alert age
 limit, ``ALERT_MAX_AGE_HOURS``); a failure that will not pass by itself (a deleted webhook, a bad
 URL) gets :data:`MAX_ATTEMPTS` tries. Then the alert is given up with the reason on record, so a
-brief is never dropped silently. Delivery is at-least-once: a POST that timed out may still have
+brief is never dropped silently, and the signals it held back as duplicates are scored again: a brief
+that never went out holds nothing back. Delivery is at-least-once: a POST that timed out may still have
 been posted, and it is tried again (see ``sources/discord.py``).
 """
 
@@ -228,7 +229,12 @@ class Brief(Bot):
                         )
                 continue
             if signal is None or self.ctx.now() >= self._deadline(alert, signal):
-                given_up += self.store.give_up_alert(alert["id"], self._too_late(alert))
+                if self.store.give_up_alert(alert["id"], self._too_late(alert)):
+                    given_up += 1
+                    if signal is not None:  # the duplicates it held back are scored again
+                        self.store.reopen_suppressed(
+                            signal["kind"], signal["subject"], exclude_id=signal["id"]
+                        )
                 continue
             if signal["rescore"]:
                 continue  # new evidence arrived during this pass: CONVERGENCE scores it first

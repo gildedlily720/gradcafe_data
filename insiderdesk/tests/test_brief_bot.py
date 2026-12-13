@@ -467,3 +467,34 @@ def test_discord_is_asked_a_bounded_number_of_times_in_one_go(settings):
         with pytest.raises(HTTPError):
             run(go())
     assert route.call_count == discord.SEND_TRIES
+
+
+@respx.mock
+def test_a_brief_given_up_stops_holding_back_the_next_one_on_its_subject(settings, store):
+    """While a brief is still being retried, a weaker signal on its subject waits as its duplicate.
+    Once the brief is given up it never went out, so the duplicate is scored again and briefed: the
+    reader is told about the subject once, not never."""
+    settings.discord_webhook_url = WEBHOOK
+    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(503, text="upstream down"))
+    bot, clock, (first_id,), http = pipeline(settings, store, [insider_signal()])
+    convergence = Convergence(bot.ctx)
+    run(bot.run_once())
+    clock.advance(12 * 3600)  # inside the cooldown of the first brief, which is still being retried
+    second = insider_signal(accession="0000999001-26-000011", event_time="2026-12-10")
+    second.published_at = clock.now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    second_id = store.upsert_signal(second)[0]
+    run(convergence.run_once())
+    assert store.get_signal(second_id)["status"] == SIG_SUPPRESSED
+    while store.recent_alerts()[0]["status"] == "pending":
+        clock.advance(3600)
+        run(bot.run_once())
+    assert (
+        store.recent_alerts()[0]["signal_id"] == first_id and store.recent_alerts()[0]["status"] == "given_up"
+    )
+    route.mock(return_value=httpx.Response(204))
+    run(convergence.run_once())
+    run(bot.run_once())
+    run(http.aclose())
+    briefed = {a["signal_id"]: a["status"] for a in store.recent_alerts()}
+    assert briefed == {first_id: "given_up", second_id: "delivered"}
+    assert store.get_signal(second_id)["status"] == SIG_BRIEFED

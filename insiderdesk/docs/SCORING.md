@@ -38,7 +38,8 @@ cannot drift from the code.
    - the same subject was already briefed inside `alert_cooldown_hours` (24) and this signal is
      not at least `realert_min_gain` (10) points stronger, or another signal on the subject,
      passing now or waiting for BRIEF, scores higher (the earlier one on a tie): suppressed
-     (`duplicate_recent_alert`);
+     (`duplicate_recent_alert`). A brief that was withdrawn or given up never went out, so it
+     holds nothing back: the signals it suppressed are scored again;
    - otherwise it passes, and BRIEF writes the five-line message once and delivers it. Delivery is
      at-least-once: a post that timed out may have arrived and is sent again.
 5. **When new evidence arrives the signal is re-scored**, from either source: an insider purchase

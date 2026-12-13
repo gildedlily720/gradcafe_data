@@ -273,7 +273,8 @@ def test_an_alert_that_was_not_sent_is_withdrawn_or_given_up_never_deleted(store
     assert store.pending_alerts() == [] and not store.give_up_alert(aid, "twice")
     store.refresh_alert(aid, score=1.0, brief="never")  # only an alert still to be sent is refreshed
     assert store.alert_for_signal(sid)["brief"] == "b3"
-    assert store.last_alert_for_subject(KIND_INSIDER_BUY, "ACME")["id"] == aid  # it was the desk's call
+    # It never went out, so, like a withdrawn one, it holds back no later brief on the subject.
+    assert store.last_alert_for_subject(KIND_INSIDER_BUY, "ACME") is None
     assert store.funnel()["alerts"] == {
         "total": 1,
         "pending": 0,

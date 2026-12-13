@@ -1271,9 +1271,10 @@ class Store:
     def last_alert_for_subject(
         self, kind: str, subject: str, *, since: str | None = None
     ) -> dict[str, Any] | None:
-        """The latest alert on a subject that was not withdrawn (a withdrawn brief never went out)."""
-        sql = "SELECT * FROM alerts WHERE kind = ? AND subject = ? AND status != ?"
-        params: list[Any] = [kind, subject, ALERT_WITHDRAWN]
+        """The latest alert on a subject that was not withdrawn or given up: neither brief went out,
+        so neither may hold back the next one on the subject as its duplicate."""
+        sql = "SELECT * FROM alerts WHERE kind = ? AND subject = ? AND status NOT IN (?, ?)"
+        params: list[Any] = [kind, subject, ALERT_WITHDRAWN, ALERT_GIVEN_UP]
         if since:
             sql += " AND created_at >= ?"
             params.append(since)
