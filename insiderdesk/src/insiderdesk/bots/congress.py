@@ -115,7 +115,9 @@ DUE_SLACK_SECONDS = 1.0  # a poll this close to due is made now: the engine's ti
 MAX_EXTRA_CHARS = 200  # longer strings of a source's ``extra`` are left out of the stored payload
 MAX_EXTRA_ITEMS = 12  # longer lists of a row's ``details`` are left out of the stored row
 
-LISTED_KEY = "congress:{source}:listed"  # {"at": UTC ISO, "ids": [...], "since": "YYYY-MM-DD"}
+# {"at": when the pass ended, UTC ISO, "listed_at": when it began listing, "ids": [...],
+# "since": "YYYY-MM-DD", "waiting": {...}}
+LISTED_KEY = "congress:{source}:listed"
 # How a chamber's latest polls went, for `insiderdesk doctor` (a process of its own): {"at", "ok_at",
 # "failures" (in a row), "since" (the first of them), "error" (the latest), "result" (of a poll that
 # went through), "read_at" (the last poll that read a report), "unread" (the reports that could not
@@ -540,6 +542,9 @@ class _Listing:
     # report id -> (first_seen_at, visible_at) of a report listed then but left for a later pass
     waiting: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     read_at: datetime | None = None  # when the pass that read it finished
+    # When that pass began listing: a report missing from the list appeared after this moment. A
+    # record written before it was kept has none, and its read_at stands in.
+    listed_at: datetime | None = None
 
 
 # What a placeholder waits for (``payload["waiting_for"]``); a placeholder without it failed to read.
@@ -1174,6 +1179,7 @@ class CongressRadar(Bot):
         sid = source.source
         since = to_eastern(run.now).date() - timedelta(days=max(0, int(self.settings.congress_backfill_days)))
         refs: dict[str, ReportRef] = {}
+        listed_at = self.ctx.now()  # a report missing from this listing appears after this moment
         for ref in await source.discover(since):
             refs.setdefault(ref.report_id, ref)
         ids = list(refs)
@@ -1245,7 +1251,13 @@ class CongressRadar(Bot):
         }
         self.store.kv_set(
             LISTED_KEY.format(source=sid),
-            {"at": iso(self.ctx.now()), "ids": ids, "since": since.isoformat(), "waiting": waiting},
+            {
+                "at": iso(self.ctx.now()),
+                "listed_at": iso(listed_at),
+                "ids": ids,
+                "since": since.isoformat(),
+                "waiting": waiting,
+            },
         )
 
     def _store_failure(
@@ -1293,6 +1305,7 @@ class CongressRadar(Bot):
             since=since if isinstance(since, str) else None,
             waiting=waiting,
             read_at=at,
+            listed_at=parse_iso(record.get("listed_at")),
         )
 
     def _first_sight(
@@ -1303,12 +1316,14 @@ class CongressRadar(Bot):
         A report was *seen to appear* (``visible_at`` = now) when a recent listing exists, did not
         have it, and was looking at its filing date already: a listing that started later (the
         look-back window was widened since) says nothing about it. That last condition is a
-        judgement added here, and so is the next: the listing must have been read at most
+        judgement added here, and so is the next: the listing must have been taken at most
         :meth:`_sight_window` ago, since ``visible_at`` = now can be late by the whole gap between
         the two listings. After a longer gap (the desk was down for a few hours, say) the report
         appeared at some moment in it, and ``visible_at`` is the earliest one, the moment that
-        listing was read (:meth:`_stamp` keeps it from going before the filing stamp): the report is
-        never taken for fresher than it is, nor stored as history while it can still be news. A
+        listing began (:meth:`_stamp` keeps it from going before the filing stamp): the report is
+        never taken for fresher than it is, nor stored as history while it can still be news. Not
+        the moment that pass finished: a report posted while it was still reading (an hour, after an
+        outage) is missing from its listing too. A
         listing read longer ago than ``ALERT_MAX_AGE_HOURS`` is not compared with
         (:meth:`_listing`): then, as at a first sync, the report is judged by its filing stamp. A
         report with a stored placeholder keeps what it was given at first sight, and so does a
@@ -1326,12 +1341,13 @@ class CongressRadar(Bot):
             or (listing.since is not None and ref.filing_date is not None and ref.filing_date < listing.since)
         ):
             return iso(now), None
-        if listing.read_at is None or now - listing.read_at <= self._sight_window(ref.source):
+        taken = listing.listed_at or listing.read_at
+        if taken is None or now - taken <= self._sight_window(ref.source):
             return iso(now), iso(now)
-        return iso(now), iso(listing.read_at)
+        return iso(now), iso(taken)
 
     def _sight_window(self, source: str) -> timedelta:
-        """How long ago the previous listing may have been read for a report missing from it to
+        """How long ago the previous listing may have been taken for a report missing from it to
         count as seen to appear now: two polls of the source, and at least an hour, so that a late
         or failed poll does not lose the moment."""
         return max(timedelta(hours=1), timedelta(seconds=2 * self._poll_seconds(source)))

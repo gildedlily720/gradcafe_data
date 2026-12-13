@@ -210,8 +210,9 @@ committee_name, sector, why, chair_or_ranking, title}`), `leadership` (title or 
 staleness rule a day of slack), `visible_at` (UTC ISO, optional: when the report first appeared
 in the chamber's public list, as seen between two consecutive polls at most an hour apart, or two
 poll intervals if that is longer. After a longer gap, the desk down for a few hours say, the report
-appeared at some moment in it, and `visible_at` is the earliest one: the time of the previous poll,
-or the filing stamp if that is later. Such a report is never taken for fresher than it is, nor
+appeared at some moment in it, and `visible_at` is the earliest one: the time the previous poll
+began listing (not when it finished: a report posted while it was still reading is missing from
+it too), or the filing stamp if that is later. Such a report is never taken for fresher than it is, nor
 stored as history while it can still be news; `visible_earliest` marks it, and the visibility delays
 the desk measures leave it out. With no previous poll, or one older than `ALERT_MAX_AGE_HOURS`, the
 moment it appeared is unknown and the report is judged by its filing stamp. The House Clerk's lists

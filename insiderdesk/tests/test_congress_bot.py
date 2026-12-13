@@ -648,6 +648,7 @@ def test_a_purchase_by_a_sitting_member_becomes_one_signal_shaped_as_the_contrac
     assert d.house.asked_since == [date(2026, 10, 26)]  # CONGRESS_BACKFILL_DAYS (45) before today
     assert store.kv_get("congress:house_ptr:listed") == {
         "at": T0,
+        "listed_at": T0,  # when the listing began: the lower bound for a report missing from it
         "ids": ["20039001"],
         "since": "2026-10-26",
         "waiting": {},
@@ -3891,3 +3892,39 @@ def test_small_helpers() -> None:
         "labels": ["New", "Amended"],
     }
     assert congress.plain_values(None) == {} and congress.plain_values(["not", "a", "dict"]) == {}
+
+
+def test_a_report_posted_while_the_previous_pass_was_reading_is_bounded_by_when_it_listed(
+    settings: Settings, store: Store
+) -> None:
+    """R3F review: the lower bound of a sighting was the previous pass's end. Pass 1 lists one report
+    at T0 and spends an hour fetching it; ten minutes in, the Clerk posts another, which pass 1's
+    listing does not have. After 47.5 hours down, the new report's visible_at said T0 + 1 h, 50
+    minutes fresher than it can be, and CONVERGENCE passed it 48 h 20 min after it appeared (the
+    limit is 48 h). The bound is the moment pass 1 began listing."""
+    d = desk(settings, store)
+    slow = report(
+        ref("20040001", filed="2026-12-09"), [row(on="2026-12-08")], filed_at="2026-12-09T15:00:00Z"
+    )
+    late = report(
+        ref("20040002", filed="2026-12-04"), [row(on="2026-11-30")], filed_at="2026-12-04T15:00:00Z"
+    )
+    d.house.add(slow)
+    original = d.house.fetch
+
+    async def slow_fetch(of):
+        if of.report_id == "20040001":
+            d.clock.advance(minutes=10)
+            d.house.add(late)  # posted while pass 1 is still reading
+            d.clock.advance(minutes=50)
+        return await original(of)
+
+    d.house.fetch = slow_fetch
+    d.go()
+    record = store.kv_get(congress.LISTED_KEY.format(source=SRC_HOUSE))
+    assert (record["listed_at"], record["at"]) == (T0, "2026-12-10T16:00:00Z")
+    d.later(hours=47, minutes=30)
+    payload = d.filing("20040002")["payload"]
+    assert (payload["visible_at"], payload["visible_earliest"]) == (T0, True)
+    d.score()
+    assert d.signal("20040002")["status"] == SIG_KILLED
