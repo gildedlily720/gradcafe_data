@@ -1160,22 +1160,19 @@ def test_a_symbol_printed_in_front_of_an_asset_name_is_looked_up_and_the_row_say
         if "ticker_in_name" in (row["details"].get("source_details") or {})
     }
     start = "the asset name begins with {0}, which the reference data does not confirm as a ticker: "
-    assert (
-        why
-        == {
-            "ORCL": (
-                NO_TICKER,
-                start.format("ORCL") + "not looked up: the row is not kept, so no reference "
-                "request was spent on it",
-            ),  # below the minimum
-            "GOOGL": (NO_TICKER, start.format("GOOGL") + BUDGET_WHY),
-            "AAPL": (
-                NO_TICKER,
-                start.format("AAPL") + "its answer for AAPL names no registrant (no CIK, no registered name)",
-            ),
-            "EA": (NO_TICKER, start.format("EA") + BUDGET_WHY),
-        }
-    )
+    assert why == {
+        "ORCL": (
+            NO_TICKER,
+            start.format("ORCL") + "not looked up: the row is not kept, so no reference "
+            "request was spent on it",
+        ),  # below the minimum
+        "GOOGL": (NO_TICKER, start.format("GOOGL") + BUDGET_WHY),
+        "AAPL": (
+            NO_TICKER,
+            start.format("AAPL") + "its answer for AAPL names no registrant (no CIK, no registered name)",
+        ),
+        "EA": (NO_TICKER, start.format("EA") + BUDGET_WHY),
+    }
 
 
 def test_the_rows_of_an_amendment_whose_original_is_not_on_file_are_never_alerted(chain: Chain) -> None:
