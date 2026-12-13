@@ -145,7 +145,8 @@ ENV_VARS: dict[str, tuple[str, str]] = {
     ),
     "PAPER_STAKE_USD": (
         "100",
-        "Notional stake per alert in the paper ledger (it never places a real order). 0 = ledger off.",
+        "Notional stake per delivered brief in the paper ledger (it never places a real order). "
+        "0 = ledger off.",
     ),
     "PAPER_HOLD_DAYS": (
         "90",

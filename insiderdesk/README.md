@@ -315,7 +315,7 @@ All settings are environment variables, read from the real environment first and
 |---|---|---|
 | `PRICE_PROVIDER` | `yahoo` | 'yahoo' (keyless, unofficial quote API) or 'none'. Used by the paper ledger and by CONGRESS RADAR: a congressional brief shows the close on the trade date and the latest price, and a report row the price data lists as a fund or ETF is killed. 'none' turns all of it off. |
 | `POLYGON_RPC_URL` | *(empty)* | Polygon JSON-RPC endpoint used to confirm whale fills on-chain before an alert. Empty = a keyless public endpoint; 'none' = no confirmation. Treated as a secret: such addresses usually contain an API key. |
-| `PAPER_STAKE_USD` | `100` | Notional stake per alert in the paper ledger (it never places a real order). 0 = ledger off. |
+| `PAPER_STAKE_USD` | `100` | Notional stake per delivered brief in the paper ledger (it never places a real order). 0 = ledger off. |
 | `PAPER_HOLD_DAYS` | `90` | The paper ledger closes a stock position this many calendar days after entry. 0 = never close. |
 
 **Runtime**

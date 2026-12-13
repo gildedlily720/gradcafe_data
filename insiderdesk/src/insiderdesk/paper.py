@@ -1,6 +1,6 @@
 """The paper ledger: an honest scoreboard for the alerts. It never places an order.
 
-Every delivered alert gets one hypothetical position of ``PAPER_STAKE_USD``. The rules are fixed in
+Every delivered brief gets one hypothetical position of ``PAPER_STAKE_USD``. The rules are fixed in
 advance and are the same for every alert, so the result cannot be flattered after the fact:
 
 * **The clock is the delivery.** A brief is a call only once it has reached a reader, so every
