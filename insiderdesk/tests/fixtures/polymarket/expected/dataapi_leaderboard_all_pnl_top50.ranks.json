@@ -1,0 +1,310 @@
+{
+ "fixture": "dataapi_leaderboard_all_pnl_top50.json",
+ "board": {
+  "time_period": "all",
+  "sort_by": "PNL",
+  "category": "overall"
+ },
+ "rows": [
+  {
+   "rank": 1,
+   "wallet": "0x56687bf447db6ffa42ffe2204a05edaa20f55839",
+   "pnl": 22053933.752321,
+   "volume_shares": 43013258.515682
+  },
+  {
+   "rank": 2,
+   "wallet": "0x204f72f35326db932158cba6adff0b9a1da95e14",
+   "pnl": 18482390.760618,
+   "volume_shares": 1850584673.0641103
+  },
+  {
+   "rank": 3,
+   "wallet": "0x1f2dd6d473f3e824cd2f8a89d9c69fb96f6ad0cf",
+   "pnl": 16619506.631731,
+   "volume_shares": 76611316.90515405
+  },
+  {
+   "rank": 4,
+   "wallet": "0x2005d16a84ceefa912d4e380cd32e7ff827875ea",
+   "pnl": 13338167.161611,
+   "volume_shares": 1610378267.628216
+  },
+  {
+   "rank": 5,
+   "wallet": "0x6a72f61820b26b1fe4d956e17b6dc2a1ea3033ee",
+   "pnl": 11351406.79785,
+   "volume_shares": 293444002.74575657
+  },
+  {
+   "rank": 6,
+   "wallet": "0x2c335066fe58fe9237c3d3dc7b275c2a034a0563",
+   "pnl": 9618284.638841,
+   "volume_shares": 1599221082.3002355
+  },
+  {
+   "rank": 7,
+   "wallet": "0x96cfcb0c30942cfcd1cdf76c7d408794d66b1acb",
+   "pnl": 9110689.708961,
+   "volume_shares": 17759922.232853003
+  },
+  {
+   "rank": 8,
+   "wallet": "0xed64a7bf029040aa331abc87902434d815ef217d",
+   "pnl": 8998446.902484,
+   "volume_shares": 13281460.374667995
+  },
+  {
+   "rank": 9,
+   "wallet": "0xbc11a64ab34a03a043fbe80598fa065ee87eeec6",
+   "pnl": 8801837.986588,
+   "volume_shares": 23091318.155748047
+  },
+  {
+   "rank": 10,
+   "wallet": "0x78b9ac44a6d7d7a076c14e0ad518b301b63c6b76",
+   "pnl": 8709972.98807,
+   "volume_shares": 16402744.764627
+  },
+  {
+   "rank": 11,
+   "wallet": "0x664ce9fb97ae1bbd538d7381b2f4e92dab16f49c",
+   "pnl": 8350187.803676,
+   "volume_shares": 19001698.927902043
+  },
+  {
+   "rank": 12,
+   "wallet": "0xd235973291b2b75ff4070e9c0b01728c520b0f29",
+   "pnl": 7807265.589241,
+   "volume_shares": 40551790.62184699
+  },
+  {
+   "rank": 13,
+   "wallet": "0x863134d00841b2e200492805a01e1e2f5defaa53",
+   "pnl": 7532409.671579,
+   "volume_shares": 13983231.103425004
+  },
+  {
+   "rank": 14,
+   "wallet": "0x3f87d51f27ba6e19ec52aaeebb68559a839c742c",
+   "pnl": 7512274.937627,
+   "volume_shares": 13603969.275332002
+  },
+  {
+   "rank": 15,
+   "wallet": "0x09b428f7c2b469786286214aa5c90dd9015f7320",
+   "pnl": 7469950.825705,
+   "volume_shares": 72132442.51951006
+  },
+  {
+   "rank": 16,
+   "wallet": "0x5e4c3b5b81171e2ca4ab776ac0d6bba787f9dba2",
+   "pnl": 7249616.010656,
+   "volume_shares": 26282164.74285599
+  },
+  {
+   "rank": 17,
+   "wallet": "0x8119010a6e589062aa03583bb3f39ca632d9f887",
+   "pnl": 6083643.099592,
+   "volume_shares": 23520809.952867012
+  },
+  {
+   "rank": 18,
+   "wallet": "0xe9ad918c7678cd38b12603a762e638a5d1ee7091",
+   "pnl": 5942685.453396,
+   "volume_shares": 32196692.075936034
+  },
+  {
+   "rank": 19,
+   "wallet": "0xc2e7800b5af46e6093872b177b7a5e7f0563be51",
+   "pnl": 5833300.201145,
+   "volume_shares": 239125773.26813295
+  },
+  {
+   "rank": 20,
+   "wallet": "0x94f199fb7789f1aef7fff6b758d6b375100f4c7a",
+   "pnl": 5711459.802523,
+   "volume_shares": 20086062.154324997
+  },
+  {
+   "rank": 21,
+   "wallet": "0x885783760858e1bd5dd09a3c3f916cfa251ac270",
+   "pnl": 5642135.735356,
+   "volume_shares": 11212839.523402996
+  },
+  {
+   "rank": 22,
+   "wallet": "0xf0318c32136c2db7fec88b84869aee6a1106c80c",
+   "pnl": 5294972.360727,
+   "volume_shares": 501097660.6547199
+  },
+  {
+   "rank": 23,
+   "wallet": "0x23786fdad0073692157c6d7dc81f281843a35fcb",
+   "pnl": 5147998.544603,
+   "volume_shares": 10884765.388774998
+  },
+  {
+   "rank": 24,
+   "wallet": "0xe90bec87d9ef430f27f9dcfe72c34b76967d5da2",
+   "pnl": 4901231.747174,
+   "volume_shares": 529047703.70599174
+  },
+  {
+   "rank": 25,
+   "wallet": "0xd0c042c08f755ff940249f62745e82d356345565",
+   "pnl": 4804855.613376,
+   "volume_shares": 9949068.653841998
+  },
+  {
+   "rank": 26,
+   "wallet": "0x006cc834cc092684f1b56626e23bedb3835c16ea",
+   "pnl": 4711276.915635999,
+   "volume_shares": 64340008.648626
+  },
+  {
+   "rank": 27,
+   "wallet": "0xfea31bc088000ff909be1dfd8d0e3f2c7ef2d227",
+   "pnl": 4663104.815717,
+   "volume_shares": 158587131.93213743
+  },
+  {
+   "rank": 28,
+   "wallet": "0xdc876e6873772d38716fda7f2452a78d426d7ab6",
+   "pnl": 4526176.046975,
+   "volume_shares": 185491941.63208297
+  },
+  {
+   "rank": 29,
+   "wallet": "0x9319a045cdd0c2180e5eb7ad44374383db9a6410",
+   "pnl": 4420552.662704,
+   "volume_shares": 12348296.010426002
+  },
+  {
+   "rank": 30,
+   "wallet": "0x5966db1fe50763c9e3c014d756369bad07e1f804",
+   "pnl": 4397934.960629,
+   "volume_shares": 32443921.343498
+  },
+  {
+   "rank": 31,
+   "wallet": "0x507e52ef684ca2dd91f90a9d26d149dd3288beae",
+   "pnl": 4395477.552393,
+   "volume_shares": 440534708.20661145
+  },
+  {
+   "rank": 32,
+   "wallet": "0x34dd4a4b70eaf79a17878f7938263c801d4dfd83",
+   "pnl": 4328170.583566,
+   "volume_shares": 17115020.886495
+  },
+  {
+   "rank": 33,
+   "wallet": "0xe549581668a5751c1972d3ad2d1991d900bd2d54",
+   "pnl": 4149050.063376,
+   "volume_shares": 54987267.879971996
+  },
+  {
+   "rank": 34,
+   "wallet": "0x16f91db2592924cfed6e03b7e5cb5bb1e32299e3",
+   "pnl": 4049827.094103,
+   "volume_shares": 9457725.03433801
+  },
+  {
+   "rank": 35,
+   "wallet": "0xdb27bf2ac5d428a9c63dbc914611036855a6c56e",
+   "pnl": 4041295.899505,
+   "volume_shares": 248465653.6569522
+  },
+  {
+   "rank": 36,
+   "wallet": "0xee00ba338c59557141789b127927a55f5cc5cea1",
+   "pnl": 4040168.351597,
+   "volume_shares": 234648575.33887154
+  },
+  {
+   "rank": 37,
+   "wallet": "0x821dab0565ebf5b327f51db06223fdcfe01acf16",
+   "pnl": 4001053.579656,
+   "volume_shares": 839559863.1529102
+  },
+  {
+   "rank": 38,
+   "wallet": "0x2a2c53bd278c04da9962fcf96490e17f3dfb9bc1",
+   "pnl": 3915054.813028,
+   "volume_shares": 477310797.1358591
+  },
+  {
+   "rank": 39,
+   "wallet": "0xf8831548531d56ad6a4331493243c447a827cd1f",
+   "pnl": 3849969.127095,
+   "volume_shares": 27234791.505937
+  },
+  {
+   "rank": 40,
+   "wallet": "0xd38b71f3e8ed1af71983e5c309eac3dfa9b35029",
+   "pnl": 3819871.767338,
+   "volume_shares": 76861980.71377873
+  },
+  {
+   "rank": 41,
+   "wallet": "0xefbc5fec8d7b0acdc8911bdd9a98d6964308f9a2",
+   "pnl": 3742635.156563,
+   "volume_shares": 13750266.834776001
+  },
+  {
+   "rank": 42,
+   "wallet": "0x019782cab5d844f02bafb71f512758be78579f3c",
+   "pnl": 3668541.581105,
+   "volume_shares": 9413714.671942003
+  },
+  {
+   "rank": 43,
+   "wallet": "0x16b29c50f2439faf627209b2ac0c7bbddaa8a881",
+   "pnl": 3648171.807925,
+   "volume_shares": 192646024.9352276
+  },
+  {
+   "rank": 44,
+   "wallet": "0x476e1322d1a412fa0325527b8c3bc5e707b1396d",
+   "pnl": 3547038.048434,
+   "volume_shares": 8005463.485681001
+  },
+  {
+   "rank": 45,
+   "wallet": "0x14964aefa2cd7caff7878b3820a690a03c5aa429",
+   "pnl": 3519362.71658,
+   "volume_shares": 85097753.73044707
+  },
+  {
+   "rank": 46,
+   "wallet": "0x51698a47f840a242abc2ca0351371c7ffac41842",
+   "pnl": 3506887.736024,
+   "volume_shares": 28166736.980958
+  },
+  {
+   "rank": 47,
+   "wallet": "0xee613b3fc183ee44f9da9c05f53e2da107e3debf",
+   "pnl": 3468365.478546,
+   "volume_shares": 399249552.71258324
+  },
+  {
+   "rank": 48,
+   "wallet": "0x5268527977f700f9bf9b6d5cd843859e4e70135d",
+   "pnl": 3451305.086394,
+   "volume_shares": 581970372.7694459
+  },
+  {
+   "rank": 49,
+   "wallet": "0x94a428cfa4f84b264e01f70d93d02bc96cb36356",
+   "pnl": 3321181.458669,
+   "volume_shares": 18556768.40156995
+  },
+  {
+   "rank": 50,
+   "wallet": "0x033a07b3de5947eab4306676ad74eb546da30d50",
+   "pnl": 3115550.407119,
+   "volume_shares": 8794464.960354999
+  }
+ ]
+}

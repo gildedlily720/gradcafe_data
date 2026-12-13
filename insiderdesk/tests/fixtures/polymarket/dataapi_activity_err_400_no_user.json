@@ -1,0 +1,1 @@
+{"error":"required query param 'user' not provided","code":"invalid_request","parameter":"user","retryable":false,"trace_id":"6066a5b795d94ce7acfb0aaef0323ed4"}

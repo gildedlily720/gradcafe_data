@@ -314,6 +314,29 @@ def test_rank_bonus_counts_places_in_the_tracked_list_not_on_the_board(rubric):
     assert points(score_signal(as_row(whale_signal(wallets=wallets)), Evidence(), rubric), "rank") is None
 
 
+def test_a_cluster_that_fell_below_the_minimum_is_killed_whatever_else_it_scores(rubric):
+    wallets = [wallet(1, 400_000), wallet(2, 300_000)]  # the third wallet sold out again
+    for place, w in enumerate(wallets, start=1):
+        w["list_rank"] = place
+    left = whale_signal(wallets=wallets, min_wallets=3)
+    score = score_signal(as_row(left), Evidence(), rubric)
+    assert points(score, "dissolved") == -100 and score.total == 0 and not score.passed
+    reason = next(c.reason for c in score.components if c.code == "dissolved")
+    assert reason == "only 2 wallet(s) are still net buyers; a cluster needs 3"
+    # The same two wallets under a minimum of two are a cluster; and a record that does not state
+    # the minimum (an older one) is scored without the rule.
+    assert (
+        points(
+            score_signal(as_row(whale_signal(wallets=wallets, min_wallets=2)), Evidence(), rubric),
+            "dissolved",
+        )
+        is None
+    )
+    assert (
+        points(score_signal(as_row(whale_signal(wallets=wallets)), Evidence(), rubric), "dissolved") is None
+    )
+
+
 def test_near_certain_outcome_is_not_information(rubric):
     score = score_signal(as_row(whale_signal(price=0.985)), Evidence(), rubric)
     assert points(score, "price_room") == -25 and not score.passed

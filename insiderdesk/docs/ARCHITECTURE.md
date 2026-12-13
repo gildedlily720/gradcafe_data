@@ -243,8 +243,10 @@ first_trade_at, tx_hash, taker}`: `rank` is the wallet's rank on Polymarket's bo
 its place among the tracked wallets, `taker` whether its largest fill took liquidity, known only
 when the chain confirmed it), `wallet_count`*, `tracked_count`*, `opposing`* (`{wallets, usd}`),
 `market`* (`{end_date, liquidity, volume, closed, neg_risk, version}`), `price_now` (`{best_bid,
-best_ask, mid, at}`), `onchain_verified`, `tx_hashes`, `board` (`{period, min_profit_ratio,
-active_days}`: the settings the tracked list was built with).
+best_ask, mid, at}`), `onchain_verified`, `tx_hashes`, `min_wallets` (`WHALE_MIN_WALLETS` when the
+signal was built: a cluster that falls below it while its window is open stays on record and is
+scored as dissolved), `board` (`{period, min_profit_ratio, active_days}`: the settings the tracked
+list was built with).
 
 `onchain_verified`: `true` = every fill of the cluster was found in its transaction's receipt on
 Polygon with the same wallet, token, side and amounts; `null` = not checked (confirmation switched

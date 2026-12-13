@@ -1,0 +1,143 @@
+{
+ "fixture": "rpc_receipt_negrisk_exchange_three_fills.json",
+ "note": "Neg Risk CTF Exchange match: taker buys YES; one maker SELLS YES (side_raw 1) and another maker BUYS NO (mint). Three OrderFilled logs, three Data API rows.",
+ "transaction_hash": "0x3438da06cf8e7804244a2d6ea73ba687544ea44c5f4e5b8e55708811825cfb60",
+ "block_number": 98953829,
+ "block_timestamp": 1797136259,
+ "transaction_index": 9,
+ "status": 1,
+ "tx_from": "0x9173154c64d3007144d1fb092e71e3d9f57603ee",
+ "tx_to": "0xe2222d279d744050d28e00520010520000310f59",
+ "exchange": {
+  "address": "0xe2222d279d744050d28e00520010520000310f59",
+  "name": "Neg Risk CTF Exchange"
+ },
+ "log_count": 29,
+ "fills": [
+  {
+   "log_index": 126,
+   "order_hash": "0xe52383e933bfee3e494e9ee6ee1808168a3178760c74fe15a115af75395d6358",
+   "maker": "0x64befd4360723d4fd0ad845b99dd69f14b3ac653",
+   "taker": "0xa19f8f7ed260bb90ce3918168532b74916fa5944",
+   "is_taker_order": false,
+   "side_raw": 1,
+   "side": "SELL",
+   "token_id": "63563009510989471204377539732457086916124654411092982704760023438039220215330",
+   "token_id_hex": "0x8c87637257f995b8a3d880e89ab4d05b4861efe7b189f241b4c5080ea0d3de22",
+   "maker_amount_filled": "1200000",
+   "taker_amount_filled": "288000",
+   "fee": "0",
+   "builder": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "metadata": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "wallet": "0x64befd4360723d4fd0ad845b99dd69f14b3ac653",
+   "shares": "1.2",
+   "usdc": "0.288",
+   "price_10dp": "0.2400000000",
+   "fee_usdc": "0",
+   "usdc_size_as_data_api": "0.288"
+  },
+  {
+   "log_index": 128,
+   "order_hash": "0x294e2a394f60de19dbc0a863f4ee6d309957aeb9e28e2d697aaa1849b5b840a3",
+   "maker": "0x0dc32e2c46d057280c5c5b3ffd8e39a5fc4b9607",
+   "taker": "0xa19f8f7ed260bb90ce3918168532b74916fa5944",
+   "is_taker_order": false,
+   "side_raw": 0,
+   "side": "BUY",
+   "token_id": "36342864926284644003283595741257595655709757799681943153551982143131732331338",
+   "token_id_hex": "0x505955252e889585d6a92bcbb9ef63a1728ea4c92cd232d80ef686c1d25acb4a",
+   "maker_amount_filled": "2888000",
+   "taker_amount_filled": "3800000",
+   "fee": "0",
+   "builder": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "metadata": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "wallet": "0x0dc32e2c46d057280c5c5b3ffd8e39a5fc4b9607",
+   "shares": "3.8",
+   "usdc": "2.888",
+   "price_10dp": "0.7600000000",
+   "fee_usdc": "0",
+   "usdc_size_as_data_api": "2.888"
+  },
+  {
+   "log_index": 132,
+   "order_hash": "0xbb7a5b0030e37f3c39e47121db7c384a116726deba8d3269486af1487eeb3b1c",
+   "maker": "0xa19f8f7ed260bb90ce3918168532b74916fa5944",
+   "taker": "0xe2222d279d744050d28e00520010520000310f59",
+   "is_taker_order": true,
+   "side_raw": 0,
+   "side": "BUY",
+   "token_id": "63563009510989471204377539732457086916124654411092982704760023438039220215330",
+   "token_id_hex": "0x8c87637257f995b8a3d880e89ab4d05b4861efe7b189f241b4c5080ea0d3de22",
+   "maker_amount_filled": "1200000",
+   "taker_amount_filled": "5000000",
+   "fee": "9120",
+   "builder": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "metadata": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "wallet": "0xa19f8f7ed260bb90ce3918168532b74916fa5944",
+   "shares": "5",
+   "usdc": "1.2",
+   "price_10dp": "0.2400000000",
+   "fee_usdc": "0.00912",
+   "usdc_size_as_data_api": "1.20912"
+  }
+ ],
+ "orders_matched": [
+  {
+   "log_index": 133,
+   "taker_order_hash": "0xbb7a5b0030e37f3c39e47121db7c384a116726deba8d3269486af1487eeb3b1c",
+   "taker_order_maker": "0xa19f8f7ed260bb90ce3918168532b74916fa5944",
+   "side_raw": 0,
+   "token_id": "63563009510989471204377539732457086916124654411092982704760023438039220215330",
+   "maker_amount_filled": "1200000",
+   "taker_amount_filled": "5000000"
+  }
+ ],
+ "fees_charged": [
+  {
+   "log_index": 129,
+   "receiver": "0x115f48dc2a731aa16251c6d6e1befc42f92accc9",
+   "amount": "9120"
+  }
+ ],
+ "data_api_rows": [
+  {
+   "fixture": "dataapi_trades_condition_negrisk_10.json",
+   "row_index": 4,
+   "proxy_wallet": "0xa19f8f7ed260bb90ce3918168532b74916fa5944",
+   "side": "BUY",
+   "size": 5.0,
+   "price": 0.24,
+   "timestamp": 1797136259,
+   "token_id": "63563009510989471204377539732457086916124654411092982704760023438039220215330",
+   "condition_id": "0xf6e7c89ec4b5d3c887ed9b70dfbcac9392e287367783ce475d32e8c16ed9f61c",
+   "outcome_index": 0,
+   "matches_fill_log_index": 132
+  },
+  {
+   "fixture": "dataapi_trades_condition_negrisk_10.json",
+   "row_index": 5,
+   "proxy_wallet": "0x0dc32e2c46d057280c5c5b3ffd8e39a5fc4b9607",
+   "side": "BUY",
+   "size": 3.8,
+   "price": 0.76,
+   "timestamp": 1797136259,
+   "token_id": "36342864926284644003283595741257595655709757799681943153551982143131732331338",
+   "condition_id": "0xf6e7c89ec4b5d3c887ed9b70dfbcac9392e287367783ce475d32e8c16ed9f61c",
+   "outcome_index": 1,
+   "matches_fill_log_index": 128
+  },
+  {
+   "fixture": "dataapi_trades_condition_negrisk_10.json",
+   "row_index": 6,
+   "proxy_wallet": "0x64befd4360723d4fd0ad845b99dd69f14b3ac653",
+   "side": "SELL",
+   "size": 1.2,
+   "price": 0.24,
+   "timestamp": 1797136259,
+   "token_id": "63563009510989471204377539732457086916124654411092982704760023438039220215330",
+   "condition_id": "0xf6e7c89ec4b5d3c887ed9b70dfbcac9392e287367783ce475d32e8c16ed9f61c",
+   "outcome_index": 0,
+   "matches_fill_log_index": 126
+  }
+ ]
+}

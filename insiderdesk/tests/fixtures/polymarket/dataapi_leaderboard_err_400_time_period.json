@@ -1,0 +1,1 @@
+{"error":"time_period must be one of day, week, month, all","code":"invalid_request","parameter":"time_period","retryable":false,"trace_id":"360397289422415aabab54e808732154"}

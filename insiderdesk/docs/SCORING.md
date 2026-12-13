@@ -114,6 +114,7 @@ terminal has a panel for it.
 | meaningful | 4 | every counted wallet's net buying is at least $1,000 |
 | opposing | -8 each, floor -20 | tracked wallets sold this outcome or bought the other side in the window |
 | thin market | -10 | the market has under $10,000 of liquidity |
+| dissolved | -100 | wallets sold out (or hedged with the other outcome) while the window was still open, and fewer than `WHALE_MIN_WALLETS` net buyers are left. The signal stays on record and is killed |
 
 Worked examples:
 

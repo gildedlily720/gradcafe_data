@@ -1,0 +1,108 @@
+{
+ "fixture": "rpc_receipt_exchange_v3_negrisk_sell.json",
+ "note": "ExchangeV3 native V2 negative-risk position (token id top byte 0x02, arity 37): taker SELLS at 0.999, fee 0.00007 deducted from proceeds; the maker order carries a nonzero builder field.",
+ "transaction_hash": "0x8e77ae132e683d34606a5f21a2a4fd7642485da18f44b4cea6bec447af6f4bab",
+ "block_number": 98943667,
+ "block_timestamp": 1797121016,
+ "transaction_index": 38,
+ "status": 1,
+ "tx_from": "0x71d1d7060a211991f393943cd1ba939096cc7928",
+ "tx_to": "0xe3333700ca9d93003f00f0f71f8515005f6c00aa",
+ "exchange": {
+  "address": "0xe3333700ca9d93003f00f0f71f8515005f6c00aa",
+  "name": "ExchangeV3"
+ },
+ "log_count": 9,
+ "fills": [
+  {
+   "log_index": 409,
+   "order_hash": "0x46116379aa8254fb9a3af846eb945ce621bd6b4e7490f509cf6874755d5eade1",
+   "maker": "0xa16a1302ca05463f30faebeb5c045767fde233a1",
+   "taker": "0x703db7ef007ed0da224f62d5a9b9db73ec7268f5",
+   "is_taker_order": false,
+   "side_raw": 0,
+   "side": "BUY",
+   "token_id": "1308627302108767915903833857758034761413850590251312231938990200903027392512",
+   "token_id_hex": "0x02e4a824611feb0f7eb307c450050bbc5b002500000000000000000000000000",
+   "maker_amount_filled": "1468530",
+   "taker_amount_filled": "1470000",
+   "fee": "0",
+   "builder": "0xc4afa4e9f2e86cbedecb6751714a8a694bb0ad6ad014823ad52cca9f9c78c4ca",
+   "metadata": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "wallet": "0xa16a1302ca05463f30faebeb5c045767fde233a1",
+   "shares": "1.47",
+   "usdc": "1.46853",
+   "price_10dp": "0.9990000000",
+   "fee_usdc": "0",
+   "usdc_size_as_data_api": "1.46853"
+  },
+  {
+   "log_index": 415,
+   "order_hash": "0xdea3ae6afdff94a36d9794cd3f8280b7544b65824021e886958ee2ccc2a8081c",
+   "maker": "0x703db7ef007ed0da224f62d5a9b9db73ec7268f5",
+   "taker": "0xe3333700ca9d93003f00f0f71f8515005f6c00aa",
+   "is_taker_order": true,
+   "side_raw": 1,
+   "side": "SELL",
+   "token_id": "1308627302108767915903833857758034761413850590251312231938990200903027392512",
+   "token_id_hex": "0x02e4a824611feb0f7eb307c450050bbc5b002500000000000000000000000000",
+   "maker_amount_filled": "1470000",
+   "taker_amount_filled": "1468530",
+   "fee": "70",
+   "builder": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "metadata": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "wallet": "0x703db7ef007ed0da224f62d5a9b9db73ec7268f5",
+   "shares": "1.47",
+   "usdc": "1.46853",
+   "price_10dp": "0.9990000000",
+   "fee_usdc": "0.00007",
+   "usdc_size_as_data_api": "1.46846"
+  }
+ ],
+ "orders_matched": [
+  {
+   "log_index": 416,
+   "taker_order_hash": "0xdea3ae6afdff94a36d9794cd3f8280b7544b65824021e886958ee2ccc2a8081c",
+   "taker_order_maker": "0x703db7ef007ed0da224f62d5a9b9db73ec7268f5",
+   "side_raw": 1,
+   "token_id": "1308627302108767915903833857758034761413850590251312231938990200903027392512",
+   "maker_amount_filled": "1470000",
+   "taker_amount_filled": "1468530"
+  }
+ ],
+ "fees_charged": [
+  {
+   "log_index": 413,
+   "receiver": "0x115f48dc2a731aa16251c6d6e1befc42f92accc9",
+   "amount": "70"
+  }
+ ],
+ "data_api_rows": [
+  {
+   "fixture": "dataapi_trades_condition_v2_negrisk_6.json",
+   "row_index": 0,
+   "proxy_wallet": "0x703db7ef007ed0da224f62d5a9b9db73ec7268f5",
+   "side": "SELL",
+   "size": 1.47,
+   "price": 0.999,
+   "timestamp": 1797121016,
+   "token_id": "1308627302108767915903833857758034761413850590251312231938990200903027392512",
+   "condition_id": "0x02e4a824611feb0f7eb307c450050bbc5b002500000000000000000000000000",
+   "outcome_index": 0,
+   "matches_fill_log_index": 415
+  },
+  {
+   "fixture": "dataapi_trades_condition_v2_negrisk_6.json",
+   "row_index": 1,
+   "proxy_wallet": "0xa16a1302ca05463f30faebeb5c045767fde233a1",
+   "side": "BUY",
+   "size": 1.47,
+   "price": 0.999,
+   "timestamp": 1797121016,
+   "token_id": "1308627302108767915903833857758034761413850590251312231938990200903027392512",
+   "condition_id": "0x02e4a824611feb0f7eb307c450050bbc5b002500000000000000000000000000",
+   "outcome_index": 0,
+   "matches_fill_log_index": 409
+  }
+ ]
+}

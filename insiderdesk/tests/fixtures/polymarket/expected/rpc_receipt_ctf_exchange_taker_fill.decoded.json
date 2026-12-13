@@ -1,0 +1,109 @@
+{
+ "fixture": "rpc_receipt_ctf_exchange_taker_fill.json",
+ "note": "CTF Exchange match: the rank-4 leaderboard wallet is the TAKER (buys outcome 0 at 0.55, pays a fee); one resting maker order of another wallet buys the complementary token at 0.45 (mint).",
+ "transaction_hash": "0x9dd8a0f48792587ceb118a54adb2813279d5a9d2b5ff0c6b5405f3b7f696a9a9",
+ "block_number": 98954120,
+ "block_timestamp": 1797136696,
+ "transaction_index": 41,
+ "status": 1,
+ "tx_from": "0x82e370e8eb477d3c34c55d120068ff541c36dcf5",
+ "tx_to": "0xe111180000d2663c0091e4f400237545b87b996b",
+ "exchange": {
+  "address": "0xe111180000d2663c0091e4f400237545b87b996b",
+  "name": "CTF Exchange"
+ },
+ "log_count": 20,
+ "fills": [
+  {
+   "log_index": 509,
+   "order_hash": "0x9ffa2305648a627ad7be42c19dfb9d09991907389b9e05454a79af3efcbc03c0",
+   "maker": "0x228b8d11eba89bf1c554f8879a9293b7106daf4c",
+   "taker": "0x2005d16a84ceefa912d4e380cd32e7ff827875ea",
+   "is_taker_order": false,
+   "side_raw": 0,
+   "side": "BUY",
+   "token_id": "53873824094299973661978294067088340995318717513710808106711709373476366205849",
+   "token_id_hex": "0x771b80fcea926a283206211176c3f0411127f5f692f539718258620b04e04399",
+   "maker_amount_filled": "273076364",
+   "taker_amount_filled": "606836364",
+   "fee": "0",
+   "builder": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "metadata": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "wallet": "0x228b8d11eba89bf1c554f8879a9293b7106daf4c",
+   "shares": "606.836364",
+   "usdc": "273.076364",
+   "price_10dp": "0.4500000003",
+   "fee_usdc": "0",
+   "usdc_size_as_data_api": "273.076364"
+  },
+  {
+   "log_index": 513,
+   "order_hash": "0xd4e85a9e36d61e3e75fe50531723e1ea8639c6254e50859b1da15317ea95c453",
+   "maker": "0x2005d16a84ceefa912d4e380cd32e7ff827875ea",
+   "taker": "0xe111180000d2663c0091e4f400237545b87b996b",
+   "is_taker_order": true,
+   "side_raw": 0,
+   "side": "BUY",
+   "token_id": "59933447497687480014416423478153118566823443868673117217929761756943127866953",
+   "token_id_hex": "0x84812110e73ac428d1eefb9e4f5738851bb445ce282504f174b1f14b04d6ee49",
+   "maker_amount_filled": "333760000",
+   "taker_amount_filled": "606836364",
+   "fee": "7509600",
+   "builder": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "metadata": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "wallet": "0x2005d16a84ceefa912d4e380cd32e7ff827875ea",
+   "shares": "606.836364",
+   "usdc": "333.76",
+   "price_10dp": "0.5499999997",
+   "fee_usdc": "7.5096",
+   "usdc_size_as_data_api": "341.2696"
+  }
+ ],
+ "orders_matched": [
+  {
+   "log_index": 514,
+   "taker_order_hash": "0xd4e85a9e36d61e3e75fe50531723e1ea8639c6254e50859b1da15317ea95c453",
+   "taker_order_maker": "0x2005d16a84ceefa912d4e380cd32e7ff827875ea",
+   "side_raw": 0,
+   "token_id": "59933447497687480014416423478153118566823443868673117217929761756943127866953",
+   "maker_amount_filled": "333760000",
+   "taker_amount_filled": "606836364"
+  }
+ ],
+ "fees_charged": [
+  {
+   "log_index": 510,
+   "receiver": "0x115f48dc2a731aa16251c6d6e1befc42f92accc9",
+   "amount": "7509600"
+  }
+ ],
+ "data_api_rows": [
+  {
+   "fixture": "dataapi_activity_rank4_active_100.json",
+   "row_index": 13,
+   "proxy_wallet": "0x2005d16a84ceefa912d4e380cd32e7ff827875ea",
+   "side": "BUY",
+   "size": 606.836364,
+   "price": 0.5499999997,
+   "usdc_size": 341.2696,
+   "timestamp": 1797136696,
+   "token_id": "59933447497687480014416423478153118566823443868673117217929761756943127866953",
+   "condition_id": "0x01682c29d8f9ee1cb99542969d6cda44e04f6fb24852a6792432c8c5357db1d0",
+   "outcome_index": 0,
+   "matches_fill_log_index": 513
+  },
+  {
+   "fixture": "dataapi_trades_rank4_default_taker_only_40.json",
+   "row_index": 1,
+   "proxy_wallet": "0x2005d16a84ceefa912d4e380cd32e7ff827875ea",
+   "side": "BUY",
+   "size": 606.836364,
+   "price": 0.5499999997,
+   "timestamp": 1797136696,
+   "token_id": "59933447497687480014416423478153118566823443868673117217929761756943127866953",
+   "condition_id": "0x01682c29d8f9ee1cb99542969d6cda44e04f6fb24852a6792432c8c5357db1d0",
+   "outcome_index": 0,
+   "matches_fill_log_index": 513
+  }
+ ]
+}

@@ -421,6 +421,19 @@ def score_whale_cluster(signal: dict[str, Any], evidence: Evidence, rubric: Rubr
                 "thin_market", float(thin["points"]), f"thin market ({money(float(liquidity))} liquidity)"
             )
         )
+
+    # A cluster is recomputed while its window is open. When wallets sell out (or hedge with the
+    # other outcome) it can fall below the number of wallets that made it a cluster at all.
+    needed = d.get("min_wallets")
+    dissolved = r.get("dissolved") or {}
+    if needed is not None and dissolved and n < int(needed):
+        out.append(
+            ScoreComponent(
+                "dissolved",
+                float(dissolved["points"]),
+                f"only {n} wallet(s) are still net buyers; a cluster needs {int(needed)}",
+            )
+        )
     return _finish(out, rubric)
 
 

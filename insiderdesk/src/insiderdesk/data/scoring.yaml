@@ -123,3 +123,4 @@ whale_cluster:
   every_wallet_meaningful: {min_usd: 1000, points: 4}
   opposing: {per_wallet: -8, floor: -20}       # tracked wallets selling this outcome / buying the other side
   thin_market: {below_liquidity_usd: 10000, points: -10}
+  dissolved: {points: -100}                    # wallets sold out again: fewer net buyers left than a cluster needs
