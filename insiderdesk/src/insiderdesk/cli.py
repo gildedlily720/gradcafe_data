@@ -182,14 +182,14 @@ def _desk_banner(engine: Any, settings: Settings, url: str | None) -> None:
         bot = engine.bots.get(name)
         if bot is None:
             why = engine.load_errors.get(name, "not selected")
-            out(f"  {BOT_TITLES[name]:<15} off  {flat(why)}")
+            out(f"  {BOT_TITLES[name]:<15} {'off':<5}  {flat(why)}")
             continue
         try:
             enabled, why = bot.enabled()
         except Exception as exc:
             enabled, why = False, f"{type(exc).__name__}: {exc}"
-        state = "on " if enabled else "error" if _local_failure(bot) else "off"
-        out(f"  {BOT_TITLES[name]:<15} {state}  {flat(why)}".rstrip())
+        state = "on" if enabled else "error" if _local_failure(bot) else "off"
+        out(f"  {BOT_TITLES[name]:<15} {state:<5}  {flat(why)}".rstrip())  # reasons in one column
     out(f"  database        {settings.db_path}")
     if url:
         out(f"  terminal        {url}")
@@ -664,7 +664,7 @@ _CANDIDATE_KILLS = {
     "score_below_threshold": "below the threshold",
     "vetoed": "vetoed",
     "stale_at_first_sight": "too old to brief when scored",
-    "score_error": "could not be scored",
+    "score_error": "could not be scored or briefed",
 }
 
 

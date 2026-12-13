@@ -192,6 +192,8 @@ def webhook_problem(url: str) -> str | None:
     except ValueError:
         return "it is not a valid web address"
     if parts.netloc not in DISCORD_WEBHOOK_HOSTS:
+        if parts.netloc.rpartition("@")[2].partition(":")[0] in DISCORD_WEBHOOK_HOSTS:
+            return "it adds a port or a user name to the host; a webhook address has neither"
         return "its host is not discord.com or discordapp.com (or their ptb. and canary. hosts)"
     if parts.path.startswith("/channels/"):
         return "it is the link of a channel, not of a webhook (a webhook is made in the channel's Integrations settings)"

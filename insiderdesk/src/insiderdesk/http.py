@@ -19,16 +19,18 @@ Every network call a bot makes goes through :class:`Http`, which guarantees:
   answer a byte at a time cannot hold a bot; the client's own pauses (pacing, back-off, an
   honoured ``Retry-After``) do not count. A body is read to at most ``max_bytes`` (default 32 MiB,
   counted after decompression, so a small gzip bomb is caught as well); a longer one is not read
-  to the end and raises :class:`BodyTooLarge`. A caller with a larger legitimate download passes a
-  higher ``max_bytes`` (or ``deadline``) for that request.
+  to the end and raises :class:`BodyTooLarge`. Only one gzip or deflate layer is inflated, here and
+  never by httpx; a body in any other coding, two layers included, is not decoded and raises
+  :class:`UnsupportedEncoding`. A caller with a larger legitimate download passes a higher
+  ``max_bytes`` (or ``deadline``) for that request.
 * **Backing off.** 5xx and transport errors are retried with jittered exponential backoff and
-  ``Retry-After``. A refusal (403 or 429) puts the host in a cool-down at once instead of being
-  asked again: SEC, for one, blocks an address for ten minutes when it is pushed, and a 429's
-  ``Retry-After`` lengthens the cool-down. Discord is the exception: its hosts are never paused,
-  as a 429 there is a webhook's documented rate limit. A request that may be retried waits out its
-  ``Retry-After``; a webhook POST is never repeated by this layer (``sources/discord.py`` waits the
-  ``Retry-After``, two minutes at most, and posts again, up to three POSTs in all; a longer wait is
-  left to BRIEF's own retry).
+  ``Retry-After``. A refusal (403 or 429) puts the host in a cool-down at once, from its status
+  line and before its page is read, instead of being asked again: SEC, for one, blocks an address
+  for ten minutes when it is pushed, and a 429's ``Retry-After`` lengthens the cool-down. Discord
+  is the exception: its hosts are never paused, as a 429 there is a webhook's documented rate
+  limit. A request that may be retried waits out its ``Retry-After``; a webhook POST is never
+  repeated by this layer (``sources/discord.py`` waits the ``Retry-After``, two minutes at most,
+  and posts again, up to three POSTs in all; a longer wait is left to BRIEF's own retry).
 * **No tracking cookies from data APIs.** Polymarket's hosts (behind Cloudflare, which sets
   ``__cf_bm``) never get a cookie stored or sent back; the Senate eFD session cookies are kept.
 
@@ -169,6 +171,21 @@ class BodyTooLarge(HTTPError):
             text = f"BodyTooLarge: the answer declares {declared:,} bytes, more than the {limit:,} accepted; not read"
         super().__init__(0, url, text)
         self.limit = limit
+
+
+class UnsupportedEncoding(HTTPError):
+    """The answer is compressed in a way this client does not read: two codings stacked, or one it
+    never asks for (it sends ``Accept-Encoding: gzip, deflate``). It is not decoded at all. Status 0:
+    there is no usable answer; not retried."""
+
+    def __init__(self, url: str, codings: list[str]):
+        super().__init__(
+            0,
+            url,
+            f"UnsupportedEncoding: the answer is encoded as {', '.join(codings)!r}; only one gzip or deflate "
+            "layer is read, so it was not decoded",
+        )
+        self.codings = codings
 
 
 class ConfigurationError(RuntimeError):
@@ -416,18 +433,48 @@ class _Budget:
             self.spent += time.monotonic() - started
 
 
-async def _read(resp: httpx.Response, limit: int, url: str, *, cut: bool = False) -> bytes:
+def _retry_after(text: str) -> float | None:
+    """The seconds a ``Retry-After`` of delay seconds asks for; None for anything else (an HTTP date is
+    not read). Header values are outside text: ``str.isdigit`` alone also passes digits such as '²',
+    which float() refuses. float() takes any number of ASCII digits (a very long value is inf, and
+    every caller caps it)."""
+    text = text.strip()
+    return float(text) if text.isascii() and text.isdigit() else None
+
+
+# The codings this client asks for (Accept-Encoding) and inflates itself, and the zlib window of each.
+# "x-gzip" is gzip under its old name (RFC 9110, section 8.4.1.3).
+_INFLATED = {"gzip": zlib.MAX_WBITS | 16, "x-gzip": zlib.MAX_WBITS | 16, "deflate": zlib.MAX_WBITS}
+
+
+def _codings(resp: httpx.Response) -> list[str]:
+    """The content codings of ``resp`` in the order they were applied, lower-cased, without
+    ``identity`` (which changes nothing) and without empty items."""
+    values = (value.strip().lower() for value in resp.headers.get_list("Content-Encoding", split_commas=True))
+    return [value for value in values if value not in ("", "identity")]
+
+
+async def _read(
+    resp: httpx.Response, limit: int, url: str, *, cut: bool = False, into: list[bytes] | None = None
+) -> bytes:
     """The body of a streamed ``resp``, decompressed, with no more than ``limit`` bytes read: past
     it :class:`BodyTooLarge` is raised, or with ``cut=True`` the start is kept and the rest dropped.
     A declared ``Content-Length`` over the limit is refused before a byte is read (when the body
-    is not compressed, so that the length is the size after decoding)."""
-    encoding = resp.headers.get("Content-Encoding", "").strip().lower()
+    is not compressed, so that the length is the size after decoding). The pieces are collected in
+    ``into`` when given, so that what arrived before an error is still there.
+
+    httpx never decodes a body here: its decoders inflate a whole network read at a time through
+    every layer before anything is counted, so 1.5 KB sent as ``gzip, gzip`` became 1.6 GB in memory.
+    A body is read as it came when it has no coding, through the bounded inflater below when it has
+    exactly one gzip or deflate layer, and not at all otherwise (:class:`UnsupportedEncoding`)."""
+    codings = _codings(resp)
     if not cut and resp.request.method != "HEAD":
         declared = resp.headers.get("Content-Length", "").strip()
-        encoded = encoding not in ("", "identity")
-        if declared.isascii() and declared.isdigit() and int(declared) > limit and not encoded:
+        # More than 18 digits is never a real length (h11 refuses it), and int() stops at 4300 digits.
+        known = declared.isascii() and declared.isdigit() and len(declared) <= 18
+        if known and int(declared) > limit and not codings:
             raise BodyTooLarge(url, limit, declared=int(declared))
-    chunks: list[bytes] = []
+    chunks: list[bytes] = [] if into is None else into
     size = 0
 
     def keep(piece: bytes) -> bool:
@@ -442,15 +489,19 @@ async def _read(resp: httpx.Response, limit: int, url: str, *, cut: bool = False
         size += len(piece)
         return True
 
-    if encoding not in ("gzip", "deflate"):
+    if not codings:  # httpx's identity decoder passes the bytes through as they came
         async for chunk in resp.aiter_bytes():
             if not keep(chunk):
                 break
         return b"".join(chunks)
-    # The two encodings this client asks for are inflated here, never more than one byte past the
-    # limit at a time: httpx would inflate each piece read in full, and 64 KiB of gzip can hold
-    # 64 MB of zeros.
-    inflater = zlib.decompressobj(zlib.MAX_WBITS | 16 if encoding == "gzip" else zlib.MAX_WBITS)
+    if len(codings) > 1 or codings[0] not in _INFLATED:
+        async for raw in resp.aiter_raw():
+            if raw:  # an empty body (a HEAD, a 204) has nothing to decode
+                raise UnsupportedEncoding(url, codings)
+        return b""
+    # The encodings this client asks for are inflated here, never more than one byte past the limit
+    # at a time: 64 KiB of gzip can hold 64 MB of zeros.
+    inflater = zlib.decompressobj(_INFLATED[codings[0]])
     first = True
     async for raw in resp.aiter_raw():
         pending = raw
@@ -458,7 +509,7 @@ async def _read(resp: httpx.Response, limit: int, url: str, *, cut: bool = False
             try:
                 piece = inflater.decompress(pending, limit - size + 1)
             except zlib.error as exc:
-                if first and encoding == "deflate":  # some servers send deflate without its zlib header
+                if first and codings[0] == "deflate":  # some servers send deflate without its zlib header
                     inflater, first = zlib.decompressobj(-zlib.MAX_WBITS), False
                     continue
                 raise httpx.DecodingError(str(exc), request=resp.request) from exc
@@ -468,6 +519,20 @@ async def _read(resp: httpx.Response, limit: int, url: str, *, cut: bool = False
                 return b"".join(chunks)
     keep(inflater.flush())
     return b"".join(chunks)
+
+
+async def _start_of(resp: httpx.Response, budget: _Budget, url: str) -> bytes:
+    """The first :data:`ERROR_BODY_BYTES` of an answer whose status line has already decided what
+    happens (an error page, a redirect being followed), as far as it arrives within the budget. A
+    page that is slow, cut off, broken or encoded in a way this client does not read gives what came
+    before that, or nothing: it never changes the outcome. Reading it lets the connection be used
+    again."""
+    got: list[bytes] = []
+    try:
+        await budget.run(_read(resp, ERROR_BODY_BYTES, url, cut=True, into=got))
+    except (HTTPError, httpx.TransportError, httpx.TimeoutException, httpx.DecodingError):
+        pass
+    return b"".join(got)
 
 
 @dataclass
@@ -659,8 +724,11 @@ class Http:
         Every attempt, redirect hop and body read of the call share one ``deadline`` (seconds of
         waiting on the network, default :attr:`deadline`); when it runs out the request is abandoned
         with :class:`DeadlineExceeded`. A body longer than ``max_bytes`` (default :attr:`max_bytes`)
-        once decompressed raises :class:`BodyTooLarge` without being read to the end. Neither is
-        retried; both are :class:`HTTPError` with status 0.
+        once decompressed raises :class:`BodyTooLarge` without being read to the end, and a body in
+        any coding but one gzip or deflate layer raises :class:`UnsupportedEncoding` without being
+        decoded. None of them is retried; all are :class:`HTTPError` with status 0. An error status
+        is decided by its status line: the start of its page is quoted when it arrives in time, and
+        a page that does not (slow, cut off, unreadable) leaves the body empty, not the outcome.
         """
         host = host_of(url)
         stats = self._stats(host)
@@ -723,6 +791,7 @@ class Http:
                             url,
                             f"a redirect to {redact_url(str(hop.url))} is not followed: {refusal}",
                         )
+                    await _start_of(resp, budget, url)  # read, so that the connection goes back to the pool
                     await resp.aclose()
                     hops += 1
                     await self._wait_turn(to_host)
@@ -739,32 +808,34 @@ class Http:
                         self.store.cache_store(cache_key, None, None, changed=False)
                     return Response(status, str(resp.url), resp.headers, b"", not_modified=True)
 
-                retry_after = resp.headers.get("Retry-After", "").strip()
+                asked = _retry_after(resp.headers.get("Retry-After", ""))
                 waits_out_429 = status == 429 and host.endswith(RETRY_429_SUFFIXES)
                 if (status in RETRY_STATUSES or waits_out_429) and attempt <= max_retries:
                     stats.errors += 1
                     await resp.aclose()
                     delay = self.backoff**attempt + random.random()
-                    if retry_after.isdigit():
-                        delay = min(float(retry_after), 120.0)
+                    if asked is not None:
+                        delay = min(asked, 120.0)
                     log.debug("retry %s %s in %.1fs (status %s)", method, redact_url(url), delay, status)
                     await self._sleep(delay)
                     continue
 
                 if status >= 400 and status not in ok_statuses:
                     stats.errors += 1
-                    head = await budget.run(_read(resp, ERROR_BODY_BYTES, url, cut=True))
-                    text = head.decode(resp.encoding or "utf-8", errors="replace")
-                    body = clip(text, 500, also=_cookie_values(resp))
-                    if status in (403, 429) and not host.endswith(("discord.com", "discordapp.com")):
-                        asked = float(retry_after) if status == 429 and retry_after.isdigit() else 0.0
-                        cooldown = self._block(host, at_least=min(asked, MAX_RETRY_AFTER_COOLDOWN))
+                    refused = status in (403, 429) and not host.endswith(DISCORD_DOMAINS)
+                    if refused:  # decided by the status line: a slow or broken page cannot skip the pause
+                        wanted = asked if status == 429 and asked is not None else 0.0
+                        cooldown = self._block(host, at_least=min(wanted, MAX_RETRY_AFTER_COOLDOWN))
                         log.warning(
                             "%s refused the request (HTTP %s); pausing that host for %.0fs",
                             host,
                             status,
                             cooldown,
                         )
+                    head = await _start_of(resp, budget, url)
+                    text = head.decode(resp.encoding or "utf-8", errors="replace")
+                    body = clip(text, 500, also=_cookie_values(resp))
+                    if refused:
                         raise HostBlocked(status, url, cooldown, body)
                     raise HTTPError(status, url, body)
 
@@ -778,7 +849,7 @@ class Http:
                     await resp.aclose()
                 await self._sleep(self.backoff**attempt + random.random())
                 continue
-            except (DeadlineExceeded, BodyTooLarge) as exc:
+            except (DeadlineExceeded, BodyTooLarge, UnsupportedEncoding) as exc:
                 stats.errors += 1
                 if isinstance(exc, DeadlineExceeded):
                     stats.last_status = 0

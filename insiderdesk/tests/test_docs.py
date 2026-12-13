@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -27,9 +28,12 @@ from factories import (
 )
 from helpers import no_sleep, run
 from insiderdesk import cli, config
+from insiderdesk.bots import brief as brief_module
+from insiderdesk.bots import congress
 from insiderdesk.bots.base import Context
 from insiderdesk.bots.convergence import DATE_PRECISION_SLACK_HOURS, Convergence
 from insiderdesk.bots.form4 import Form4Watch
+from insiderdesk.bots.whales import POLL_OVERLAP_SECONDS
 from insiderdesk.briefing import build_brief, plain
 from insiderdesk.cli import build_parser
 from insiderdesk.config import ENV_VARS, settings_markdown
@@ -37,6 +41,7 @@ from insiderdesk.http import RETRY_STATUSES, Http
 from insiderdesk.models import DIR_SELL, KILL_REASONS, KILLED, Score, ScoreComponent
 from insiderdesk.scoring import load_rubric, score_signal
 from insiderdesk.scoring.evidence import ClusterMember, Evidence, gather
+from insiderdesk.sources import prices
 from insiderdesk.store import Store
 from insiderdesk.timeutil import iso
 
@@ -192,6 +197,22 @@ def test_every_way_convergence_ends_a_signal_is_documented(doc):
     assert not missing, f"docs/{doc} does not say when a signal ends as {', '.join(missing)}"
 
 
+def test_the_way_brief_ends_a_signal_is_documented_and_named():
+    """BRIEF parks a passed signal whose brief cannot be formatted as score_error too (R3H-11)."""
+    written = set(re.findall(r'SIG_KILLED, "([a-z_]+)"', Path(brief_module.__file__).read_text()))
+    assert written == {"score_error"}
+    stated = {
+        "ARCHITECTURE.md": "A passed signal whose brief cannot be formatted is parked as `killed` / "
+        "`score_error` as well, counted as an error of BRIEF's pass, and the duplicates it held back are "
+        "scored again.",
+        "SCORING.md": "BRIEF ends a passed signal the same way when it cannot format its brief, and the "
+        "duplicates that signal held back are scored again",
+    }
+    for doc, sentence in stated.items():
+        assert sentence in _prose(DOCS / doc), doc
+    assert "briefed" in KILL_REASONS["score_error"] and "briefed" in cli._CANDIDATE_KILLS["score_error"]
+
+
 def test_readme_settings_table_is_generated_from_the_code():
     text = README.read_text()
     start, end = "<!-- settings:start -->\n", "<!-- settings:end -->"
@@ -254,6 +275,18 @@ def test_readme_names_the_commands_without_a_db_option():
     assert f"Every command except {names} takes `--db PATH`" in _prose(README)
 
 
+def test_the_terminal_section_says_which_host_names_a_proxy_needs():
+    """A proxy that passes on its own name gets 400 on every page unless that name is allowed
+    (tests/test_web.py shows both answers)."""
+    terminal = " ".join(README.read_text().split("## The terminal")[1].split("\n## ")[0].split())
+    assert "authenticating proxy in front of it" in terminal
+    assert (
+        "A proxy that passes on the name it is reached by needs that name in `INSIDERDESK_ALLOWED_HOSTS`; "
+        "any other Host header gets 400." in terminal
+    )
+    assert "Any other Host header gets 400" in ENV_VARS["INSIDERDESK_ALLOWED_HOSTS"][1]
+
+
 # Claims the documents once made that the code contradicts.
 RETIRED = {
     "first-start": (
@@ -281,6 +314,31 @@ RETIRED = {
         "are to be written",
         "tests/test_form4_real.py runs the Form 4 code over tests/fixtures/sec/real",
     ),
+    "contradicted-cluster-emitted": (
+        "docs/ARCHITECTURE.md",
+        "if a later check finds every fill, it is emitted then",
+        "it is emitted once no fill is contradicted, with onchain_verified null while one is unchecked",
+    ),
+    "prices-filters": (
+        "src/insiderdesk/sources/prices.py",
+        "It never feeds the filters",
+        "CONGRESS RADAR kills a row the price data lists as a fund or ETF (ptr_fund_or_etf)",
+    ),
+    "price-condition": (
+        "src/insiderdesk/bots/congress.py",
+        "a price is context, never a condition",
+        "the price data's instrument type is fund evidence: it can kill a row",
+    ),
+    "killed-revived": (
+        "src/insiderdesk/store.py",
+        "may be revived by new evidence",
+        "a re-score never revives a signal older than ALERT_MAX_AGE_HOURS (Convergence.decide)",
+    ),
+    "whale-first-poll": (
+        "README.md",
+        "fills made before the desk started watching a wallet are always history",
+        "a fill made before the first poll but served by a later poll is live (whales.POLL_OVERLAP_SECONDS)",
+    ),
 }
 
 
@@ -302,6 +360,16 @@ def test_first_start_history_is_decided_by_age_as_the_readme_says(settings, stor
     limit = settings.alert_max_age_hours
     assert not bot._is_history(iso(now - timedelta(hours=limit - 1)), None, now)
     assert bot._is_history(iso(now - timedelta(hours=limit + 1)), None, now)
+    # A 4/A counts from the original it amends (the date it gives for it, with a day's slack).
+    assert "(a 4/A counts from the original it amends, so the amendment of an older filing is history)" in (
+        _prose(README)
+    )
+    old, recent = (SimpleNamespace(date_of_original_submission=d) for d in ("2026-11-19", "2026-12-10"))
+    assert bot._original_is_history(old, now) and not bot._original_is_history(recent, now)
+    # Polymarket: what the first poll of a wallet returns is history; a later poll reads back a little.
+    looks_back = f"(each poll reads back to {POLL_OVERLAP_SECONDS} s before the previous one)"
+    for doc in (README, DOCS / "ARCHITECTURE.md"):
+        assert "the first poll after a gap longer than" in _prose(doc) and looks_back in _prose(doc), doc.name
 
 
 def test_the_price_helper_is_documented_where_congress_radar_uses_it():
@@ -309,9 +377,12 @@ def test_the_price_helper_is_documented_where_congress_radar_uses_it():
     detail = {"components": [], "threshold": 80, "total": 85}
     brief = plain(build_brief(as_row(congress_signal(ref_price=ref), score=85.0, score_detail=detail)))
     assert "entry ref $101.25 close on 2026-12-03" in brief  # a figure the report does not give
-    for text in (ENV_VARS["PRICE_PROVIDER"][1], _prose(README)):
+    for text in (ENV_VARS["PRICE_PROVIDER"][1], _prose(README), " ".join(prices.__doc__.split())):
         assert "CONGRESS RADAR" in text and "fund or ETF" in text
     assert "used only" not in ENV_VARS["PRICE_PROVIDER"][1]
+    assert "a closing price and the instrument type (optional; a fund or ETF kills the row)" in " ".join(
+        congress.__doc__.split()
+    )
 
 
 def test_insider_overlap_counts_only_purchases_form4_watch_kept(settings, tmp_path):
@@ -437,7 +508,7 @@ def test_stats_says_why_each_killed_candidate_died(desk, capsys):
     assert cli.main(["stats"]) == 0
     out = capsys.readouterr().out
     assert "candidates 9 · killed 6 · not yet scored 1 · passed 1 · suppressed duplicates 1 ·" in out
-    breakdown = "1 vetoed · 1 too old to brief when scored · 1 could not be scored\n"
+    breakdown = "1 vetoed · 1 too old to brief when scored · 1 could not be scored or briefed\n"
     assert f"killed candidates: 3 below the threshold · {breakdown}" in out
     assert cli.main(["stats", "--window", "24h"]) == 0  # the window rule is the funnel's
     out = capsys.readouterr().out

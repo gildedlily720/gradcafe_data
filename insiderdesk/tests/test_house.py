@@ -1755,6 +1755,7 @@ def test_a_refused_index_doubles_the_pause_and_is_shown_as_refused(
         ("172800", 1440),  # two days asked for: a day at most
         ("60", 15),  # shorter than the first pause
         ("soon", 15),  # not a Retry-After value
+        ("9" * 400, 1440),  # R3H-02: float() makes it inf, and the pause in minutes is a whole number
     ],
 )
 def test_retry_after_that_asks_for_longer_than_the_pause_is_followed_up_to_a_day(

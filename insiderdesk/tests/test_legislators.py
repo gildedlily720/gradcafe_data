@@ -1047,6 +1047,16 @@ def test_records_built_roster_for_tests_and_callers_with_their_own_data():
     assert empty.match(house("Pelosi", "Nancy", "CA11", "2026-06-01")).status == MATCH_UNKNOWN
 
 
+@pytest.mark.parametrize("district", ["²", "1²", "٤", "9" * 5000])
+def test_a_district_that_is_not_ascii_digits_is_never_a_crash_nor_a_seat(district):
+    """R3H-02: str.isdigit() passes '²', which int() refuses, and int() refuses 5000 digits."""
+    odd = Member("O000001", "Pat Oddity", "Pat", "Oddity", CHAMBER_HOUSE, "MN", district, "D")
+    roster = Roster.from_members([odd], clock=at(TODAY))
+    assert roster.in_office("O000001", "2026-12-01")
+    assert L._parse_seat(f"MN{district}") is None
+    assert L._parse_seat("MN04") == ("MN", 4) and L._parse_seat("ak-0") == ("AK", 0)
+
+
 # --- load_roster: downloads, the stored snapshot and its refreshes -----------------------------
 RAW = "https://raw.githubusercontent.com/unitedstates/congress-legislators/main/"
 LAST_MODIFIED = "Sun, 13 Dec 2026 06:01:41 GMT"

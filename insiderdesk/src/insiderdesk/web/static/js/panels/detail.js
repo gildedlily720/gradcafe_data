@@ -319,7 +319,7 @@ function killedBecause(sig, ctx, s, t) {
   }
   if (code === "stale_at_first_sight") return staleText(sig, ctx, s);
   if (code === "score_error") {
-    return "It could not be scored: the record is malformed, so nothing was briefed. Everything recorded for it is listed at the end.";
+    return "It could not be scored, or its brief could not be written: the record is malformed, so nothing was briefed. Everything recorded for it is listed at the end.";
   }
   return isText(sig.kill_reason_label) ? `Killed: ${sig.kill_reason_label}.` : "Killed.";
 }

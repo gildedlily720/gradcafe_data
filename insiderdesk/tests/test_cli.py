@@ -19,6 +19,7 @@ import respx
 
 from helpers import run
 from insiderdesk import cli, config
+from insiderdesk.bots import Check
 from insiderdesk.config import env_example
 from insiderdesk.store import Store
 from seeding import seed
@@ -215,8 +216,33 @@ def test_doctor_reports_a_dead_webhook_without_leaking_it(env, capsys, monkeypat
             "does not start with https://",
         ),
         ("https://discord.example.org/api/webhooks/123456789012345678/abcDEF_ghi-JKL.mno", "its host is not"),
+        (
+            "https://discord.com:443/api/webhooks/123456789012345678/abcDEF_ghi-JKL.mno",
+            "adds a port or a user",
+        ),
+        (
+            "https://desk@discord.com/api/webhooks/123456789012345678/abcDEF_ghi-JKL.mno",
+            "adds a port or a user",
+        ),
+        (
+            "https://discord.com/api/webhooks/123456789012345678/abcDEF_ghi-JKL.mno?wait=true",
+            "after the token",
+        ),
+        ("https://discord.com/api/webhooks/123456789012345678/abcDEF_ghi-JKL.mno?", "after the token"),
+        ("https://discord.com/api/webhooks/123456789012345678/abcDEF_ghi-JKL.mno#top", "after the token"),
+        ("https://discord.com/api/webhooks/abcDEF_ghi-JKL.mno", "its path is not /api/webhooks/<id>/<token>"),
     ],
-    ids=["channel link", "plain http", "other host"],
+    ids=[
+        "channel link",
+        "plain http",
+        "other host",
+        "port",
+        "user name",
+        "query",
+        "bare ?",
+        "fragment",
+        "no id",
+    ],
 )
 def test_doctor_offline_fails_a_webhook_url_that_is_no_webhook_without_showing_or_using_it(
     env, capsys, monkeypatch, url, why
@@ -243,6 +269,7 @@ def test_the_run_banner_shows_a_webhook_url_that_is_no_webhook_as_an_error(setti
         run(engine.aclose())
     lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()[1:] if line.strip()}
     assert lines["CONVERGENCE"].split()[1] == "on" and lines["BRIEF"].split()[1] == "error"
+    assert lines["BRIEF"].index("DISCORD_WEBHOOK_URL") == lines["WHALE"].index("not selected")  # one column
     assert "DISCORD_WEBHOOK_URL is not a Discord webhook URL: it is the link of a channel" in lines["BRIEF"]
     assert "876543210987654321" not in lines["BRIEF"]
     settings.discord_webhook_url = ""  # not set: briefs go to the console, and nothing is wrong
@@ -252,6 +279,24 @@ def test_the_run_banner_shows_a_webhook_url_that_is_no_webhook_as_an_error(setti
     finally:
         run(engine.aclose())
     assert any(line.split()[:2] == ["BRIEF", "on"] for line in capsys.readouterr().out.splitlines())
+
+
+def test_a_last_run_that_was_cancelled_or_has_not_finished_is_information_not_a_failure(store):
+    from insiderdesk.models import RunStats
+
+    assert cli._last_run(None) == Check("last run", None, "none on record yet")
+    good = store.start_run("whales")
+    store.finish_run(good, RunStats(note="2 fills"), ok=True)
+    ended = store.bot_status()["whales"]["last_ok"]["finished_at"]
+    cancelled = store.start_run("whales")
+    store.finish_run(cancelled, RunStats(), ok=False, error="cancelled")
+    check = cli._last_run(store.bot_status()["whales"])
+    assert check.ok is None and check.detail.endswith(
+        f", cancelled when the desk stopped; the last that went through ended {ended}"
+    )
+    store.start_run("whales")
+    check = cli._last_run(store.bot_status()["whales"])
+    assert check.ok is None and check.detail.endswith(", not finished (running, or the desk stopped)")
 
 
 def test_doctor_offline_reports_what_the_desk_recorded_of_failing_runs_and_polls(env, capsys, monkeypatch):

@@ -186,6 +186,17 @@ def test_a_request_under_any_other_host_name_is_refused(settings, store, host):
         assert response.headers["x-content-type-options"] == "nosniff"
 
 
+@pytest.mark.parametrize("host", [b"127.0.0.1:\xb2", b"[::1]:\xb2", b"localhost:8\xb2"])
+def test_a_port_that_is_not_ascii_digits_is_refused(settings, store, host):
+    """R3H-02: str.isdigit() passed '²' (byte 0xB2 of a header read as Latin-1) as a port."""
+    from insiderdesk.web.app import host_name
+
+    assert host_name(host.decode("latin-1")) is None
+    client = TestClient(create_app(settings, store), base_url=LOCAL)
+    response = client.get("/healthz", headers={"Host": host})
+    assert response.status_code == 400 and response.text == "Invalid host header"
+
+
 @pytest.mark.parametrize(
     ("bind", "host"),
     [

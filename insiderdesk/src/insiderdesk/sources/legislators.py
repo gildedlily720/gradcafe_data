@@ -556,8 +556,9 @@ def _senate_filer(ref: ReportRef, report: PtrReport | None) -> _Filer:
 
 
 def _parse_seat(state_district: str | None) -> tuple[str, int] | None:
-    """``"CA11"`` -> ``("CA", 11)``; at-large seats and delegates are district 0 (``"AK00"``)."""
-    found = re.fullmatch(r"\s*([A-Za-z]{2})\s*-?\s*(\d{1,2})\s*", state_district or "")
+    """``"CA11"`` -> ``("CA", 11)``; at-large seats and delegates are district 0 (``"AK00"``). ASCII
+    digits only: the text is the source's, and ``\\d`` would also take other scripts' digits."""
+    found = re.fullmatch(r"\s*([A-Za-z]{2})\s*-?\s*([0-9]{1,2})\s*", state_district or "")
     return (found.group(1).upper(), int(found.group(2))) if found else None
 
 
@@ -1184,8 +1185,9 @@ class Roster:
             own = tuple((terms or {}).get(member.bioguide) or ())
             if not own:
                 district = None
-                if member.chamber == CHAMBER_HOUSE:
-                    district = int(member.district) if (member.district or "").isdigit() else 0
+                if member.chamber == CHAMBER_HOUSE:  # ASCII digits only: isdigit() also passes '²'
+                    text = member.district or ""
+                    district = int(text) if re.fullmatch(r"[0-9]{1,3}", text) else 0
                 party = {letter: name for name, letter in _PARTY_LETTERS.items()}.get(
                     member.party or "", member.party
                 )

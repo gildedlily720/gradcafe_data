@@ -292,7 +292,9 @@ _JSON_COLUMNS = {"payload", "details", "filing_ids", "score_detail", "committees
 
 # Signal lifecycle.
 SIG_NEW = "new"  # waiting for CONVERGENCE
-SIG_KILLED = "killed"  # scored below the threshold (or stale); may be revived by new evidence
+# Ended by CONVERGENCE or BRIEF: below the threshold or vetoed, stale_at_first_sight, or score_error; a
+# re-score can revive it only while it is younger than ALERT_MAX_AGE_HOURS.
+SIG_KILLED = "killed"
 SIG_PASSED = "passed"  # cleared the threshold; waiting for BRIEF
 SIG_BRIEFED = "briefed"  # an alert exists for it
 SIG_SUPPRESSED = "suppressed"  # cleared the threshold but duplicates a recent alert on the same subject

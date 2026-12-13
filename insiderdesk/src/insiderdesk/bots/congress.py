@@ -14,8 +14,9 @@ What is copied, what is computed, what is looked up and what is judged
   amended row repeats a stored one, whether a report is history, the counts of a pass.
 * **Looked up**, never guessed: who the filer is and whether they were in office (the roster), the
   issuer's SEC industry code (reference data), the committees that oversee that industry (the
-  roster), a closing price for the context line (optional). When a lookup has no answer the record
-  says what is missing (``why``, ``date_problem``, a warning) instead of filling the gap.
+  roster), a closing price and the instrument type (optional; a fund or ETF kills the row). When a
+  lookup has no answer the record says what is missing (``why``, ``date_problem``, a warning)
+  instead of filling the gap.
 * **Judged here**, each explained where it is coded: which asset types, names, tickers and
   registered issuer names mean "fund" (:data:`FUND_WORDS`, :data:`FUND_ISSUER`,
   :data:`MUTUAL_FUND_TICKER`, :func:`issuer_fund_evidence`); when a report counts as "seen to appear"
@@ -26,7 +27,9 @@ What is copied, what is computed, what is looked up and what is judged
   (:data:`ROSTER_LAG_DAYS`) is not judged at all, and waits, asked again whenever the roster
   changes, instead of turning its rows into "not a member" (:meth:`CongressRadar._hold`); that a
   live report waits while the reference data cannot say what a kept row's issuer is
-  (:meth:`CongressRadar._read`); that requests for reference data are spent only on rows that
+  (:meth:`CongressRadar._read`); that :data:`NETWORK_FAILURES_TO_STOP` documents in a row without a
+  usable answer end a source's reading for the pass (:meth:`CongressRadar._poll`); that requests
+  for reference data are spent only on rows that
   reach the minimum amount (:meth:`CongressRadar._issuer`); when a symbol printed in the asset
   name is taken as the ticker (:meth:`CongressRadar._ticker_from_name`); that an option the report
   does not call a call or a put cannot be read, and that a put trades against the stock
@@ -115,8 +118,19 @@ MAX_EXTRA_ITEMS = 12  # longer lists of a row's ``details`` are left out of the 
 LISTED_KEY = "congress:{source}:listed"  # {"at": UTC ISO, "ids": [...], "since": "YYYY-MM-DD"}
 # How a chamber's latest polls went, for `insiderdesk doctor` (a process of its own): {"at", "ok_at",
 # "failures" (in a row), "since" (the first of them), "error" (the latest), "result" (of a poll that
-# went through)}.
+# went through), "read_at" (the last poll that read a report), "unread" (the reports that could not
+# be read since then), "unread_since", "unread_error" (the latest)}.
 POLLS_KEY = "congress:{source}:polls"
+# Judgements: one report that cannot be read is that report's problem; this many different ones with
+# no report read in between are the chamber's (its documents changed, or never arrive whole), and
+# `doctor` says the chamber is failing. A last poll more than STALE_POLLS intervals old is pointed out.
+UNREAD_TO_FAIL = 2
+MAX_UNREAD_KEPT = 2 * MAX_REPORTS_PER_SOURCE  # report ids kept in the record
+STALE_POLLS = 3
+# Documents in a row that got no usable answer (no complete answer at all, or a server error) that
+# end a source's reading for the pass, as in FORM 4 WATCH: the rest wait for the next pass instead
+# of each waiting out the HTTP deadline.
+NETWORK_FAILURES_TO_STOP = 3
 
 # The order in which the row rules are applied; the first that fires decides. Also the tie-break
 # for the reason of a filing whose rows were killed for different reasons.
@@ -378,6 +392,12 @@ def _error_text(exc: BaseException) -> str:
     return scrub(f"{type(exc).__name__}: {exc}")[:300]
 
 
+def _no_answer(exc: BaseException) -> bool:
+    """A failure of the network or of the server rather than of the report: no complete answer at
+    all (status 0: no connection, the deadline, a body over the limit) or a 5xx."""
+    return isinstance(exc, HTTPError) and (exc.status == 0 or exc.status >= 500)
+
+
 def _plural(n: int, noun: str) -> str:
     return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
 
@@ -398,22 +418,61 @@ def _ago(now: datetime, stamp: str | None) -> str:
 
 
 def record_poll(
-    store: Any, source: str, now: datetime, *, error: str | None = None, result: str = ""
+    store: Any,
+    source: str,
+    now: datetime,
+    *,
+    error: str | None = None,
+    result: str = "",
+    read: int = 0,
+    unread: Sequence[str] = (),
+    unread_error: str | None = None,
 ) -> None:
     """Keep how the latest poll of ``source`` went (:data:`POLLS_KEY`): when, what it found when it
-    went through, and otherwise its error and since when polls have failed in a row."""
+    went through, and otherwise its error and since when polls have failed in a row.
+
+    Also the reports that could not be read (``unread``, their ids) since the last poll that read
+    one (``read`` is how many this poll read; a paper filing, which has no rows to read, does not
+    count): a poll that reads a report starts them afresh, and a poll that asks for none keeps them,
+    so that documents that all fail stay visible on the polls in between."""
     key = POLLS_KEY.format(source=source)
-    if error is None:
-        store.kv_set(key, {"at": iso(now), "ok_at": iso(now), "failures": 0, "result": result})
-        return
     before = store.kv_get(key)
     before = before if isinstance(before, dict) else {}
+    if read:
+        reading: dict[str, Any] = {"read_at": iso(now)}
+    else:
+        stamp = before.get("read_at")
+        reading = {"read_at": stamp if isinstance(stamp, str) else None}
+        kept = before.get("unread")
+        ids = [i for i in kept if isinstance(i, str)] if isinstance(kept, list) else []
+        new = [i for i in dict.fromkeys(unread) if i not in ids]
+        if ids or new:
+            since = (
+                before.get("unread_since") if ids and isinstance(before.get("unread_since"), str) else None
+            )
+            latest = unread_error if unread and unread_error else before.get("unread_error")
+            reading.update(
+                unread=(ids + new)[-MAX_UNREAD_KEPT:],
+                unread_since=since or iso(now),
+                unread_error=str(latest or "no error recorded")[:300],
+            )
+    if error is None:
+        store.kv_set(key, {"at": iso(now), "ok_at": iso(now), "failures": 0, "result": result, **reading})
+        return
     failures = before.get("failures")
     failures = failures + 1 if isinstance(failures, int) and failures > 0 else 1
     since = before.get("since") if failures > 1 and isinstance(before.get("since"), str) else iso(now)
     ok_at = before.get("ok_at") if isinstance(before.get("ok_at"), str) else None
     store.kv_set(
-        key, {"at": iso(now), "ok_at": ok_at, "failures": failures, "since": since, "error": error[:300]}
+        key,
+        {
+            "at": iso(now),
+            "ok_at": ok_at,
+            "failures": failures,
+            "since": since,
+            "error": error[:300],
+            **reading,
+        },
     )
 
 
@@ -501,7 +560,11 @@ class _Tally:
     behind: int = 0  # stored as a placeholder because the roster is older than the filing date allows
     waiting: int = 0  # stored as a placeholder until the reference data answers for a kept row
     held: int = 0  # placeholders not read again in this pass (see CongressRadar._hold)
-    left: int = 0  # beyond the per-pass cap
+    left: int = 0  # beyond the per-pass cap, or after the reading stopped
+    stopped: bool = False  # the reading stopped early (see NETWORK_FAILURES_TO_STOP)
+    read: int = 0  # reports whose rows were read (for `doctor`; a paper filing has none)
+    unread: list[str] = field(default_factory=list)  # ids of the reports that could not be read
+    unread_error: str | None = None  # the latest of their errors
 
     def count(self, waiting_for: object, *, history: bool = False) -> None:
         """Count one placeholder by what it waits for."""
@@ -542,6 +605,10 @@ class _Tally:
             parts.append(f"{self.waiting} waiting for reference data on a kept row (asked for again later)")
         if self.held:
             parts.append(f"{self.held} not asked for again yet")
+        if self.stopped:
+            parts.append(
+                f"reading stopped after {NETWORK_FAILURES_TO_STOP} network failures or server errors in a row"
+            )
         if self.left:
             parts.append(f"{self.left} more waiting for the next run")
         return ", ".join(parts) or "nothing new"
@@ -858,7 +925,9 @@ class CongressRadar(Bot):
 
     def _chamber_check(self, source: PtrSource) -> Check:
         """Off and why, or on with how its latest polls went (:func:`record_poll`): a chamber whose
-        polls fail is failing, with the error, not "on"."""
+        polls fail, or whose last :data:`UNREAD_TO_FAIL` or more reports asked for could not be read
+        with none read in between, is failing, with the error, not "on". A last poll more than
+        :data:`STALE_POLLS` intervals old is pointed out (is the desk running?)."""
         label = SOURCE_LABELS.get(source.source, source.source)
         on, why = _is_on(source)
         if isinstance(source, _Unavailable):
@@ -871,10 +940,28 @@ class CongressRadar(Bot):
             return Check(label, True, every)
         now, at = self.ctx.now(), record["at"]
         failures = record.get("failures") if isinstance(record.get("failures"), int) else 0
-        if failures <= 0:
-            return Check(
-                label, True, f"{every}; last poll {_ago(now, at)} ({at}): {record.get('result') or 'done'}"
+        unread = record.get("unread") if isinstance(record.get("unread"), list) else []
+        if failures <= 0 and len(unread) >= UNREAD_TO_FAIL:
+            read_at = record.get("read_at")
+            last = (
+                f"the last poll that read one was {_ago(now, read_at)} ({read_at})"
+                if isinstance(read_at, str)
+                else "no poll on record read one"
             )
+            return Check(
+                label,
+                False,
+                f"failing - {len(unread)} reports could not be read since {record.get('unread_since') or at} "
+                f"and none was read in between; the latest error: {record.get('unread_error')}; {last}",
+            )
+        if failures <= 0:
+            line = f"{every}; last poll {_ago(now, at)} ({at}): {record.get('result') or 'done'}"
+            moment = parse_iso(at)
+            if moment is not None and now - moment > timedelta(
+                seconds=STALE_POLLS * self._poll_seconds(source.source)
+            ):
+                return Check(label, None, f"{line}; more than {STALE_POLLS} polls ago: is the desk running?")
+            return Check(label, True, line)
         ok_at = record.get("ok_at")
         went = (
             f"the last that went through was {_ago(now, ok_at)} ({ok_at})"
@@ -893,46 +980,48 @@ class CongressRadar(Bot):
             f"{_ago(now, at)} ({at}): {error}; {went}",
         )
 
-    def _probe_url(self, source: PtrSource) -> str | None:
-        """The one page `doctor` asks of a chamber's own client: the House's yearly index (the feed
-        itself) or the Senate's home page (the page every visitor gets first). None for any other
-        source, such as a stand-in."""
-        try:
-            from ..sources import house
-
-            if isinstance(source, getattr(house, "HouseClerk", ())):
-                return house.index_url(to_eastern(self.ctx.now()).year)
-        except (ImportError, AttributeError):
-            pass
-        try:
-            from ..sources import senate
-
-            if isinstance(source, getattr(senate, "SenateEFD", ())):
-                return str(senate.HOME_URL)
-        except (ImportError, AttributeError):
-            pass
-        return None
-
     async def _probed(self, source: PtrSource, check: Check) -> Check:
-        """``check`` with what one plain GET of the chamber's public page answered just now."""
-        url = self._probe_url(source)
-        if url is None:
+        """``check`` with what one plain GET of the chamber's public page answered just now: the
+        House's yearly index (the feed itself) or the Senate's home page (the page every visitor
+        gets first). It is asked through the chamber's own client (its ``probe``), so that a refusal
+        starts the pause the desk keeps; a source without one, such as a stand-in, is not asked."""
+        probe = getattr(source, "probe", None)
+        if not callable(probe):
             return check
         try:
-            resp = await self.http.get(url, retries=0, follow_redirects=False, ok_statuses=(404,))
+            resp = await probe()
         except Exception as exc:  # the HTTP layer keeps credentials out of its messages
             return Check(
                 check.name,
                 False,
                 f"{check.detail}; the site did not answer properly just now: {_error_text(exc)}",
             )
-        if resp.status == 404 and url.endswith("FD.zip"):  # in January the new year's index is not out yet
-            year = to_eastern(self.ctx.now()).year
-            detail = f"{check.detail}; the site answered just now (no index for {year} yet, HTTP 404)"
-            return Check(check.name, check.ok, detail)
+        index = re.search(r"/([0-9]{4})FD\.zip$", resp.url)
+        if resp.status == 404 and index is not None:
+            return self._no_index(check, int(index.group(1)))
         if resp.status != 200:
             return Check(check.name, False, f"{check.detail}; the site answered HTTP {resp.status} just now")
         return Check(check.name, check.ok, f"{check.detail}; the site answered just now (HTTP 200)")
+
+    def _no_index(self, check: Check, year: int) -> Check:
+        """``check`` after the House's index of ``year`` answered 404: expected in January, before
+        the new year's index is out, for a year this desk never read; otherwise the feed is gone."""
+        try:
+            from ..sources.house import KV_INDEX
+
+            read = self.store.kv_get(KV_INDEX.format(year=year)) is not None
+        except ImportError:
+            read = False
+        if read:
+            why = "although it was read before"
+        elif to_eastern(self.ctx.now()).month != 1:
+            why = "and January is over"
+        else:
+            detail = f"{check.detail}; the site answered just now (no index for {year} yet, HTTP 404)"
+            return Check(check.name, check.ok, detail)
+        return Check(
+            check.name, False, f"{check.detail}; the index of {year} answered HTTP 404 just now, {why}"
+        )
 
     async def _roster_check(self) -> Check:
         """The roster as loaded for a pass. ``Roster.congress`` is always a number (the roster
@@ -1006,7 +1095,7 @@ class CongressRadar(Bot):
                         failures.append(exc)
                         stats.errors += 1
                         self._last_error[source.source] = f"{iso(run.now)} {_error_text(exc)}"
-                        self._record_poll(source.source, run.now, error=_error_text(exc))
+                        self._record_poll(source.source, run.now, tally, error=_error_text(exc))
                         self.log.warning("%s poll failed: %s", label, _error_text(exc))
                         done = tally.sentence()
                         notes.append(
@@ -1015,7 +1104,7 @@ class CongressRadar(Bot):
                         )
                     else:
                         self._last_error.pop(source.source, None)
-                        self._record_poll(source.source, run.now, result=tally.sentence())
+                        self._record_poll(source.source, run.now, tally, result=tally.sentence())
                         notes.append(f"{label}: {tally.sentence()}")
             finally:
                 stats.requests = sent.requests
@@ -1042,11 +1131,19 @@ class CongressRadar(Bot):
             raise failures[-1]
         return stats
 
-    def _record_poll(self, source: str, now: datetime, **outcome: Any) -> None:
+    def _record_poll(self, source: str, now: datetime, tally: _Tally, **outcome: Any) -> None:
         """:func:`record_poll`, as bookkeeping: a write the database refuses is logged and does not
         change how the pass ends."""
         try:
-            record_poll(self.store, source, now, **outcome)
+            record_poll(
+                self.store,
+                source,
+                now,
+                read=tally.read,
+                unread=tally.unread,
+                unread_error=tally.unread_error,
+                **outcome,
+            )
         except Exception as exc:
             self.log.warning(
                 "%s: how the poll went was not recorded: %s", _SHORT_NAMES.get(source, source), exc
@@ -1065,8 +1162,10 @@ class CongressRadar(Bot):
         The listing is remembered only when everything went through, so the next pass compares
         with a list this desk has fully dealt with; reports left for a later pass by the per-pass
         cap are remembered with what their first sight gave them (``waiting``), so that they keep
-        it. Reports are fetched newest first; a reference without a filing date (a document the
-        House search shows before the index does) goes to the front, as the newest ones do.
+        it, and so are those left when :data:`NETWORK_FAILURES_TO_STOP` documents in a row got no
+        usable answer, which ends the reading for this pass. Reports are fetched newest first; a
+        reference without a filing date (a document the House search shows before the index does)
+        goes to the front, as the newest ones do.
         Judgement added here: once fetched, reports that amend another (the listing numbers them,
         or a row is marked "Amended", which is all the House prints) are judged after the rest of
         the batch, so that a report an amendment restates is on file when the amendment's rows are
@@ -1093,16 +1192,19 @@ class CongressRadar(Bot):
                 tally.held += 1
                 continue
             batch.append((ref, placeholder))
-        tally.left = max(0, len(batch) - MAX_REPORTS_PER_SOURCE)
+        reading = batch[:MAX_REPORTS_PER_SOURCE]
+        tally.left = len(batch) - len(reading)
         sights = {
             ref.report_id: self._first_sight(run.now, ref, placeholder, listing) for ref, placeholder in batch
         }
 
         fetched: list[tuple[ReportRef, PtrReport]] = []
         stop: BaseException | None = None
-        for ref, _placeholder in batch[:MAX_REPORTS_PER_SOURCE]:
+        no_answer = 0  # documents in a row that got no usable answer (NETWORK_FAILURES_TO_STOP)
+        for n, (ref, _placeholder) in enumerate(reading):
             try:
                 fetched.append((ref, await source.fetch(ref)))
+                no_answer = 0
             except (HostBlocked, ConfigurationError) as exc:
                 stop = exc  # not about this report: this source stops once what it gave is judged
                 break
@@ -1111,6 +1213,12 @@ class CongressRadar(Bot):
                     stop = exc  # the source switched itself off: a refusal, not a broken report
                     break
                 self._store_failure(run, tally, sid, ref, sights[ref.report_id], exc)
+                no_answer = no_answer + 1 if _no_answer(exc) else 0
+                if no_answer >= NETWORK_FAILURES_TO_STOP and n + 1 < len(reading):
+                    reading = reading[: n + 1]  # the rest wait for the next pass, as the cap's do
+                    tally.stopped, tally.left = True, len(batch) - len(reading)
+                    self.log.warning("%s: reading stopped after %d network failures in a row", sid, no_answer)
+                    break
 
         fetched.sort(key=lambda item: _amends(*item))  # stable: the fetch order holds within each group
         for ref, report in fetched:
@@ -1125,13 +1233,15 @@ class CongressRadar(Bot):
                 continue
             if filing.disposition != ERROR:
                 self._failed.pop((sid, ref.report_id), None)
+            if filing.disposition != UNPARSED:
+                tally.read += 1
             self._save(run, tally, filing, signals)
         if stop is not None:
             raise stop
 
         waiting = {
             ref.report_id: {"first_seen_at": sights[ref.report_id][0], "visible_at": sights[ref.report_id][1]}
-            for ref, _placeholder in batch[MAX_REPORTS_PER_SOURCE:]
+            for ref, _placeholder in batch[len(reading) :]
         }
         self.store.kv_set(
             LISTED_KEY.format(source=sid),
@@ -1154,6 +1264,8 @@ class CongressRadar(Bot):
         filing.disposition = ERROR
         filing.payload["error"] = _error_text(exc)
         self._note_failure((sid, ref.report_id), run.now)
+        tally.unread.append(ref.report_id)
+        tally.unread_error = filing.payload["error"]
         self._save(run, tally, filing, [])
 
     def _listing(self, sid: str, now: datetime) -> _Listing | None:
@@ -2022,7 +2134,7 @@ class CongressRadar(Bot):
 
     async def _price(self, run: _Run, ticker: str, tx_date: str) -> dict[str, Any] | None:
         """The pricer's answer for a kept row of a live report, at most :data:`PRICER_BUDGET`
-        lookups per pass. Any failure means "no price": a price is context, never a condition."""
+        lookups per pass. Any failure means "no price": a missing price never blocks or kills a row."""
         if self._pricer is None and self.settings.price_provider != "yahoo":
             return None
         key = (ticker, tx_date)

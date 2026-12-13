@@ -2101,6 +2101,25 @@ def test_a_cluster_the_chain_contradicts_is_not_emitted_until_the_chain_agrees(d
     assert all(row["details"]["cluster_note"] is None for row in desk.rows())
 
 
+def test_a_contradicted_cluster_is_emitted_once_nothing_contradicts_it_though_a_fill_is_unchecked(desk):
+    """Hand-built fills; receipts constructed from the raw taker receipt, B's first with 190 shares,
+    C's unknown to the node. Once the chain contradicts no fill the cluster is emitted, with
+    onchain_verified null while C cannot be checked (docs/ARCHITECTURE.md)."""
+    desk.settings.polygon_rpc_url = ""
+    started(desk)
+    rows = three_buys(desk, desk.ts + 10)
+    desk.service.receipts = {row["transaction_hash"]: receipt(row) for row in rows}
+    desk.service.receipts[rows[1]["transaction_hash"]] = receipt(rows[1], shares="190")
+    desk.service.receipts[rows[2]["transaction_hash"]] = None  # the node does not know it yet
+    desk.run(after=150)
+    assert desk.signals() == [] and [row["disposition"] for row in desk.rows()] == [ERROR] * 3
+
+    desk.service.receipts[rows[1]["transaction_hash"]] = receipt(rows[1])
+    again = desk.run(after=60)
+    assert again.signals == 1 and [row["disposition"] for row in desk.rows()] == [KEPT] * 3
+    assert desk.signals()[0]["details"]["onchain_verified"] is None
+
+
 def test_a_signal_emitted_unconfirmed_and_then_contradicted_is_marked_false_not_left_unconfirmed(desk):
     """Hand-built fills; the node answers 503 first (signal emitted, not checked), then serves
     receipts constructed from the raw taker receipt with B's at 190 shares. A signal cannot be

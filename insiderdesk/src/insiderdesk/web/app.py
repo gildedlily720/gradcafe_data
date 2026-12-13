@@ -499,16 +499,21 @@ def state_token(store: Store) -> dict[str, Any]:
 
 
 # --- app ------------------------------------------------------------------------------------------
+def _is_port(text: str) -> bool:
+    """ASCII digits only: ``str.isdigit`` alone also passes '²', which no port is."""
+    return text.isascii() and text.isdigit()
+
+
 def host_name(header: str | None) -> str | None:
     """The name in a Host header (``name``, ``name:port``, ``[v6]`` or ``[v6]:port``), lower-cased and
     without brackets; None when the header is missing or cannot be read."""
     value = (header or "").strip().lower()
     if value.startswith("["):
         name, closed, rest = value[1:].partition("]")
-        port_ok = not rest or (rest[0] == ":" and rest[1:].isdigit())
+        port_ok = not rest or (rest[0] == ":" and _is_port(rest[1:]))
         return name if closed and port_ok and name else None
     name, colon, port = value.partition(":")
-    return name if name and (not colon or port.isdigit()) else None
+    return name if name and (not colon or _is_port(port)) else None
 
 
 def allowed_hosts(settings: Settings) -> frozenset[str]:

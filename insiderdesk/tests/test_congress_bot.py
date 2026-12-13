@@ -1915,6 +1915,43 @@ def test_reports_that_appear_together_beyond_the_cap_keep_what_their_first_sight
     assert store.kv_get("congress:house_ptr:listed")["waiting"] == {}
 
 
+def test_a_pass_stops_reading_a_chamber_after_three_documents_in_a_row_get_no_answer(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store)
+    pdf = "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/{}.pdf"
+    deadline = "DeadlineExceeded: no complete answer within 120 s, retries and redirects included"
+    outcomes: dict[str, Exception | None] = {
+        "20039009": None,
+        "20039008": HTTPError(0, pdf.format("20039008"), deadline),
+        "20039007": HTTPError(503, pdf.format("20039007"), "down"),
+        "20039006": ValueError("the PDF could not be read"),  # the report's own fault: counting starts again
+        "20039005": HTTPError(0, pdf.format("20039005"), deadline),
+        "20039004": HTTPError(0, pdf.format("20039004"), "ConnectError: connection refused"),
+        "20039003": HTTPError(0, pdf.format("20039003"), deadline),  # the third in a row
+        "20039002": None,
+        "20039001": None,
+    }
+    for n, (report_id, outcome) in enumerate(outcomes.items()):
+        of = ref(report_id, filed=f"2026-12-{9 - n:02d}")
+        if outcome is None:
+            d.house.add(report(of, [row()], filed_at=f"2026-12-{9 - n:02d}T15:00:00Z"))
+        else:
+            d.house.break_report(of, outcome)
+    first = d.go()
+
+    assert d.house.fetched == list(outcomes)[:7]  # newest first; not a request after the third
+    assert (
+        "reading stopped after 3 network failures or server errors in a row, 2 more waiting for the next run"
+        in first.note
+    )
+    assert set(store.kv_get("congress:house_ptr:listed")["waiting"]) == {"20039002", "20039001"}
+
+    d.later(seconds=599.5)  # the next poll, while the six that failed wait for their retry
+    assert d.house.fetched[7:] == ["20039002", "20039001"]
+    assert d.filing("20039002")["payload"]["first_seen_at"] == T0  # kept from the pass that listed it
+
+
 def test_a_report_fresh_when_first_seen_stays_live_however_late_it_is_finally_read(
     settings: Settings, store: Store
 ) -> None:
@@ -3539,9 +3576,14 @@ def test_doctor_asks_each_chamber_that_is_on_for_one_plain_page_and_never_a_form
         roster_loader=FakeLoader(FakeRoster(), clock),
         resolver=FakeResolver(),
     )
+    page = (FIXTURES / "senate" / "home_agreement.html").read_bytes()
     with respx.mock(assert_all_called=False) as router:
         index = router.get(house_module.index_url(2026)).mock(return_value=httpx.Response(503, text="down"))
-        home = router.get(senate_module.HOME_URL).mock(return_value=httpx.Response(200, text="eFD: Home"))
+        home = router.get(senate_module.HOME_URL).mock(
+            return_value=httpx.Response(
+                200, content=page, headers={"Content-Type": "text/html; charset=utf-8"}
+            )
+        )
         other = router.route().mock(return_value=httpx.Response(404))
         checks = {c.name: c for c in run(bot.doctor())}
         offline = bot.local_checks()
@@ -3562,6 +3604,131 @@ def test_doctor_asks_each_chamber_that_is_on_for_one_plain_page_and_never_a_form
         ("Senate PTR", True),
         ("reference data", True),
     ]
+
+
+def test_doctor_says_a_chamber_is_failing_when_none_of_the_reports_it_asks_for_can_be_read(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store, senate=True)
+    broken = ValueError("the PTR layout is not the verified one")
+    for report_id in ("20039001", "20039002", "20039003"):
+        d.house.break_report(ref(report_id), broken)
+    d.senate.add(report(by_senator(), [row(raw="Stock", ticker="BOLT")]))
+    d.senate.break_report(by_senator("9f1c2d3e-0a1b-4c2d-8e3f-112233445577"), broken)  # one in two
+    first = d.go()
+    assert first.note.startswith("House: 3 could not be read (asked for again later); Senate: 1 new report")
+
+    doctor = desk(
+        settings, store, senate=True, now=d.clock.now + timedelta(minutes=5)
+    )  # a process of its own
+    checks = {c.name: c for c in doctor.bot.local_checks()}
+    assert (checks["House PTR"].ok, checks["House PTR"].detail) == (
+        False,
+        "failing - 3 reports could not be read since 2026-12-10T15:00:00Z and none was read in between; the "
+        "latest error: ValueError: the PTR layout is not the verified one; no poll on record read one",
+    )
+    assert checks["Senate PTR"].ok is True and "1 could not be read (asked for again later)" in (
+        checks["Senate PTR"].detail
+    )
+
+    d.later()  # the House asks for the three again (one failure waits one poll), in vain
+    d.later()  # they wait (two failures wait two polls): this poll asks for no report at all
+    assert d.bot.describe()["sources"][SRC_HOUSE]["last_error"] is None  # the polls themselves went through
+    checks = {c.name: c for c in d.bot.local_checks()}
+    assert checks["House PTR"].ok is False
+    assert checks["House PTR"].detail.startswith(
+        "failing - 3 reports could not be read since 2026-12-10T15:00:00Z"
+    )
+    assert checks["Senate PTR"].ok is True  # its one unreadable report is that report's problem
+
+    d.house.add(report(ref("20039004"), [row()]))
+    d.later()  # a report is read again
+    house = next(c for c in d.bot.local_checks() if c.name == "House PTR")
+    assert house.ok is True and "1 new report, 1 kept" in house.detail
+
+    asleep = desk(
+        settings, store, senate=True, now=d.clock.now + timedelta(minutes=31)
+    )  # 3 House polls later
+    checks = {c.name: c for c in asleep.bot.local_checks()}
+    assert checks["House PTR"].ok is None
+    assert checks["House PTR"].detail.endswith("; more than 3 polls ago: is the desk running?")
+    assert checks["Senate PTR"].ok is True  # polled every 15 minutes: not three polls yet
+
+
+def test_doctor_takes_a_missing_house_index_for_one_not_out_yet_only_in_january_and_never_read(
+    settings: Settings, store: Store
+) -> None:
+    from insiderdesk.sources import house as house_module
+
+    def house_check(now: datetime) -> congress.Check:
+        clock = Clock(now)
+        http = Http(settings, store, sleep=no_sleep, retries=0)
+        bot = CongressRadar(
+            Context(settings=settings, store=store, http=http, now=clock),
+            roster_loader=FakeLoader(FakeRoster(), clock),
+            resolver=FakeResolver(),
+        )
+        with respx.mock(assert_all_called=False) as router:
+            index = router.get(house_module.index_url(now.year)).mock(return_value=httpx.Response(404))
+            other = router.route().mock(return_value=httpx.Response(599))
+            checks = {c.name: c for c in run(bot.doctor())}
+        run(http.aclose())
+        assert (index.call_count, other.call_count) == (1, 0)
+        return checks["House PTR"]
+
+    january = datetime(2027, 1, 12, 15, tzinfo=timezone.utc)
+    assert house_check(january) == congress.Check(
+        "House PTR",
+        True,
+        "on - polled every 600 s; the site answered just now (no index for 2027 yet, HTTP 404)",
+    )
+    assert house_check(datetime(2027, 3, 2, 15, tzinfo=timezone.utc)) == congress.Check(
+        "House PTR",
+        False,
+        "on - polled every 600 s; the index of 2027 answered HTTP 404 just now, and January is over",
+    )
+    store.kv_set(
+        house_module.KV_INDEX.format(year=2027), {"refreshed_at": "2027-01-10T15:00:00Z", "rows": []}
+    )
+    assert house_check(january) == congress.Check(
+        "House PTR",
+        False,
+        "on - polled every 600 s; the index of 2027 answered HTTP 404 just now, although it was read before",
+    )
+
+
+def test_a_refusal_met_by_the_doctor_pauses_the_chamber_as_one_met_by_the_desk_does(
+    settings: Settings, store: Store
+) -> None:
+    from insiderdesk.sources import house as house_module
+    from insiderdesk.sources import senate as senate_module
+
+    settings.senate_accept_agreement = True
+    clock = Clock()
+    http = Http(settings, store, sleep=no_sleep, retries=0)
+    bot = CongressRadar(
+        Context(settings=settings, store=store, http=http, now=clock),
+        roster_loader=FakeLoader(FakeRoster(), clock),
+        resolver=FakeResolver(),
+    )
+    with respx.mock(assert_all_called=False) as router:
+        index = router.get(house_module.index_url(2026)).mock(
+            return_value=httpx.Response(403, text="Forbidden")
+        )
+        home = router.get(senate_module.HOME_URL).mock(return_value=httpx.Response(429, text="Slow down"))
+        other = router.route().mock(return_value=httpx.Response(599))
+        checks = {c.name: c for c in run(bot.doctor())}
+    run(http.aclose())
+    assert (index.call_count, home.call_count, other.call_count) == (1, 1, 0)
+    for name in ("House PTR", "Senate PTR"):
+        assert (
+            checks[name].ok is False
+            and "; the site did not answer properly just now: " in checks[name].detail
+        )
+    # Each pause is the chamber's own, kept in the database: the desk's next pass sends nothing.
+    assert store.kv_get(house_module.KV_PAUSE)["status"] == 403
+    assert store.kv_get(senate_module.KV_PAUSED)["status"] == 429
+    assert [source.enabled()[0] for source in bot._source_list()] == [False, False]
 
 
 def test_the_default_sources_are_the_two_chambers_clients_built_on_first_use(

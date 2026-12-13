@@ -1,6 +1,7 @@
 // 01 The funnel: records scanned -> killed as noise -> kept -> candidates scored -> passed the
 // threshold -> briefs written (and what became of them), for the chosen window, every number as
-// /api/overview gives it. The one count the overview lacks, candidates that could not be scored, is
+// /api/overview gives it. The one count the overview lacks, candidates that could not be scored or
+// briefed (score_error), is
 // taken from the signals list, with the same window rule.
 
 import { byId, fill, h, jumpLink, reconcile, setText } from "../dom.js";
@@ -19,8 +20,8 @@ const n = (v) => (isNum(v) ? v : 0);
 const SIGNALS_LIMIT = 500;
 const SOURCE_REASONS_LISTED = 6;
 
-/** Candidates in the window that were killed because they could not be scored, from the signals
- * list; null until that list has loaded. `partial` when the list may not hold every signal. */
+/** Candidates in the window that were killed because they could not be scored or briefed, from the
+ * signals list; null until that list has loaded. `partial` when the list may not hold every signal. */
 function scoreErrors(list, since) {
   if (!list) return null;
   const errors = list.items.filter(
@@ -29,7 +30,7 @@ function scoreErrors(list, since) {
   return { n: errors.length, partial: list.items.length >= SIGNALS_LIMIT };
 }
 
-/** The numbers the funnel shows: /api/overview, plus the could-not-be-scored count. */
+/** The numbers the funnel shows: /api/overview, plus the score_error count. */
 export function stages(overview, signalList, since) {
   const f = overview.funnel || {};
   const sig = f.signals || {};
@@ -82,7 +83,7 @@ export function render(overview, ctx) {
   setText(byId("st-scored"), int(s.scored));
   const scoredNotes = [];
   if (s.waitingToScore) scoredNotes.push(`${int(s.waitingToScore)} not yet scored`);
-  if (s.unscorable) scoredNotes.push(`${s.unscorablePartial ? "at least " : ""}${int(s.unscorable)} could not be scored`);
+  if (s.unscorable) scoredNotes.push(`${s.unscorablePartial ? "at least " : ""}${int(s.unscorable)} could not be scored or briefed`);
   setText(
     byId("st-scored-sub"),
     s.candidates ? [`of ${int(s.candidates)} candidates`, ...scoredNotes].join(", ") : "no candidates yet",
@@ -116,7 +117,7 @@ export function render(overview, ctx) {
   ]);
   segmented("cands", s.candidates, [
     { key: "killed", label: "Killed", n: s.candidatesKilled, tone: "killed" },
-    { key: "unscorable", label: "Could not be scored", n: s.unscorable, tone: "attn-alt" },
+    { key: "unscorable", label: "Could not be scored or briefed", n: s.unscorable, tone: "attn-alt" },
     { key: "suppressed", label: "Held back as a repeat", n: s.heldBack, tone: "killed-dim" },
     { key: "new", label: "Not yet scored", n: s.waitingToScore, tone: "open" },
     { key: "passed", label: "Passed, waiting for BRIEF", n: s.waitingToBrief, tone: "kept-dim" },

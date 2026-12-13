@@ -289,9 +289,11 @@ outcome.
 open (recomputed on every run, the signal refreshed) until the window plus a two-minute margin for
 late rows has passed, then it is final. A fill belongs to at most one cluster.
 
-**History.** Fills that happened before the desk started watching a wallet (the first poll, or
-the first poll after a gap longer than the window) are context: stored, shown, never alerted. A
-cluster is history when the fill that completed it is. Both that standing and `published_at` are
+**History.** The fills the first poll of a wallet returns (also the first poll after a gap longer
+than the window) are context: stored, shown, never alerted. A fill a later poll returns is live
+unless it is older than the window when first seen, even one made shortly before the previous poll
+(each poll reads back to 120 s before the previous one). A cluster is history when the fill that
+completed it is. Both that standing and `published_at` are
 fixed when the cluster is found: a row stored later (a deferred row, or the first-poll rows of a
 wallet added at a list refresh) can land before the completing fill, but a cluster the desk saw
 complete live, perhaps already alerted, never turns into history, and its publication time does
@@ -340,7 +342,8 @@ min_profit_ratio, active_days}`: the settings the tracked list was built with).
   kills it, and a brief already sent keeps its alert; one not sent yet is withdrawn.
 A cluster the chain contradicts before it is emitted is not emitted while the chain contradicts
 it: its rows are recorded as `error`. It is checked again at every run while its window is open,
-and if a later check finds every fill, it is emitted then and its rows are kept.
+and once a later check contradicts none of its fills it is emitted then (`onchain_verified` true
+when every fill was found, null when one still could not be checked) and its rows are kept.
 
 Fill dispositions (`whale_trades.disposition` / `kill_reason`), exactly one per stored fill:
 
@@ -376,6 +379,8 @@ brief was already delivered or given up stays `briefed`, as its alert records, a
 score); its re-score flag is cleared, so it is scored again only when its bot refreshes it or new
 evidence flags it. BRIEF creates exactly one alert per passed signal and reads the signal again
 before every delivery attempt: a brief whose signal stopped passing is withdrawn, never sent. A
+passed signal whose brief cannot be formatted is parked as `killed` / `score_error` as well, counted
+as an error of BRIEF's pass, and the duplicates it held back are scored again. A
 failed delivery is retried with capped backoff while the brief is news (`ALERT_MAX_AGE_HOURS`), then
 given up with the reason on record. Delivery is at-least-once (a post that timed out may have
 arrived).

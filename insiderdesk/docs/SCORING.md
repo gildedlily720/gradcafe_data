@@ -38,7 +38,9 @@ cannot drift from the code.
 4. **CONVERGENCE decides the signal's fate**, in this order:
    - it cannot be scored (a malformed record makes gathering the evidence or the arithmetic
      fail): killed (`score_error`), counted as an error of the pass and never briefed. It is
-     scored again only when its bot refreshes it or new evidence flags it;
+     scored again only when its bot refreshes it or new evidence flags it. BRIEF ends a passed
+     signal the same way when it cannot format its brief, and the duplicates that signal held back
+     are scored again;
    - published longer ago than `ALERT_MAX_AGE_HOURS` (48), or loaded as startup context: killed
      (`stale_at_first_sight`). Old filings are context for clusters, not news;
    - under the threshold, or vetoed (see the whale clusters below): killed

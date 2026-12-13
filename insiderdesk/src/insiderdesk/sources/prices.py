@@ -1,8 +1,10 @@
-"""Reference prices for context lines and the paper ledger (optional, ``PRICE_PROVIDER=yahoo``).
+"""Reference prices for congressional briefs and the paper ledger, and the instrument type CONGRESS
+RADAR uses as fund evidence (a row the price data lists as a fund or ETF is killed,
+``ptr_fund_or_etf``). Optional, ``PRICE_PROVIDER=yahoo``.
 
 This is the one place the desk uses an *unofficial* source: Yahoo Finance's keyless chart endpoint.
-It never feeds the filters or the score. It only answers two questions for a human reader:
-"what did the stock close at on the day of the trade?" and "where is it now?". Set
+It never feeds the score. Besides that instrument type it answers two questions for a human
+reader: "what did the stock close at on the day of the trade?" and "where is it now?". Set
 ``PRICE_PROVIDER=none`` to switch it off; everything else keeps working.
 
 Response shape verified live on 2026-12-13 (``chart.result[0].meta`` + ``timestamp`` +

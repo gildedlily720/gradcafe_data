@@ -1026,6 +1026,14 @@ class HouseClerk:
         report.extra["content_length"] = declared if declared is not None else size
         return report
 
+    async def probe(self) -> Response:
+        """One plain GET of this year's index, for `insiderdesk doctor`, sent like every request of
+        this module (:meth:`_send`): a refusal starts the pause the desk keeps, and a redirect counts
+        as an answer that is not the site's own, as one the desk meets does. A 404 is returned.
+        Nothing else is read or stored."""
+        year = to_eastern(self._now()).year
+        return await self._send("GET", index_url(year), what=INDEX, ok_statuses=(404,), year=year)
+
     # -- status ----------------------------------------------------------------------------------
     def state(self) -> dict[str, Any]:
         """What the status panel shows: the years watched, the last checks and failures, the counts,
@@ -1347,7 +1355,7 @@ def _retry_after(value: str | None, now: datetime) -> float | None:
     """
     text = (value or "").strip()
     if text.isascii() and text.isdigit():
-        return float(text)
+        return min(float(text), PAUSE_LONGEST.total_seconds())  # very many digits are inf; a day at most
     try:
         when = parsedate_to_datetime(text)
     except (TypeError, ValueError, IndexError, OverflowError):

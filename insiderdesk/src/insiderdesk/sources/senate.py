@@ -1196,6 +1196,16 @@ class SenateEFD:
         self._save_session()
         log.info("Senate eFD: agreement %s... accepted for a new session", agreement.sha256[:12])
 
+    async def probe(self) -> Response:
+        """One plain GET of the home page, for `insiderdesk doctor`: no session restored, nothing
+        submitted. An answer :func:`classify` calls a refusal pauses the source, as any refusal does."""
+        resp = await self.http.request(
+            "GET", HOME_URL, follow_redirects=False, ok_statuses=_CLASSIFIED_STATUSES, retries=0
+        )
+        if classify(resp.status, resp.headers, resp.content) == REFUSED:
+            raise self._refused(resp)
+        return resp
+
     # -- discovery and reports -------------------------------------------------------------------
     async def discover(self, since: date) -> list[ReportRef]:
         """Every PTR the search lists as filed on or after ``since``, newest first, one per report id.

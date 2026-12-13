@@ -12,6 +12,8 @@ later. Delivery is therefore at-least-once: rarely, a brief shows twice.
 
 from __future__ import annotations
 
+import math
+import re
 from typing import Any
 
 import httpx
@@ -57,17 +59,22 @@ def payload(content: str, *, username: str = "insiderdesk") -> dict[str, Any]:
 
 
 def _rate_limit_wait(resp: Response) -> float:
-    """Seconds Discord asked us to wait (``Retry-After``, or ``retry_after`` in the body), capped."""
+    """Seconds Discord asked us to wait (``Retry-After``, or ``retry_after`` in the body), capped.
+
+    Only a plain number counts: ASCII digits with an optional fraction in the header, a finite
+    number in the body. float() alone would take 'nan', which asyncio.sleep refuses on Python 3.13
+    and never wakes from on 3.10, and Unicode digits; anything else waits one second."""
     asked: Any = resp.headers.get("Retry-After")
     if asked is None:
         try:
             asked = resp.json().get("retry_after")
         except Exception:
             asked = None
-    try:
+    seconds = 1.0
+    if isinstance(asked, str) and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6})?", asked.strip()):
         seconds = float(asked)
-    except (TypeError, ValueError):
-        seconds = 1.0
+    elif isinstance(asked, (int, float)) and not isinstance(asked, bool) and math.isfinite(asked):
+        seconds = float(asked)
     return min(max(seconds, 0.0), RATE_LIMIT_MAX_WAIT)
 
 

@@ -150,7 +150,7 @@ KILL_REASONS: dict[str, str] = {
         "Too old to brief when scored: past the alert age limit (a backlog, or a late re-score)"
     ),
     "duplicate_recent_alert": "Same subject already briefed inside the cool-down",
-    "score_error": "Could not be scored (malformed signal)",
+    "score_error": "Could not be scored or briefed (malformed signal)",
 }
 
 

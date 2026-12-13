@@ -106,8 +106,12 @@ On first start each bot loads recent history as **context** (so clusters can be 
 marks it as such: history is shown in the tape but is never counted in the funnel and never
 alerted. What makes a record history is its age, not the moment the desk opened: a Form 4 or a
 congressional report published within `ALERT_MAX_AGE_HOURS` (48 hours; 72 for one stamped with a
-date only) before the desk first reads it is news, so the first start can already brief recent
-filings. Polymarket fills made before the desk started watching a wallet are always history.
+date only) before the desk first reads it is news (a 4/A counts from the original it amends, so the
+amendment of an older filing is history), so the first start can already brief recent filings. For
+Polymarket, the fills the first poll of a wallet returns (also the first poll after a gap longer
+than `WHALE_WINDOW_SECONDS`) are history. A fill a later poll returns is news unless it is older
+than `WHALE_WINDOW_SECONDS`, even one made shortly before the previous poll (each poll reads back to
+120 s before the previous one).
 
 ## What a brief looks like
 
@@ -190,7 +194,7 @@ tested offline against the records captured then. How far the live checks went d
 | `insiderdesk once` | one pass of every bot, then exit; for cron or CI (`--strict`, `--json`) |
 | `insiderdesk serve` | the terminal only, as a read-only view of an existing desk's database (safe beside a running desk); a path with no database is refused, not created |
 | `insiderdesk demo` | the terminal on fictional sample records; no network, nothing is sent |
-| `insiderdesk doctor` | check settings, credentials and that every feed answers; also how each bot's last run ended and how the recent House and Senate polls went, as the desk recorded them. A feed whose latest poll failed is reported as failing, not as on (`--offline`: settings and those records only, no request) |
+| `insiderdesk doctor` | check settings, credentials and that every feed answers; also how each bot's last run ended and how the recent House and Senate polls went, as the desk recorded them. A feed whose latest poll failed, or whose last two or more reports asked for could not be read with none read in between, is reported as failing, not as on; a last poll more than three poll intervals old is pointed out. A refusal met by the check pauses that chamber as one met by the desk does (`--offline`: settings and those records only, no request) |
 | `insiderdesk stats` | the funnel: scanned, killed and why, kept, briefed (`--window 24h`, `--json`) |
 | `insiderdesk signals` | every candidate CONVERGENCE scored, with its fate (`--status`, `--kind`) |
 | `insiderdesk explain <id>` | why one signal scored what it did, component by component |
@@ -211,7 +215,8 @@ the five bots, a tape of every record scanned with its verdict, every scored sig
 reasoning, the briefs as sent, why things died, the measured disclosure lag of each source (trade
 to publication, and how long a report takes to show up after its filing stamp), the paper ledger
 and the tracked wallets. It has no login and binds to `127.0.0.1`; keep it there, or put your own
-authenticating proxy in front of it.
+authenticating proxy in front of it. A proxy that passes on the name it is reached by needs that
+name in `INSIDERDESK_ALLOWED_HOSTS`; any other Host header gets 400.
 
 ## The paper ledger
 

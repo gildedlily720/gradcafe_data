@@ -910,3 +910,261 @@ def test_large_legitimate_downloads_fit_and_a_caller_can_raise_the_limit(setting
 
     whole, raised = guarded(go(), 10.0)
     assert whole.content == big and raised.content == big
+
+
+# --- content codings: one gzip or deflate layer, inflated here, and nothing else ------------------------
+def _peak_bytes(coro) -> tuple[object, int]:
+    """Run ``coro`` and return its result with the most memory Python held at once while it ran."""
+    import tracemalloc
+
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        result = guarded(coro, 20.0)
+        return result, tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize("encoding", ["gzip, gzip", "deflate, gzip", "br", "zstd"])
+def test_a_body_in_codings_the_client_never_asked_for_is_not_decoded(settings: Settings, encoding: str):
+    """R3H-05: httpx's decoders inflated a whole network read through every layer before the limit was
+    checked, so 1.5 KB sent as 'gzip, gzip' took 1.6 GB of memory. Such a body is now not decoded."""
+    inner = gzip_of_zeros(64 << 20)  # 64 MiB of zeros
+    packer = zlib.compressobj(9, zlib.DEFLATED, 31)
+    outer = packer.compress(inner) + packer.flush()  # gzipped twice: a few KB on the wire
+    headers = {"Content-Encoding": encoding, "Content-Length": str(len(outer))}
+    server = Server(lambda: (200, headers, Stream([outer])))
+
+    async def go():
+        async with Http(settings, sleep=no_sleep, transport=server, max_bytes=1 << 20) as http:
+            with pytest.raises(HTTPError) as err:
+                await http.get("https://gamma-api.polymarket.com/events/1")
+            return err.value
+
+    err, peak = _peak_bytes(go())
+    assert peak < 8 << 20, f"{peak:,} bytes held while refusing a body of {len(outer):,} bytes"
+    assert type(err).__name__ == "UnsupportedEncoding" and err.status == 0
+    assert repr(encoding) in str(err) and "not decoded" in str(err)
+    assert server.requests == 1  # not asked for again
+
+
+@pytest.mark.parametrize("encoding", ["gzip, identity", "identity, gzip", " GZIP ", "x-gzip"])
+def test_identity_in_a_coding_list_changes_nothing_and_the_limit_still_bounds_memory(
+    settings: Settings, encoding: str
+):
+    """R3H-03: 'gzip, identity' went through httpx's decoders as well (158 MB where 'gzip' took 93)."""
+    text = json.dumps([{"row": n} for n in range(5000)]).encode()
+    z = zlib.compressobj(6, zlib.DEFLATED, 31)
+    small = z.compress(text) + z.flush()
+    bomb = gzip_of_zeros(64 << 20)  # one 64 KB piece of it holds 64 MiB
+    answers = iter([small, bomb])
+    server = Server(lambda: (200, {"Content-Encoding": encoding}, Stream([next(answers)])))
+
+    async def go():
+        async with Http(settings, sleep=no_sleep, transport=server, max_bytes=1 << 20) as http:
+            read = await http.get("https://gamma-api.polymarket.com/events")
+            with pytest.raises(HTTPError) as err:
+                await http.get("https://gamma-api.polymarket.com/events/2")
+            return read.content, err.value
+
+    (content, err), peak = _peak_bytes(go())
+    assert content == text
+    assert type(err).__name__ == "BodyTooLarge"
+    assert peak < 16 << 20, f"{peak:,} bytes held for a limit of 1 MiB"
+
+
+def test_an_empty_body_with_a_coding_the_client_does_not_read_is_fine(settings: Settings):
+    server = Server(lambda: (204, {"Content-Encoding": "gzip, gzip"}, Stream([])))
+
+    async def go():
+        async with Http(settings, sleep=no_sleep, transport=server) as http:
+            return await http.get("https://discord.com/api/webhooks/1/abc")
+
+    assert guarded(go()).status == 204
+
+
+# --- a refusal is decided by its status line --------------------------------------------------------
+class _Broken(httpx.AsyncByteStream):
+    """A page whose connection drops after its first piece."""
+
+    async def __aiter__(self):
+        yield b"<p>Request Rate Threshold Exceeded"
+        raise httpx.ReadError("connection reset")
+
+
+@pytest.mark.parametrize("page", ["slow", "broken", "undecodable"])
+def test_a_refusal_pauses_the_host_whatever_happens_to_its_page(settings: Settings, page: str):
+    """R3H-06: the page of a 403 was read before the refusal was acted on, so a page that trickled
+    past the deadline gave DeadlineExceeded and no cool-down, and one that broke off was retried."""
+
+    def answer():
+        if page == "slow":
+            return 403, {}, Stream(forever(b"x"), every=0.05)
+        if page == "broken":
+            return 403, {}, _Broken()
+        return 403, {"Content-Encoding": "br"}, Stream([b"\x8b\x02\x80refused\x03"])
+
+    server = Server(answer)
+    http = Http(settings, sleep=no_sleep, transport=server, retries=3, deadline=0.5)
+
+    async def go():
+        try:
+            with pytest.raises(HostBlocked) as first:
+                await http.get("https://efts.sec.gov/LATEST/search-index?q=x")
+            with pytest.raises(HostBlocked) as second:
+                await http.get("https://www.sec.gov/cgi-bin/browse-edgar")
+            return first.value, second.value, http.blocked_for("www.sec.gov")
+        finally:
+            await http.aclose()
+
+    first, second, blocked = guarded(go())
+    assert first.status == 403 and first.retry_in >= 600 and blocked > 600
+    assert second.status == 0 and server.requests == 1  # neither asked again nor retried
+    assert (
+        first.body
+        == {"slow": first.body, "broken": "<p>Request Rate Threshold Exceeded", "undecodable": ""}[page]
+    )
+    if page == "slow":
+        assert set(first.body) <= {"x"} and len(first.body) <= 500
+
+
+def test_a_429_with_a_slow_page_keeps_its_retry_after(settings: Settings):
+    server = Server(lambda: (429, {"Retry-After": "300"}, Stream(forever(b"slow down "), every=0.05)))
+    http = Http(settings, sleep=no_sleep, transport=server, deadline=0.3)
+
+    async def go():
+        try:
+            with pytest.raises(HostBlocked) as err:
+                await http.get("https://data-api.polymarket.com/v2/activity")
+            return err.value, http.blocked_for("data-api.polymarket.com")
+        finally:
+            await http.aclose()
+
+    err, blocked = guarded(go())
+    assert err.status == 429 and err.retry_in == 300.0 and 299.0 < blocked <= 300.0
+
+
+def test_an_error_page_that_breaks_off_still_reports_its_status(settings: Settings):
+    server = Server(lambda: (404, {}, _Broken()))
+
+    async def go():
+        async with Http(settings, sleep=no_sleep, transport=server, retries=3) as http:
+            with pytest.raises(HTTPError) as err:
+                await http.get("https://gamma-api.polymarket.com/markets/999")
+            return err.value
+
+    err = guarded(go())
+    assert err.status == 404 and not isinstance(err, HostBlocked) and server.requests == 1
+
+
+# --- header digits are outside text -----------------------------------------------------------------
+@pytest.mark.parametrize("value", ["²", "٣", "1²", "9" * 5000])
+def test_a_retry_after_that_is_not_plain_digits_is_never_a_crash(settings: Settings, value: str):
+    """R3H-02: str.isdigit() accepts '²', which float() refuses, so a 503 or 429 answered with
+    'Retry-After: ²' raised ValueError out of the request instead of an HTTPError."""
+    header = [("Retry-After", value.encode())]  # as a server sends it: bytes, here UTF-8
+    answers = iter([(503, header, Stream([b"busy"])), (200, {}, Stream([b"{}"]))])
+    retried = Server(lambda: next(answers))
+    refused = Server(lambda: (429, header, Stream([b"slow down"])))
+    slept: list[float] = []
+
+    async def record(seconds: float) -> None:
+        slept.append(seconds)
+
+    async def go():
+        async with Http(settings, sleep=record, transport=retried) as http:
+            answer = await http.get("https://data-api.polymarket.com/v2/trades")
+        async with Http(settings, sleep=record, transport=refused) as http:
+            with pytest.raises(HostBlocked) as err:
+                await http.get("https://data-api.polymarket.com/v2/activity")
+        return answer, err.value
+
+    answer, err = guarded(go())
+    assert answer.status == 200 and retried.requests == 2
+    plain = value.isascii()
+    assert max(slept) == (120.0 if plain else max(slept)) and max(slept) <= 120.0
+    assert err.status == 429 and err.retry_in == (3600.0 if plain else 120.0)
+
+
+@pytest.mark.parametrize(
+    ("headers", "body"),
+    [
+        ({"Retry-After": "nan"}, b"{}"),
+        ({"Retry-After": "inf"}, b"{}"),
+        ({}, b'{"retry_after": NaN}'),  # Python's json reads NaN, which is not JSON
+        ({}, b'{"retry_after": true}'),
+    ],
+    ids=["nan-header", "inf-header", "nan-body", "bool-body"],
+)
+def test_discord_rate_limit_waits_only_for_a_plain_number(settings: Settings, headers, body):
+    """R3H-02: float() took 'nan', and asyncio.sleep(nan) raises on Python 3.13 and never returns on
+    3.10, so one odd 429 could stop BRIEF for good."""
+    import math
+
+    from insiderdesk.sources import discord
+
+    answers = iter([(429, {**headers, "Content-Type": "application/json"}, Stream([body])),
+                    (200, {"Content-Type": "application/json"}, Stream([b'{"id": "1"}']))])  # fmt: skip
+    server = Server(lambda: next(answers))
+    slept: list[float] = []
+
+    async def record(seconds: float) -> None:
+        slept.append(seconds)
+
+    async def go():
+        async with Http(settings, sleep=record, transport=server) as http:
+            return await discord.send(http, "https://discord.com/api/webhooks/1/abc", "a brief")
+
+    assert guarded(go()) == {"id": "1"} and server.requests == 2
+    assert slept and all(math.isfinite(s) and 0 <= s <= discord.RATE_LIMIT_MAX_WAIT for s in slept)
+    assert 1.0 in slept  # none of them is a number of seconds: the default wait (beside the pacing)
+
+
+def test_a_declared_length_too_long_to_be_a_number_is_not_a_crash(settings: Settings):
+    server = Server(lambda: (200, {"Content-Length": "9" * 5000}, Stream([b"{}"])))
+
+    async def go():
+        async with Http(settings, sleep=no_sleep, transport=server) as http:
+            return await http.get("https://gamma-api.polymarket.com/events/3")
+
+    assert guarded(go()).content == b"{}"
+
+
+# --- a redirect that is followed hands its connection back -------------------------------------------
+def test_a_followed_redirect_hands_its_connection_back_to_the_pool(settings: Settings):
+    """R3H-08: the 3xx answer was closed unread, so httpcore dropped its connection and every hop
+    opened a new one. A real local server counts the connections."""
+    connections: list[int] = []
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        connections.append(1)
+        try:
+            while True:
+                head = await reader.readuntil(b"\r\n\r\n")
+                path = head.split(b" ", 2)[1]
+                if path == b"/old":
+                    writer.write(b"HTTP/1.1 302 Found\r\nLocation: /new\r\nContent-Length: 5\r\n\r\nmoved")
+                else:
+                    writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            writer.close()
+
+    async def go():
+        server = await asyncio.start_server(serve, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            # An explicit transport, so that no proxy from the environment is used for 127.0.0.1.
+            async with Http(settings, sleep=no_sleep, transport=httpx.AsyncHTTPTransport()) as http:
+                first = await http.get(f"http://127.0.0.1:{port}/old")
+                second = await http.get(f"http://127.0.0.1:{port}/old")
+            return first.content, second.content
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    assert guarded(go(), 10.0) == (b"ok", b"ok")
+    assert len(connections) == 1
