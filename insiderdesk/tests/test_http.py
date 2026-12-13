@@ -267,7 +267,10 @@ def test_a_custom_rpc_address_is_treated_as_a_secret(tmp_path):
     assert "https://polygon-rpc.example.net/<redacted>" in message
     assert redact_url(rpc + "?x=1") == "https://polygon-rpc.example.net/<redacted>"
     # The settings screen says only that a custom endpoint is in use.
-    assert settings.public_view()["polygon_rpc_custom"] is True
+    assert settings.public_view()["polygon_rpc"] == "custom"
+    assert Settings(db_path=tmp_path / "y.db").public_view()["polygon_rpc"] == "default"
+    off = Settings.load({"POLYGON_RPC_URL": "None"}, use_files=False)
+    assert (off.polygon_rpc_url, off.public_view()["polygon_rpc"]) == ("none", "off")
     assert "SECRETKEY" not in repr(settings) + str(settings.public_view())
 
 

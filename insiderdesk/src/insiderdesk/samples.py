@@ -143,6 +143,7 @@ def sample_signals() -> list[Signal]:
             "address": "0x" + f"{rank:040x}",
             "name": None,
             "rank": rank,
+            "list_rank": place,
             "pnl": 4_000_000.0 / rank,
             "usd": usd,
             "shares": usd / 0.41,
@@ -150,7 +151,9 @@ def sample_signals() -> list[Signal]:
             "first_trade_at": iso(first),
             "tx_hash": "0x" + f"{rank:064x}",
         }
-        for rank, usd in ((2, 60_000.0), (9, 45_000.0), (17, 30_000.0), (33, 25_000.0))
+        for place, (rank, usd) in enumerate(
+            ((27, 60_000.0), (40, 45_000.0), (54, 30_000.0), (61, 25_000.0)), start=1
+        )
     ]
     total = sum(w["usd"] for w in wallets)
     whales = Signal(
@@ -159,7 +162,7 @@ def sample_signals() -> list[Signal]:
         bot=BOT_WHALES,
         subject="example-market",
         subject_name="Will the example event happen? (fictional market)",
-        actor=f"{len(wallets)} of top-50 wallets",
+        actor=f"{len(wallets)} of 50 tracked wallets",
         direction=DIR_BUY,
         official_url="https://polygonscan.com/",
         amount_usd=total,

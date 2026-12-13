@@ -106,24 +106,27 @@ terminal has a panel for it.
 |---|---:|---|
 | base | 40 | at least `WHALE_MIN_WALLETS` (3) tracked wallets bought the same outcome inside the window |
 | wallets | 10 / 18 / 25 | 4 / 5 / 6 or more distinct wallets |
-| size | 3 / 8 / 14 / 20 | combined dollars bought in the window: $5K / $25K / $100K / $500K |
-| rank | 5 / 10 | one / two or more of the wallets are in the top 10 by profit |
+| size | 3 / 8 / 14 / 20 | combined net buying in the window (each wallet's sells and its buys of the other outcome are subtracted first): $5K / $25K / $100K / $500K |
+| rank | 5 / 10 | one / two or more of the wallets are among the 10 most profitable tracked wallets |
 | price room | 8 | volume-weighted entry between 0.10 and 0.90: the outcome is still open |
 | price room | -25 / -10 | entry above 0.97 (near-certain, no information) / below 0.03 (a long shot) |
 | tight | 5 | the whole cluster formed inside five minutes |
-| meaningful | 4 | every wallet put in at least $1,000 |
+| meaningful | 4 | every counted wallet's net buying is at least $1,000 |
 | opposing | -8 each, floor -20 | tracked wallets sold this outcome or bought the other side in the window |
 | thin market | -10 | the market has under $10,000 of liquidity |
 
 Worked examples:
 
 - Three wallets put $2,000 each into an outcome at 0.55 over ten minutes: 40 + 3 + 8 + 4 = **55**, killed. <!-- score:three_wallets_small=55 -->
-- Five wallets, two of them top-10, buy $150,000 at 0.42 inside four minutes: 40 + 18 + 14 + 10 + 8 + 5 + 4 = **99**, briefed. <!-- score:five_wallets_150k=99 -->
+- Five wallets, two of them among the ten most profitable tracked ones, buy $150,000 at 0.42 inside four minutes: 40 + 18 + 14 + 10 + 8 + 5 + 4 = **99**, briefed. <!-- score:five_wallets_150k=99 -->
 - Six wallets buy $600,000 of an outcome already trading at 0.985: 40 + 25 + 20 - 25 + 4 = **64**, killed. <!-- score:six_wallets_near_certain=64 -->
 
-A prediction-market wallet is a pseudonymous address. "Top 50 by profit" is Polymarket's own
-leaderboard; past profit on that board says nothing certain about the next trade, and wallets on
-it can be market makers whose buying carries no view at all.
+A prediction-market wallet is a pseudonymous address. The tracked wallets are taken from
+Polymarket's own profit leaderboard in rank order, leaving out wallets that have not traded for
+`WHALE_ACTIVE_DAYS` days and accounts that earned less than `WHALE_MIN_PROFIT_RATIO` dollars per
+share traded (the profile of a market maker, whose buying carries no view). Both tests are
+heuristics: the API has no "market maker" field, and past profit on that board says nothing
+certain about the next trade.
 
 ## Changing the rubric
 

@@ -321,7 +321,7 @@ def whale_signal(
         bot=BOT_WHALES,
         subject="will-the-fed-cut-in-january",
         subject_name="Will the Fed cut rates in January?",
-        actor=f"{len(wallets)} of top-50 wallets",
+        actor=f"{len(wallets)} of 50 tracked wallets",
         direction=DIR_BUY,
         official_url="https://polygonscan.com/tx/" + wallets[0]["tx_hash"]
         if wallets

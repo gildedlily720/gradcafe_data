@@ -94,8 +94,8 @@ KILL_REASONS: dict[str, str] = {
     "ptr_unreadable_row": "Row could not be read reliably (type, date or amount missing or inconsistent)",
     # WHALE TRACKER (fill level)
     "pm_not_buy": "Not a buy (sell or non-trade activity)",
-    "pm_dust": "Fill below the minimum size",
-    "pm_excluded_market": "Market type excluded (ultra-short recurring market)",
+    "pm_dust": "Inside a cluster's window, but the wallet's net buying there is below the minimum",
+    "pm_excluded_market": "Market not tracked (combination bet, recurring intraday market, or about to end)",
     "pm_no_cluster": "Fewer tracked wallets bought this outcome inside the window than required",
     "pm_resolved": "Market already resolved or closed",
     # CONVERGENCE (signal level)

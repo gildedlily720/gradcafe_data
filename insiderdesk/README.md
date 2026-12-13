@@ -7,7 +7,7 @@ of public evidence line up:
 |---|---|---|
 | **FORM 4 WATCH** | SEC EDGAR, every Form 4 as it is accepted | only open-market cash purchases (code P) of at least $250K. Grants, option exercises, tax withholding, gifts, sales, 10b5-1 plan trades and offering purchases are killed, each with its reason |
 | **CONGRESS RADAR** | House Clerk and Senate eFD periodic transaction reports as they publish | stock and option trades by sitting members, with the member's committees matched against the issuer's sector |
-| **WHALE TRACKER** | the 50 most profitable Polymarket wallets | a market outcome that at least 3 of them bought inside 15 minutes |
+| **WHALE TRACKER** | the 50 most profitable Polymarket wallets that still trade and are not market makers | a market outcome that at least 3 of them were net buyers of inside 15 minutes |
 | **CONVERGENCE** | every candidate the three bots keep | scores it 0-100 with a published rubric: cluster buying, role, size, committee jurisdiction, freshness, cross-source overlap. Anything under 80 dies |
 | **BRIEF** | what CONVERGENCE passes | a five-line message to Discord (or the console): what, who, exact size and price, why, and the link to the official record |
 
@@ -33,6 +33,13 @@ filing watcher can produce, and nothing here pretends otherwise:
   arrives "while you sleep" on a weekend.
 - **Open-market insider buying is a studied, modest signal**, strongest for clusters of insiders
   and for smaller companies, measured over months. It does not multiply money overnight.
+- **"The top 50 whales" are mostly asleep, and the awake ones are mostly market makers.** On
+  Polymarket's all-time profit leaderboard as measured on 2026-12-13, 41 of the top 50 wallets had
+  not traded for 30 days (12 of them not for two years), and 6 of the 9 that did trade earned
+  under two cents per share traded, the profile of a market maker. In a 25-minute sample of every
+  fill by those 50, exactly one outcome was bought by three of them, and all three were such
+  accounts. WHALE TRACKER therefore tracks the most profitable wallets that are *active* and *not*
+  market makers, and counts *net* buying. Expect real clusters to be rare.
 - **A score is not a prediction.** The 0-100 rubric is a transparent way to rank evidence. Its
   weights are a judgement, not a backtest. See [docs/SCORING.md](docs/SCORING.md).
 - **The paper ledger is how you find out.** It records a hypothetical fixed stake on every brief,
@@ -202,7 +209,7 @@ All settings are environment variables, read from the real environment first and
 | `SEC_USER_AGENT` | *(empty)* | REQUIRED for Form 4 Watch. SEC fair-access policy: 'Name contact@email' declared as the User-Agent. Sent to sec.gov hosts only. Example: 'Jane Doe jane@example.com'. |
 | `INSIDERDESK_USER_AGENT` | `insiderdesk/0.1.0 (public filings monitor)` | User-Agent for every non-SEC host (no personal details). |
 | `DISCORD_WEBHOOK_URL` | *(empty)* | Discord webhook for briefs. Empty = briefs print to the console only. |
-| `SENATE_EFD_ACCEPT_AGREEMENT` | `false` | Set to 'true' to enable the Senate feed. By doing so YOU accept the eFD site's agreement on the statutory limits on obtaining and using the reports (shown by `insiderdesk doctor`). |
+| `SENATE_EFD_ACCEPT_AGREEMENT` | `false` | Set to 'true' to enable the Senate feed. By doing so YOU accept the eFD site's agreement on the statutory limits on obtaining and using the reports (shown by `insiderdesk senate-agreement`). |
 | `SENATE_EFD_AGREEMENT_SHA256` | `a28497d13861e886c61c800339d2956bc3cdcab9e3610e973f0c74952ba5a9d8` | Fingerprint of the agreement text your acceptance covers (default: the text as of 2026-12-13, printed in docs/SENATE_AGREEMENT.md). If the site changes its text the Senate feed switches itself off until you read the new text (`insiderdesk senate-agreement`) and set this to its fingerprint. |
 
 **Bot 1 - FORM 4 WATCH**
@@ -227,13 +234,15 @@ All settings are environment variables, read from the real environment first and
 
 | Setting | Default | What it does |
 |---|---|---|
-| `WHALE_TOP_N` | `50` | Track this many wallets from the top of the Polymarket profit leaderboard. |
-| `WHALE_LEADERBOARD_PERIOD` | `all` | Which profit leaderboard defines the top wallets: 'all' (all-time), 'month', 'week' or 'day'. Many all-time leaders no longer trade; the terminal shows how many tracked wallets are active. |
+| `WHALE_TOP_N` | `50` | Track this many wallets, taken in rank order from the Polymarket profit leaderboard after the two filters below. |
+| `WHALE_LEADERBOARD_PERIOD` | `all` | Which profit leaderboard ranks the wallets: 'all' (all-time), 'month', 'week' or 'day'. |
+| `WHALE_ACTIVE_DAYS` | `30` | Track only wallets that traded within this many days (most all-time leaders are dormant). 0 = no activity requirement. |
+| `WHALE_MIN_PROFIT_RATIO` | `0.02` | Skip wallets that earned less than this many dollars of profit per share traded (leaderboard profit divided by leaderboard volume). Accounts far below it earn spreads on huge volume, which is market making, not betting with a view. A heuristic, not a margin. 0 = keep everyone. |
 | `WHALE_POLL_SECONDS` | `60` | How often to pull recent trades for the tracked wallets. |
 | `WHALE_WINDOW_SECONDS` | `900` | Cluster window: wallets must buy the same outcome within this many seconds. |
 | `WHALE_MIN_WALLETS` | `3` | Fire when at least this many distinct tracked wallets buy the same outcome in the window. |
-| `WHALE_MIN_TRADE_USD` | `100` | Ignore fills smaller than this when counting a wallet into a cluster. |
-| `WHALE_LEADERBOARD_REFRESH_SECONDS` | `3600` | How often to refresh the top-N wallet list. |
+| `WHALE_MIN_TRADE_USD` | `100` | A wallet counts toward a cluster when its net buying of the outcome inside the window is at least this many dollars. |
+| `WHALE_LEADERBOARD_REFRESH_SECONDS` | `3600` | How often to rebuild the tracked wallet list. |
 
 **Bot 4 - CONVERGENCE**
 
@@ -253,7 +262,7 @@ All settings are environment variables, read from the real environment first and
 | Setting | Default | What it does |
 |---|---|---|
 | `PRICE_PROVIDER` | `yahoo` | 'yahoo' (keyless, unofficial quote API used only for context lines and the paper ledger) or 'none'. |
-| `POLYGON_RPC_URL` | *(empty)* | Optional Polygon JSON-RPC endpoint used to verify whale fills on-chain (treated as a secret: such addresses usually contain an API key). Empty = a keyless public endpoint. |
+| `POLYGON_RPC_URL` | *(empty)* | Polygon JSON-RPC endpoint used to confirm whale fills on-chain before an alert. Empty = a keyless public endpoint; 'none' = no confirmation. Treated as a secret: such addresses usually contain an API key. |
 | `PAPER_STAKE_USD` | `100` | Notional stake per alert in the paper ledger (it never places a real order). 0 = ledger off. |
 | `PAPER_HOLD_DAYS` | `90` | The paper ledger closes a stock position this many calendar days after entry. 0 = never close. |
 

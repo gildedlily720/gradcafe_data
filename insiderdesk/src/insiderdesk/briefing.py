@@ -183,27 +183,38 @@ def brief_whale_cluster(s: dict[str, Any]) -> list[str]:
     d = s.get("details") or {}
     wallets = d.get("wallets") or []
     n = int(d.get("wallet_count") or len(wallets))
-    shown = []
-    for w in sorted(wallets, key=lambda w: w.get("rank") or 10**9)[:5]:
-        label = esc(w.get("name")) if w.get("name") else short_address(w.get("address"))
-        shown.append(f"#{w.get('rank', '?')} {label}")
+    # Wallets are named by leaderboard rank and address only: profile names are never shown.
+    shown = [
+        f"#{w.get('rank', '?')} {short_address(w.get('address'))}"
+        for w in sorted(wallets, key=lambda w: w.get("rank") or 10**9)[:5]
+    ]
     more = n - len(shown)
     roster = ", ".join(shown) + (f" +{more} more" if more > 0 else "")
+    tracked = d.get("tracked_count")
+    who = f"{n} of the {int(tracked)} tracked wallets" if tracked else f"{n} tracked wallets"
+    who += f" in {duration(d.get('span_seconds'))}: {roster}"
+    against = d.get("opposing") or {}
+    if against.get("wallets"):
+        k = int(against["wallets"])
+        who += f" | {k} other tracked wallet{'' if k == 1 else 's'} went the other way ({usd(against.get('usd'))})"
     size = (
-        f"{usd(s.get('amount_usd'))} - {qty(s.get('quantity'))} shares @ {float(s['entry_price']):.3f} avg"
+        f"{usd(s.get('amount_usd'))} net buying - {qty(s.get('quantity'))} shares @ {float(s['entry_price']):.3f} avg"
         if s.get("entry_price") is not None
-        else usd(s.get("amount_usd"))
+        else f"{usd(s.get('amount_usd'))} net buying"
     )
     now = d.get("price_now") or {}
     if now.get("best_bid") is not None and now.get("best_ask") is not None:
         size += f"; now {float(now['best_bid']):.3f} bid / {float(now['best_ask']):.3f} ask"
     outcome = esc(d.get("outcome") or "?")
-    verify = _link(s.get("official_url"))
+    checked = (
+        "fills confirmed on chain" if d.get("onchain_verified") is True else "fills not confirmed on chain"
+    )
+    verify = f"{_link(s.get('official_url'))} ({checked})"
     if d.get("market_url"):
         verify += f" · market {_link(d['market_url'])}"
     return [
         f"**WHALE CLUSTER · BUY {outcome}** - {esc(s['subject_name'])} · score **{_score(s)}**/100",
-        f"WHO: {n} of the top-{d.get('tracked_count', 50)} wallets in {duration(d.get('span_seconds'))}: {roster}",
+        f"WHO: {who}",
         f"SIZE: {size}",
         f"WHY: {top_reasons(s.get('score_detail'))} | first fill {utc_stamp(s.get('event_time'))}, last {utc_stamp(s.get('published_at'))}",
         f"VERIFY: {verify}",

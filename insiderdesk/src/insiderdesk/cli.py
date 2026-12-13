@@ -876,7 +876,10 @@ async def _senate_agreement(settings: Settings) -> int:
     store = Store(settings.db_path)
     http = Http(settings, store)
     try:
-        agreement = await SenateEFD(http, settings, store).agreement()
+        efd = SenateEFD(http, settings, store)
+        was_on, was_off_because = efd.enabled()
+        agreement = await efd.agreement()
+        is_on, off_because = efd.enabled()
     except Exception as exc:
         out(f"could not read the agreement page: {type(exc).__name__}: {exc}")
         return 1
@@ -896,10 +899,15 @@ async def _senate_agreement(settings: Settings) -> int:
         out("it does NOT match SENATE_EFD_AGREEMENT_SHA256 in your settings: the site's text has changed.")
         out(f"after reading it, set SENATE_EFD_AGREEMENT_SHA256={agreement.sha256} to cover the new text.")
     out("")
-    if settings.senate_accept_agreement and matches:
+    if settings.senate_accept_agreement and matches and not is_on:
+        out(f"The Senate feed is OFF for now: {off_because}")
+    elif settings.senate_accept_agreement and matches:
         out(
             "SENATE_EFD_ACCEPT_AGREEMENT=true: the desk accepts this agreement on your behalf when it needs a session."
         )
+        if not was_on:
+            out(f"Until this check the feed was off: {was_off_because}")
+            out("The site answered normally just now, so the feed is on again.")
     elif settings.senate_accept_agreement:
         out("The Senate feed is OFF although SENATE_EFD_ACCEPT_AGREEMENT=true: your acceptance covered the")
         out("earlier text only. If you accept the text above as well, set the fingerprint shown above.")

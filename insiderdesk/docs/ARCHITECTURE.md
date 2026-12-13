@@ -197,34 +197,72 @@ The bot isolates sources from one another: a refusal by one chamber's site must 
 
 ### `whale_cluster` (WHALE TRACKER)
 
-One signal per cluster: at least `WHALE_MIN_WALLETS` distinct tracked wallets buying the same
-outcome of the same market inside `WHALE_WINDOW_SECONDS`.
+One signal per cluster: at least `WHALE_MIN_WALLETS` distinct tracked wallets that are **net
+buyers** of the same outcome of the same market inside `WHALE_WINDOW_SECONDS`.
+
+**Who is tracked.** The profit leaderboard of `WHALE_LEADERBOARD_PERIOD`, read in rank order,
+keeping the first `WHALE_TOP_N` wallets that (1) have traded at all (rows with zero volume are
+accounting artifacts), (2) earned at least `WHALE_MIN_PROFIT_RATIO` dollars per share traded
+(far below that is the profile of a market maker) and (3) made a trade in the last
+`WHALE_ACTIVE_DAYS` days. Wallets are stored by address and board rank; the profile name, picture
+and social handle the API returns are never stored or shown (`whales.name` stays empty).
+
+**Net buying.** Leaderboard wallets rarely sell: they reduce a position by buying the other
+outcome. So per wallet, inside the window: net shares = bought - sold - bought of the other
+outcome of the same market; net dollars = net shares x the wallet's average buy price. A wallet
+counts when its net shares are positive and its net dollars reach `WHALE_MIN_TRADE_USD`. A wallet
+that is net short of the outcome by at least that much is an **opposing** wallet.
+
+**Windows.** The first not-yet-clustered buy of an outcome opens a window of
+`WHALE_WINDOW_SECONDS`; the cluster exists when enough counting wallets are inside it. It stays
+open (recomputed on every run, the signal refreshed) until the window plus a two-minute margin for
+late rows has passed, then it is final. A fill belongs to at most one cluster.
+
+**History.** Fills that happened before the desk started watching a wallet (the first poll, or
+the first poll after a gap longer than the window) are context: stored, shown, never alerted. A
+cluster is history when the fill that completed it is.
 
 | Field | Value |
 | --- | --- |
-| `key`* | `"{condition_id}:{outcome_index}:{unix time of the first fill}"` |
+| `key`* | `"{condition_id}:{outcome_index}:{unix time of the fill that opened the window}"` |
 | `subject`* | market slug |
 | `subject_name`* | market question |
-| `actor`* | `"N of top-50 wallets"` |
+| `actor`* | `"N of T tracked wallets"` |
 | `direction`* | `buy` |
-| `amount_usd`* | combined dollars bought by the cluster wallets inside the window |
-| `quantity`* | combined outcome tokens |
-| `entry_price`* | volume-weighted average price paid (0-1) |
+| `amount_usd`* | combined net dollars of the counting wallets inside the window |
+| `quantity`* | combined net outcome tokens |
+| `entry_price`* | their dollar-weighted average buy price (0-1), fee excluded |
 | `event_time`* | time of the first fill, UTC ISO |
 | `published_at`* | time of the fill that completed the cluster, UTC ISO |
-| `official_url`* | block-explorer link to one of the fills' transactions |
+| `official_url`* | block-explorer link to the transaction of the first fill |
 
 `details`: `condition_id`*, `outcome`*, `outcome_index`*, `token_id`*, `market_url`*,
 `window_seconds`*, `first_trade_at`*, `last_trade_at`*, `span_seconds`*, `wallets`* (list of
-`{address, name, rank, pnl, usd, shares, avg_price, first_trade_at, tx_hash}`), `wallet_count`*,
-`tracked_count`*, `opposing`* (`{wallets, usd}`: tracked wallets that sold this outcome or bought
-another outcome of the market inside the window), `market`* (`{end_date, liquidity, volume, closed,
-...}`), `price_now` (`{best_bid, best_ask, mid, at}`), `onchain_verified` (bool or `None`),
-`tx_hashes`.
+`{address, name (always null), rank, list_rank, pnl, profit_ratio, usd, shares, avg_price,
+first_trade_at, tx_hash, taker}`: `rank` is the wallet's rank on Polymarket's board, `list_rank`
+its place among the tracked wallets, `taker` whether its largest fill took liquidity, known only
+when the chain confirmed it), `wallet_count`*, `tracked_count`*, `opposing`* (`{wallets, usd}`),
+`market`* (`{end_date, liquidity, volume, closed, neg_risk, version}`), `price_now` (`{best_bid,
+best_ask, mid, at}`), `onchain_verified`, `tx_hashes`, `board` (`{period, min_profit_ratio,
+active_days}`: the settings the tracked list was built with).
 
-Fill dispositions (`whale_trades.disposition`): `pm_not_buy`, `pm_dust` (below
-`WHALE_MIN_TRADE_USD`), `pm_excluded_market`, `pm_resolved`, `pm_no_cluster` (a qualifying buy that
-never became part of a cluster once its window had passed), or `kept` (part of a cluster).
+`onchain_verified`: `true` = every fill of the cluster was found in its transaction's receipt on
+Polygon with the same wallet, token, side and amounts; `null` = not checked (confirmation switched
+off, or the node did not answer); a cluster whose fills the chain **contradicts** is never
+emitted: its rows are recorded as `error`.
+
+Fill dispositions (`whale_trades.disposition` / `kill_reason`), exactly one per stored fill:
+
+| Fill | Disposition |
+| --- | --- |
+| a sell | `killed` / `pm_not_buy` (kept in the table: sells are needed for netting) |
+| a combination position | `killed` / `pm_excluded_market` |
+| a buy that is not part of any cluster | `killed` / `pm_no_cluster` |
+| a buy inside a cluster's window by a wallet that counts | `kept` |
+| a buy inside a cluster's window by a wallet whose net buying is below the minimum | `killed` / `pm_dust` |
+| a buy of a cluster rejected because its market is closed, resolved or not accepting orders | `killed` / `pm_resolved` |
+| a buy of a cluster rejected because its market is a recurring intraday market or ends within one window | `killed` / `pm_excluded_market` |
+| a fill the chain contradicts | `error` |
 
 ## CONVERGENCE and BRIEF
 

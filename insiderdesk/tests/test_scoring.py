@@ -291,6 +291,29 @@ def test_three_very_large_whales_pass(rubric):
     assert score.total == 87 and points(score, "rank") == 10
 
 
+def test_rank_bonus_counts_places_in_the_tracked_list_not_on_the_board(rubric):
+    """Dormant wallets and market makers are skipped, so a wallet ranked 27 on the board can be
+    the most profitable wallet the desk tracks. The bonus goes by its place in the tracked list."""
+    wallets = [wallet(27, 250_000), wallet(40, 200_000), wallet(188, 150_000)]
+    for place, w in enumerate(wallets, start=1):
+        w["list_rank"] = place
+    score = score_signal(as_row(whale_signal(wallets=wallets)), Evidence(), rubric)
+    assert points(score, "rank") == 10
+    reason = next(c.reason for c in score.components if c.code == "rank")
+    assert reason == "3 of the wallets are among the 10 most profitable tracked wallets"
+    # ... and a low place in the list earns nothing, whatever the board rank says.
+    wallets = [wallet(3, 250_000), wallet(7, 200_000), wallet(9, 150_000)]
+    for place, w in enumerate(wallets, start=11):
+        w["list_rank"] = place
+    score = score_signal(as_row(whale_signal(wallets=wallets)), Evidence(), rubric)
+    assert points(score, "rank") is None
+    # Records without a list place (older ones) fall back to the board rank; a bad value earns nothing.
+    wallets = [wallet(2, 250_000), wallet(30, 200_000), wallet(31, 150_000)]
+    assert points(score_signal(as_row(whale_signal(wallets=wallets)), Evidence(), rubric), "rank") == 5
+    wallets[0]["list_rank"] = "first"
+    assert points(score_signal(as_row(whale_signal(wallets=wallets)), Evidence(), rubric), "rank") is None
+
+
 def test_near_certain_outcome_is_not_information(rubric):
     score = score_signal(as_row(whale_signal(price=0.985)), Evidence(), rubric)
     assert points(score, "price_room") == -25 and not score.passed

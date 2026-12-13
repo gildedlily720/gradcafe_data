@@ -112,7 +112,7 @@ whale_cluster:
     - {min: 100000, points: 14}
     - {min: 25000, points: 8}
     - {min: 5000, points: 3}
-  rank:
+  rank:                         # wallets among the 10 most profitable of the tracked list
     one_top10: 5
     two_top10: 10
   price_room:                   # volume-weighted entry price of the outcome (0-1)

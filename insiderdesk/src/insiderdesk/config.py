@@ -43,7 +43,7 @@ ENV_VARS: dict[str, tuple[str, str]] = {
     "SENATE_EFD_ACCEPT_AGREEMENT": (
         "false",
         "Set to 'true' to enable the Senate feed. By doing so YOU accept the eFD site's agreement on the "
-        "statutory limits on obtaining and using the reports (shown by `insiderdesk doctor`).",
+        "statutory limits on obtaining and using the reports (shown by `insiderdesk senate-agreement`).",
     ),
     "SENATE_EFD_AGREEMENT_SHA256": (
         "a28497d13861e886c61c800339d2956bc3cdcab9e3610e973f0c74952ba5a9d8",
@@ -74,11 +74,25 @@ ENV_VARS: dict[str, tuple[str, str]] = {
         "On first start, load PTRs filed within this many days as context (no alerts).",
     ),
     # --- bot 3: WHALE TRACKER ---------------------------------------------------------------
-    "WHALE_TOP_N": ("50", "Track this many wallets from the top of the Polymarket profit leaderboard."),
+    "WHALE_TOP_N": (
+        "50",
+        "Track this many wallets, taken in rank order from the Polymarket profit leaderboard after the "
+        "two filters below.",
+    ),
     "WHALE_LEADERBOARD_PERIOD": (
         "all",
-        "Which profit leaderboard defines the top wallets: 'all' (all-time), 'month', 'week' or 'day'. "
-        "Many all-time leaders no longer trade; the terminal shows how many tracked wallets are active.",
+        "Which profit leaderboard ranks the wallets: 'all' (all-time), 'month', 'week' or 'day'.",
+    ),
+    "WHALE_ACTIVE_DAYS": (
+        "30",
+        "Track only wallets that traded within this many days (most all-time leaders are dormant). "
+        "0 = no activity requirement.",
+    ),
+    "WHALE_MIN_PROFIT_RATIO": (
+        "0.02",
+        "Skip wallets that earned less than this many dollars of profit per share traded (leaderboard "
+        "profit divided by leaderboard volume). Accounts far below it earn spreads on huge volume, "
+        "which is market making, not betting with a view. A heuristic, not a margin. 0 = keep everyone.",
     ),
     "WHALE_POLL_SECONDS": ("60", "How often to pull recent trades for the tracked wallets."),
     "WHALE_WINDOW_SECONDS": (
@@ -89,8 +103,12 @@ ENV_VARS: dict[str, tuple[str, str]] = {
         "3",
         "Fire when at least this many distinct tracked wallets buy the same outcome in the window.",
     ),
-    "WHALE_MIN_TRADE_USD": ("100", "Ignore fills smaller than this when counting a wallet into a cluster."),
-    "WHALE_LEADERBOARD_REFRESH_SECONDS": ("3600", "How often to refresh the top-N wallet list."),
+    "WHALE_MIN_TRADE_USD": (
+        "100",
+        "A wallet counts toward a cluster when its net buying of the outcome inside the window is at "
+        "least this many dollars.",
+    ),
+    "WHALE_LEADERBOARD_REFRESH_SECONDS": ("3600", "How often to rebuild the tracked wallet list."),
     # --- bot 4: CONVERGENCE -----------------------------------------------------------------
     "CONVERGENCE_THRESHOLD": ("80", "Signals scoring below this (0-100) die and are never briefed."),
     "INSIDERDESK_SCORING": ("", "Path to a scoring.yaml overriding the packaged rubric."),
@@ -106,8 +124,9 @@ ENV_VARS: dict[str, tuple[str, str]] = {
     ),
     "POLYGON_RPC_URL": (
         "",
-        "Optional Polygon JSON-RPC endpoint used to verify whale fills on-chain (treated as a secret: "
-        "such addresses usually contain an API key). Empty = a keyless public endpoint.",
+        "Polygon JSON-RPC endpoint used to confirm whale fills on-chain before an alert. Empty = a "
+        "keyless public endpoint; 'none' = no confirmation. Treated as a secret: such addresses "
+        "usually contain an API key.",
     ),
     "PAPER_STAKE_USD": (
         "100",
@@ -133,6 +152,7 @@ ENV_VARS: dict[str, tuple[str, str]] = {
 SENSITIVE = {"SEC_USER_AGENT", "DISCORD_WEBHOOK_URL", "POLYGON_RPC_URL"}
 WHALE_PERIODS = ("all", "month", "week", "day")
 _TRUE = {"1", "true", "yes", "on", "y"}
+_OFF = {"none", "off", "no", "false", "0"}
 
 # Placeholder values shown in .env.example for variables whose default is empty.
 _EXAMPLE_VALUES = {
@@ -277,6 +297,8 @@ class Settings:
     # bot 3
     whale_top_n: int = 50
     whale_leaderboard_period: str = "all"
+    whale_active_days: int = 30
+    whale_min_profit_ratio: float = 0.02
     whale_poll_seconds: float = 60.0
     whale_window_seconds: float = 900.0
     whale_min_wallets: int = 3
@@ -315,6 +337,7 @@ class Settings:
         period = text("WHALE_LEADERBOARD_PERIOD").lower() or "all"
         if period not in WHALE_PERIODS:
             raise ValueError(f"WHALE_LEADERBOARD_PERIOD={period!r} must be one of {', '.join(WHALE_PERIODS)}")
+        rpc = text("POLYGON_RPC_URL")
         threshold = _num(env, "CONVERGENCE_THRESHOLD", float, 0)
         if threshold > 100:
             raise ValueError("CONVERGENCE_THRESHOLD must be between 0 and 100")
@@ -334,6 +357,8 @@ class Settings:
             congress_backfill_days=_num(env, "CONGRESS_BACKFILL_DAYS", int, 0),
             whale_top_n=_num(env, "WHALE_TOP_N", int, 1),
             whale_leaderboard_period=period,
+            whale_active_days=_num(env, "WHALE_ACTIVE_DAYS", int, 0),
+            whale_min_profit_ratio=_num(env, "WHALE_MIN_PROFIT_RATIO", float, 0),
             whale_poll_seconds=_num(env, "WHALE_POLL_SECONDS", float, 10),
             whale_window_seconds=_num(env, "WHALE_WINDOW_SECONDS", float, 60),
             whale_min_wallets=_num(env, "WHALE_MIN_WALLETS", int, 2),
@@ -343,7 +368,7 @@ class Settings:
             scoring_path=Path(scoring).expanduser() if scoring else None,
             alert_max_age_hours=_num(env, "ALERT_MAX_AGE_HOURS", float, 0),
             price_provider=provider,
-            polygon_rpc_url=text("POLYGON_RPC_URL"),
+            polygon_rpc_url="none" if rpc.lower() in _OFF else rpc,
             paper_stake_usd=_num(env, "PAPER_STAKE_USD", float, 0),
             paper_hold_days=_num(env, "PAPER_HOLD_DAYS", int, 0),
             db_path=Path(db).expanduser() if db else PROJECT_DIR / "var" / "insiderdesk.db",
@@ -359,6 +384,13 @@ class Settings:
         """True when SEC_USER_AGENT looks like the 'Name contact@host' declaration SEC asks for."""
         ua = self.sec_user_agent
         return bool(ua) and "@" in ua and " " in ua.strip()
+
+    @property
+    def polygon_rpc_mode(self) -> str:
+        """``off`` (no on-chain confirmation), ``custom`` (the operator's endpoint) or ``default``."""
+        if self.polygon_rpc_url.strip().lower() in _OFF:
+            return "off"
+        return "custom" if self.polygon_rpc_url.strip() else "default"
 
     def public_view(self) -> dict[str, object]:
         """Configuration safe to show in logs, the CLI and the web UI: secrets are reduced to booleans."""
@@ -376,6 +408,8 @@ class Settings:
             "congress_backfill_days": self.congress_backfill_days,
             "whale_top_n": self.whale_top_n,
             "whale_leaderboard_period": self.whale_leaderboard_period,
+            "whale_active_days": self.whale_active_days,
+            "whale_min_profit_ratio": self.whale_min_profit_ratio,
             "whale_poll_seconds": self.whale_poll_seconds,
             "whale_window_seconds": self.whale_window_seconds,
             "whale_min_wallets": self.whale_min_wallets,
@@ -383,7 +417,7 @@ class Settings:
             "convergence_threshold": self.convergence_threshold,
             "alert_max_age_hours": self.alert_max_age_hours,
             "price_provider": self.price_provider,
-            "polygon_rpc_custom": bool(self.polygon_rpc_url),
+            "polygon_rpc": self.polygon_rpc_mode,
             "paper_stake_usd": self.paper_stake_usd,
             "paper_hold_days": self.paper_hold_days,
             "bots": list(self.bots),

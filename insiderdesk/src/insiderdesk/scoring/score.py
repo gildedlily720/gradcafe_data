@@ -297,6 +297,23 @@ def score_congress_trade(signal: dict[str, Any], evidence: Evidence, rubric: Rub
 
 
 # --- WHALE TRACKER ----------------------------------------------------------------------------------
+def _list_rank(wallet: dict[str, Any]) -> int | None:
+    """A wallet's place among the tracked wallets (1 = most profitable).
+
+    ``list_rank`` is that place. ``rank`` is the wallet's rank on Polymarket's own board, which is
+    the same number only while nobody above it was skipped as dormant or as a market maker; it is
+    the fallback for records that carry no ``list_rank``.
+    """
+    for key in ("list_rank", "rank"):
+        value = wallet.get(key)
+        if value is not None:
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
 def score_whale_cluster(signal: dict[str, Any], evidence: Evidence, rubric: Rubric) -> Score:
     r = rubric.whale_cluster
     d = signal.get("details") or {}
@@ -318,20 +335,24 @@ def score_whale_cluster(signal: dict[str, Any], evidence: Evidence, rubric: Rubr
     amount = float(signal.get("amount_usd") or 0.0)
     tier = _tier_min(r["size"], amount)
     if tier:
-        out.append(ScoreComponent("size", float(tier["points"]), f"{money(amount)} bought combined"))
+        out.append(ScoreComponent("size", float(tier["points"]), f"{money(amount)} net buying combined"))
 
-    top10 = sum(1 for w in wallets if w.get("rank") is not None and int(w["rank"]) <= 10)
+    top10 = sum(1 for w in wallets if _list_rank(w) is not None and _list_rank(w) <= 10)
     rank = r.get("rank") or {}
     if top10 >= 2:
         out.append(
             ScoreComponent(
-                "rank", float(rank.get("two_top10", 0)), f"{top10} of the wallets are in the top 10 by profit"
+                "rank",
+                float(rank.get("two_top10", 0)),
+                f"{top10} of the wallets are among the 10 most profitable tracked wallets",
             )
         )
     elif top10 == 1:
         out.append(
             ScoreComponent(
-                "rank", float(rank.get("one_top10", 0)), "one of the wallets is in the top 10 by profit"
+                "rank",
+                float(rank.get("one_top10", 0)),
+                "one of the wallets is among the 10 most profitable tracked wallets",
             )
         )
 
@@ -378,7 +399,7 @@ def score_whale_cluster(signal: dict[str, Any], evidence: Evidence, rubric: Rubr
             ScoreComponent(
                 "meaningful",
                 float(meaningful["points"]),
-                f"every wallet put in at least {money(meaningful['min_usd'])}",
+                f"every wallet is a net buyer of at least {money(meaningful['min_usd'])}",
             )
         )
 

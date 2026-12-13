@@ -283,7 +283,7 @@ class Http:
         # Addresses that are credentials in themselves never reach a log line or an error message.
         if settings.discord_webhook_url:
             remember_secret_url(settings.discord_webhook_url)
-        if settings.polygon_rpc_url:
+        if settings.polygon_rpc_mode == "custom":
             hide_urls_of(settings.polygon_rpc_url)
 
     async def aclose(self) -> None:

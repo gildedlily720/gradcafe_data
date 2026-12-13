@@ -116,28 +116,48 @@ def test_whale_brief_lists_wallets_by_rank_and_links_the_chain():
     lines = build_brief(scored(whale_signal(wallets=wallets))).split("\n")
     assert len(lines) == 5
     assert lines[0] == "**WHALE CLUSTER · BUY Yes** - Will the Fed cut rates in January? · score **86**/100"
+    # By rank and address only: a profile name is never shown, even if one reached the record.
     assert (
-        lines[1]
-        == "WHO: 4 of the top-50 wallets in 4m 00s: #3 Theo4, #14 0x0000...000e, #22 0x0000...0016, #41 0x0000...0029"
+        lines[1] == "WHO: 4 of the 50 tracked wallets in 4m 00s: "
+        "#3 0x0000...0003, #14 0x0000...000e, #22 0x0000...0016, #41 0x0000...0029"
     )
-    assert lines[2] == "SIZE: $120,000 - 218,181.82 shares @ 0.550 avg; now 0.550 bid / 0.560 ask"
+    assert "Theo4" not in "\n".join(lines)
+    assert lines[2] == "SIZE: $120,000 net buying - 218,181.82 shares @ 0.550 avg; now 0.550 bid / 0.560 ask"
     assert "first fill 2026-12-12 15:00:00 UTC, last 2026-12-12 15:04:00 UTC" in lines[3]
     assert lines[4].startswith("VERIFY: <https://polygonscan.com/tx/0x")
+    assert "> (fills confirmed on chain) · market <" in lines[4]
     assert lines[4].endswith("· market <https://polymarket.com/event/will-the-fed-cut-in-january>")
+
+
+def test_whale_brief_says_when_the_chain_did_not_confirm_the_fills():
+    for verdict in (None, False, "yes"):  # only a literal True counts as confirmed
+        line = build_brief(scored(whale_signal(onchain_verified=verdict))).split("\n")[4]
+        assert "(fills not confirmed on chain)" in line
+
+
+def test_whale_brief_names_the_wallets_that_went_the_other_way():
+    line = build_brief(scored(whale_signal(opposing=2))).split("\n")[1]
+    assert line.endswith("| 2 other tracked wallets went the other way ($10,000)")
+    line = build_brief(scored(whale_signal(opposing=1))).split("\n")[1]
+    assert line.endswith("| 1 other tracked wallet went the other way ($5,000)")
+    assert "other way" not in build_brief(scored(whale_signal())).split("\n")[1]
 
 
 def test_whale_brief_truncates_a_long_roster():
     wallets = [wallet(i, 20_000) for i in range(1, 9)]
     line = build_brief(scored(whale_signal(wallets=wallets))).split("\n")[1]
-    assert line.startswith("WHO: 8 of the top-50 wallets") and line.endswith("+3 more")
+    assert line.startswith("WHO: 8 of the 50 tracked wallets") and line.endswith("+3 more")
+    line = build_brief(scored(whale_signal(wallets=wallets, tracked_count=None))).split("\n")[1]
+    assert line.startswith("WHO: 8 tracked wallets in ")
 
 
 def test_outside_text_cannot_ping_or_format():
     hostile = whale_signal()
     hostile.subject_name = "Will @everyone **panic** by [Friday](https://evil.example)?\nSecond line"
-    hostile.details["outcome"] = "`Yes`"
-    hostile.details["wallets"][0]["name"] = "<@&123456> ~~whale~~"
+    hostile.details["outcome"] = "`Yes` <@&123456>"
+    hostile.details["wallets"][0]["name"] = "<@&999> ~~whale~~"
     text = build_brief(scored(hostile))
+    assert "999" not in text and "whale~~" not in text  # wallet names are not part of a brief at all
     assert len(text.split("\n")) == 5
     assert "@everyone" not in text and "@\u200beveryone" in text
     assert "\\*\\*panic\\*\\*" in text and "\\[Friday\\]" in text and "\\`Yes\\`" in text
