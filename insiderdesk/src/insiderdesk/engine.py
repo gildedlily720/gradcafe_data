@@ -86,7 +86,8 @@ class DeskLock:
 
     def __init__(self, db_path: str | Path):
         self.db = Path(db_path)
-        # Beside the file itself: SQLite follows a symbolic link, and so must the lock.
+        # Beside the file itself: SQLite follows a symbolic link, and so must the lock. A hard link
+        # is another path to the same file and gets its own lock: that case is not detected.
         self.path = Path(f"{os.path.realpath(self.db)}.lock")
         self._fd: int | None = None
 

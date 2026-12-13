@@ -130,7 +130,11 @@ function update(li, s, axis) {
   }
   const extra = [];
   if (all && isNum(all.negative) && all.negative > 0) {
-    extra.push(`${int(all.negative)} ${all.negative === 1 ? "row is" : "rows are"} dated after their own report (an error in the source document) and left out.`);
+    const one = all.negative === 1;
+    extra.push(
+      `${int(all.negative)} ${one ? "row is" : "rows are"} dated after ${one ? "its" : "their"} own report ` +
+        "(an error in the source document) and left out.",
+    );
   }
   if (all && isNum(all.amended_left_out) && all.amended_left_out > 0) {
     const one = all.amended_left_out === 1;

@@ -1307,6 +1307,60 @@ async function recoversAfterOutage(page) {
   assert(after.rows > 0, "the tape is empty after the desk came back");
 }
 
+// --- 13. a source whose dated rows are all left out ----------------------------------------------
+async function lagNoneCounted(browser) {
+  const { context, page } = await newPage(browser, "lag, none counted");
+  await page.route(
+    (url) => url.origin === BASE && url.pathname === "/api/overview",
+    async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      for (const src of data.sources || []) {
+        if (src && src.key === "house_ptr") src.lag_days = { n: 0, negative: 1, amended_left_out: 2, limit_days: 45 };
+        if (src && src.key === "senate_ptr") src.lag_days = null;
+      }
+      await route.fulfill({ response, json: data });
+    },
+  );
+  try {
+    await openDesk(page);
+    await page.waitForFunction(
+      () => document.querySelector('#laglist li[data-source="house_ptr"] .lag-unit')?.textContent === "none counted",
+      null,
+      { timeout: 10000 },
+    );
+    const seen = await page.evaluate(() => {
+      const read = (key) => {
+        const li = document.querySelector(`#laglist li[data-source="${key}"]`);
+        const vis = li.querySelector(".lag-vis");
+        return {
+          empty: li.classList.contains("is-empty"),
+          big: li.querySelector(".lag-big").textContent,
+          unit: li.querySelector(".lag-unit").textContent,
+          n: li.querySelector(".lag-n").textContent,
+          stats: li.querySelector(".lag-stats").textContent,
+          over: li.querySelector(".lag-over").hidden,
+          strip: li.querySelector(".lag-strip").childElementCount,
+          vis: vis.hidden ? "" : vis.textContent,
+          text: li.textContent,
+        };
+      };
+      return { house: read("house_ptr"), senate: read("senate_ptr"), form4: read("form4") };
+    });
+    const { house, senate, form4 } = seen;
+    assert(house.empty && house.big === "—" && house.n === "", `the House lag reads "${house.big}" "${house.n}"`);
+    assert(!house.stats && house.over && house.strip === 0, "the House lag draws figures it does not have");
+    assert(house.vis.includes("1 row is dated after its own report"), `the House notes read "${house.vis}"`);
+    assert(house.vis.includes("2 rows from amended reports or their originals are left out"), `the House notes read "${house.vis}"`);
+    assert(senate.unit === "no dated trades yet" && senate.big === "—", `the Senate lag reads "${senate.big} ${senate.unit}"`);
+    assert(!form4.empty && form4.unit.endsWith("median"), `the Form 4 lag reads "${form4.unit}"`);
+    const raw = [house.text, senate.text].find((text) => RAW_VALUE.test(text));
+    assert(!raw, `a missing value leaks into the lag panel: "${raw}"`);
+  } finally {
+    await context.close();
+  }
+}
+
 // --- run -----------------------------------------------------------------------------------------
 console.log(`insiderdesk terminal, end to end, against ${BASE}`);
 const { chromium } = loadPlaywright();
@@ -1338,6 +1392,7 @@ try {
     await check("on a phone the page never scrolls sideways and the scrollers let the page move", () =>
       phoneFitsAndScrolls(browser),
     );
+    await check("a source whose dated rows are all left out says none were counted, and why", () => lagNoneCounted(browser));
     await onDesk("an API outage shows stale, then offline, and the page recovers on its own", recoversAfterOutage);
   }
   await context.close();

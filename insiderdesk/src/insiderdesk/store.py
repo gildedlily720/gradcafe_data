@@ -1793,13 +1793,15 @@ class Store:
         if since:
             sql += " AND f.published_at >= ?"
             params.append(since)
-        dates: dict[Any, date | None] = {}
+        dates: dict[str, date | None] = {}
         filing_days: dict[str, date | None] = {}
         payloads: dict[int, dict[str, Any]] = {}
 
-        def day(value: Any) -> date | None:  # parse_date, once per distinct value
+        def day(value: Any) -> date | None:  # parse_date, once per distinct string
+            if not isinstance(value, str):  # also a list or object a payload could carry
+                return None
             if value not in dates:
-                dates[value] = parse_date(value) if isinstance(value, str) else None
+                dates[value] = parse_date(value)
             return dates[value]
 
         def filed_on(payload: dict[str, Any], stamp: str) -> date | None:

@@ -190,7 +190,7 @@ tested offline against the records captured then. How far the live checks went d
 
 | Command | What it does |
 |---|---|
-| `insiderdesk run` | open the desk: all bots plus the terminal (`--no-web`, `--bots form4,congress`, `--port`). One desk per database: a second `run` or `once` on the same file, by any path or link to it, refuses to start. A loop that fails is retried after a back-off; if one stops for good the process exits non-zero so systemd or Docker restarts it |
+| `insiderdesk run` | open the desk: all bots plus the terminal (`--no-web`, `--bots form4,congress`, `--port`). One desk per database: a second `run` or `once` on the same file, by any path or symbolic link to it, refuses to start (a hard link to the file is not recognised). A loop that fails is retried after a back-off; if one stops for good the process exits non-zero so systemd or Docker restarts it |
 | `insiderdesk once` | one pass of every bot, then exit; for cron or CI (`--strict`, `--json`) |
 | `insiderdesk serve` | the terminal only, as a read-only view of an existing desk's database (safe beside a running desk); a path with no database is refused, not created, and so is a database written by an earlier version, which serve cannot bring up to date: it says how to |
 | `insiderdesk demo` | the terminal on fictional sample records; no network, nothing is sent |

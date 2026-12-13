@@ -487,6 +487,18 @@ def test_lag_uses_the_eastern_filing_day_and_reports_late_and_impossible_rows(st
     assert (stats["limit_days"], stats["over_limit"], stats["over_limit_pct"]) == (45, 1, 33.3)
 
 
+@pytest.mark.parametrize("filing_date", [[], {}, ["2026-12-05"], 20261205, None, "not a date"])
+def test_a_filing_date_that_is_not_a_date_string_falls_back_to_the_published_day(store: Store, filing_date):
+    store.save_filing(
+        Filing(source=SRC_HOUSE, ext_id="1", url="u", actor="Rep X", disposition=KEPT, form_type="PTR",
+               published_at="2026-12-11T15:00:00Z", payload={"filing_date": filing_date},
+               transactions=[Transaction(seq=0, tx_code="purchase", direction=DIR_BUY, disposition=KEPT,
+                                         ticker="ACME", tx_date="2026-12-01")])
+    )  # fmt: skip
+    stats = store.lag_stats(SRC_HOUSE, limit_days=45)
+    assert (stats["n"], stats["median"], stats["over_limit"]) == (1, 10, 0)
+
+
 def test_the_median_is_exact_and_the_percentile_is_an_observed_value(store: Store):
     def ptr(ext, tx_date):
         return Filing(source=SRC_HOUSE, ext_id=ext, url="u", actor="Rep X", disposition=KEPT, form_type="PTR",
