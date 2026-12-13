@@ -1604,7 +1604,7 @@ button.open:hover {
 }
 
 .src-table thead th:nth-child(5) {
-  width: 5.5rem;
+  width: 5.75rem; /* fits "Unreadable" in the bold header face */
 }
 
 .src-table thead th:nth-child(6) {
