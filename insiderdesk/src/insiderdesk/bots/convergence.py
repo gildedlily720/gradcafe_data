@@ -7,14 +7,17 @@ Scores every signal that survived a source bot's hard filter (0-100, rubric in
   counted as an error and never briefed; scored again when its bot refreshes it or new evidence
   flags it
 * below the threshold            -> killed (``score_below_threshold``)
-* published too long ago, or loaded as startup context -> killed (``stale_at_first_sight``)
+* published too long ago, or loaded as startup context -> killed (``stale_at_first_sight``); a
+  duplicate held back while it was news stays suppressed when it is re-scored as old news
 * same subject already briefed inside the cool-down (counted from when the signal was first
   recorded) and not materially stronger, or a stronger signal on the same subject passing too
-  -> suppressed (``duplicate_recent_alert``)
+  -> suppressed (``duplicate_recent_alert``). A brief not sent yet is measured at the score it will
+  go out with: its signal's current one.
 * otherwise                      -> passed, and BRIEF picks it up
 
 A briefed signal keeps its alert when it is re-scored, except when the brief has not gone out yet
-and the signal no longer passes (a veto, say): that alert is withdrawn and the signal killed.
+and the signal no longer passes (a veto, say): that alert is withdrawn and the signal killed. The
+duplicates it held back are then scored in the same pass, against any newcomer on the subject.
 
 The score, its components and the evidence used are stored with the signal, so the terminal can
 always show *why* something lived or died.
@@ -33,6 +36,7 @@ from ..scoring.score import VETO_CODES
 from ..store import (
     ALERT_DELIVERED,
     ALERT_GIVEN_UP,
+    ALERT_PENDING,
     ALERT_WITHDRAWN,
     SIG_BRIEFED,
     SIG_KILLED,
@@ -139,6 +143,8 @@ class Convergence(Bot):
                     return SIG_BRIEFED, None  # keep the alert, just refresh the stored score
                 return SIG_KILLED, "score_below_threshold"  # not sent yet: the pass withdraws it
         if self._is_stale(signal):
+            if signal.get("status") == SIG_SUPPRESSED:  # held back while it was news: it stays so
+                return SIG_SUPPRESSED, signal.get("kill_reason") or DUPLICATE
             return SIG_KILLED, "stale_at_first_sight"
         if not score.passed:
             return SIG_KILLED, "score_below_threshold"
@@ -155,19 +161,22 @@ class Convergence(Bot):
         self.store.execute("UPDATE signals SET rescore = 0, status = ?, kill_reason = ? WHERE id = ?",
                            (SIG_KILLED, "score_error", signal["id"]))  # fmt: skip
 
-    def _settle_alert(self, verdict: _Verdict) -> None:
+    def _settle_alert(self, verdict: _Verdict) -> bool:
         """A briefed signal was re-scored. A brief not sent yet is withdrawn once the signal fails,
-        and the duplicates it held back are scored again; a sent brief cannot be recalled, so its
-        alert only records what became of the signal."""
+        and the duplicates it held back are re-opened (True is returned); a sent brief cannot be
+        recalled, so its alert only records what became of the signal."""
         signal = verdict.signal
         alert = self.store.alert_for_signal(signal["id"])
         if alert is None:
-            return
+            return False
         why = unbriefable(verdict.score.to_dict())
         if verdict.status == SIG_KILLED:
-            if self.store.withdraw_alert(alert["id"], f"withdrawn before it was sent: re-scored and {why}"):
-                self.store.reopen_suppressed(signal["kind"], signal["subject"], exclude_id=signal["id"])
-        elif alert["status"] == ALERT_DELIVERED:
+            return self.store.withdraw_alert(
+                alert["id"],
+                f"withdrawn before it was sent: re-scored and {why}",
+                cooldown_hours=self.rubric.alert_cooldown_hours,
+            )
+        if alert["status"] == ALERT_DELIVERED:
             note = (
                 f"re-scored after the brief was sent and {why}; a sent brief cannot be recalled"
                 if why
@@ -175,19 +184,41 @@ class Convergence(Bot):
             )
             if note != alert.get("status_reason"):
                 self.store.note_alert(alert["id"], note)
+        return False
 
-    def _held_back(self, kind: str, subject: str, signal_id: int, total: float, first_seen: Any) -> bool:
+    def _held_back(
+        self,
+        kind: str,
+        subject: str,
+        signal_id: int,
+        total: float,
+        first_seen: Any,
+        current: dict[int, float],
+    ) -> bool:
         """Whether the subject's latest brief (not withdrawn or given up) holds a signal back as its
         duplicate: it was written less than ``alert_cooldown_hours`` before the signal was first
         recorded, or since, and the signal does not beat it by ``realert_min_gain``. The cool-down
         is counted from the signal's first record, not from this scoring, so a duplicate is still
-        one when a later filing sends it back to be scored after the cool-down has run out."""
+        one when a later filing sends it back to be scored after the cool-down has run out.
+
+        A sent brief is measured at the score it went out with. One not sent yet goes out at its
+        signal's score as it stands (BRIEF rebuilds it before each attempt), so that score counts:
+        ``current`` (this pass's scores, by signal id), else the stored one."""
         now = self.ctx.now()
         start = min(parse_iso(first_seen) or now, now) - timedelta(hours=self.rubric.alert_cooldown_hours)
         last = self.store.last_alert_for_subject(kind, subject, since=iso(start))
         if last is None or int(last["signal_id"]) == signal_id:
             return False
-        return total < float(last["score"]) + self.rubric.realert_min_gain
+        held = float(last["score"])
+        if last["status"] == ALERT_PENDING:
+            briefed = int(last["signal_id"])
+            if briefed in current:
+                held = current[briefed]
+            else:
+                stored = self.store.get_signal(briefed)
+                if stored is not None and stored.get("score") is not None:
+                    held = float(stored["score"])
+        return total < held + self.rubric.realert_min_gain
 
     def _one_per_subject(self, verdicts: list[_Verdict], stats: RunStats) -> None:
         """One brief per subject inside the cool-down: the strongest signal's.
@@ -198,6 +229,7 @@ class Convergence(Bot):
         out. Every other one is suppressed as a duplicate.
         """
         in_pass = {int(v.signal["id"]) for v in verdicts}
+        current = {int(v.signal["id"]): float(v.score.total) for v in verdicts}
         subjects: dict[tuple[str, str], list[_Verdict]] = {}
         for v in verdicts:
             if v.status == SIG_PASSED:
@@ -217,7 +249,7 @@ class Convergence(Bot):
             free = [
                 (total, sid)
                 for total, sid, first in contenders
-                if not self._held_back(kind, subject, sid, total, first)
+                if not self._held_back(kind, subject, sid, total, first, current)
             ]
             keep = min(free, key=lambda c: (-c[0], c[1]))[1] if free else None
             for v in passing:
@@ -230,27 +262,43 @@ class Convergence(Bot):
                     stats.kill_reasons[DUPLICATE] = stats.kill_reasons.get(DUPLICATE, 0) + 1
 
     # -- the pass ----------------------------------------------------------------------------------
+    def _score(self, signal: dict[str, Any], stats: RunStats) -> _Verdict | None:
+        try:
+            cluster_min = float(self.rubric.insider_buy.get("cluster_min_usd", 25_000))
+            evidence = gather(signal, self.store, self.settings, cluster_min_usd=cluster_min)
+            score = score_signal(signal, evidence, self.rubric)
+            score.evidence = evidence_summary(evidence)
+            status, reason = self.decide(signal, score)
+        except Exception:
+            # One malformed signal must not block the queue: park it and keep going.
+            self.log.exception("could not score signal %s (%s)", signal.get("id"), signal.get("kind"))
+            stats.errors += 1
+            self._park(signal)
+            return None
+        return _Verdict(signal, score, status, reason)
+
     async def run_once(self) -> RunStats:
         stats = RunStats()
-        cluster_min = float(self.rubric.insider_buy.get("cluster_min_usd", 25_000))
         verdicts: list[_Verdict] = []
         for signal in self.store.signals_to_score():
-            try:
-                evidence = gather(signal, self.store, self.settings, cluster_min_usd=cluster_min)
-                score = score_signal(signal, evidence, self.rubric)
-                score.evidence = evidence_summary(evidence)
-                status, reason = self.decide(signal, score)
-            except Exception:
-                # One malformed signal must not block the queue: park it and keep going.
-                self.log.exception("could not score signal %s (%s)", signal.get("id"), signal.get("kind"))
-                stats.errors += 1
-                self._park(signal)
-                continue
-            verdicts.append(_Verdict(signal, score, status, reason))
-        # Alerts first, so that a withdrawn one no longer holds back its subject in this same pass.
+            verdict = self._score(signal, stats)
+            if verdict is not None:
+                verdicts.append(verdict)
+        # Alerts first, so that a withdrawn one no longer holds back its subject in this same pass,
+        # and the duplicates it held back are scored now, against any newcomer on the subject.
+        reopened: set[tuple[str, str]] = set()
         for verdict in verdicts:
-            if verdict.signal.get("status") == SIG_BRIEFED:
-                self._settle_alert(verdict)
+            if verdict.signal.get("status") == SIG_BRIEFED and self._settle_alert(verdict):
+                reopened.add((verdict.signal["kind"], verdict.signal["subject"]))
+        scored = {int(v.signal["id"]) for v in verdicts}
+        for kind, subject in sorted(reopened):
+            for signal in self.store.signals(
+                status=SIG_SUPPRESSED, kind=kind, subject=subject, include_backfill=False
+            ):
+                if signal["rescore"] and int(signal["id"]) not in scored:
+                    verdict = self._score(signal, stats)
+                    if verdict is not None:
+                        verdicts.append(verdict)
         self._one_per_subject(verdicts, stats)
         for verdict in verdicts:
             status, reason = verdict.status, verdict.reason

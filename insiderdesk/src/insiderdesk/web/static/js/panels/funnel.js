@@ -1,7 +1,7 @@
 // 01 The funnel: records scanned -> killed as noise -> kept -> candidates scored -> passed the
-// threshold -> briefs sent, for the chosen window, every number as /api/overview gives it. The
-// one count the overview lacks, candidates that could not be scored, is taken from the signals
-// list, with the same window rule.
+// threshold -> briefs written (and what became of them), for the chosen window, every number as
+// /api/overview gives it. The one count the overview lacks, candidates that could not be scored, is
+// taken from the signals list, with the same window rule.
 
 import { byId, fill, h, jumpLink, reconcile, setText } from "../dom.js";
 import { etStamp, int, isNum, pct, share } from "../format.js";
@@ -56,6 +56,9 @@ export function stages(overview, signalList, since) {
     candidatesKilled: n(sig.killed) - unscorable,
     briefs: n(alerts.total),
     delivered: n(alerts.delivered),
+    waitingToSend: n(alerts.pending),
+    givenUp: n(alerts.given_up),
+    withdrawn: n(alerts.withdrawn),
   };
 }
 
@@ -95,11 +98,14 @@ export function render(overview, ctx) {
     passedNotes.length ? passedNotes.join(", ") : `none scored ${int(ctx.threshold())} or more`,
   );
   setText(byId("st-briefs"), int(s.briefs));
-  const undelivered = s.briefs - s.delivered;
-  setText(
-    byId("st-briefs-sub"),
-    s.briefs ? `${int(s.delivered)} delivered` + (undelivered ? `, ${int(undelivered)} not delivered` : "") : "none sent",
-  );
+  // What became of the briefs not delivered: still being tried, given up, or withdrawn (taken back
+  // before they went out). None of them reached a reader.
+  const unsent = [
+    s.waitingToSend ? `${int(s.waitingToSend)} waiting` : "",
+    s.givenUp ? `${int(s.givenUp)} given up` : "",
+    s.withdrawn ? `${int(s.withdrawn)} withdrawn` : "",
+  ].filter(Boolean);
+  setText(byId("st-briefs-sub"), s.briefs ? [`${int(s.delivered)} delivered`, ...unsent].join(", ") : "none sent");
   byId("stages").classList.toggle("is-empty", s.scanned === 0);
 
   segmented("records", s.scanned, [

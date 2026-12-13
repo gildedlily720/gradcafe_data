@@ -212,14 +212,16 @@ def _desk_busy(exc: Exception) -> int:
     return 2
 
 
-def _sample_desk(engine: Any, settings: Settings) -> bool:
+def _sample_desk(
+    store: Any, settings: Settings, harm: str = "A desk on it would score and brief made-up records."
+) -> bool:
     """True, after saying why, when the database holds the fictional sample desk."""
     from .store import KV_SAMPLE_DESK
 
-    if engine.store.kv_get(KV_SAMPLE_DESK) is None:
+    if store.kv_get(KV_SAMPLE_DESK) is None:
         return False
     out(f"{settings.db_path} holds the fictional sample desk written by `insiderdesk demo --keep`.")
-    out("A desk on it would score and brief made-up records. Point --db or INSIDERDESK_DB at another file.")
+    out(f"{harm} Point --db or INSIDERDESK_DB at another file.")
     return True
 
 
@@ -256,7 +258,7 @@ async def _open_desk(settings: Settings, bot_names: list[str] | None, *, web: bo
         if sock is not None:
             sock.close()
         raise
-    if _sample_desk(engine, settings):
+    if _sample_desk(engine.store, settings):
         await engine.aclose()
         if sock is not None:
             sock.close()
@@ -346,7 +348,7 @@ async def _once(settings: Settings, bot_names: list[str] | None, *, strict: bool
         engine = Engine(settings, bot_names=bot_names)
         try:
             lock.acquire()  # a new database: its folder exists now
-            if _sample_desk(engine, settings):
+            if _sample_desk(engine.store, settings):
                 return 2
             results = await engine.run_cycle()
             ledger = engine.ledger_state.get("last")
@@ -717,11 +719,14 @@ def cmd_stats(args: argparse.Namespace) -> int:
         + (f" ({pct}%)" if pct is not None else "")
         + f" · kept {funnel['kept']:,} · unreadable {funnel['unparsed']:,} · errors {funnel['errors']:,}"
     )
-    sig = funnel["signals"]
+    sig, alerts = funnel["signals"], funnel["alerts"]
     waiting = f" · not yet scored {sig['new']:,}" if sig.get("new") else ""
+    # A withdrawn brief was taken back before it went out; the rest were to be sent.
+    unsent = [f"{alerts[k]:,} {label}" for k, label in UNSENT if alerts.get(k)]
     out(
         f"candidates {sig['total']:,} · killed {sig.get('killed', 0):,}{waiting} · passed {sig.get('passed', 0) + sig.get('briefed', 0):,}"
-        f" · suppressed duplicates {sig.get('suppressed', 0):,} · briefs sent {funnel['alerts']['delivered']:,} of {funnel['alerts']['total']:,}"
+        f" · suppressed duplicates {sig.get('suppressed', 0):,} · briefs sent {alerts['delivered']:,} of {alerts['total'] - alerts['withdrawn']:,}"
+        + (f" ({', '.join(unsent)})" if unsent else "")
     )
     if killed_as:
         out(f"killed candidates: {killed_as}")
@@ -827,6 +832,9 @@ def cmd_signals(args: argparse.Namespace) -> int:
     out("")
     out("`insiderdesk explain <id>` shows the full score and the evidence behind it.")
     return 0
+
+
+UNSENT = (("pending", "waiting"), ("given_up", "given up"), ("withdrawn", "withdrawn"))
 
 
 def _undelivered(a: dict[str, Any]) -> str:
@@ -962,10 +970,16 @@ def cmd_explain(args: argparse.Namespace) -> int:
                 right=(0, 5, 6, 7),
             )
         )
-    if data.get("alert"):
+    alert = data.get("alert")
+    if alert:
         out("")
-        out("brief")
-        for line in data["alert"]["lines"]:
+        if alert.get("delivered_at"):
+            state = f"sent via {flat(alert['channel'])} at {flat(alert['delivered_at'])}"
+            state += f"; {flat(alert['status_reason'])}" if alert.get("status_reason") else ""
+        else:
+            state = _undelivered(alert)
+        out(f"brief · {state}")
+        for line in alert["lines"]:
             out(f"  {flat(line)}")
     return 0
 
@@ -974,11 +988,13 @@ def cmd_paper(args: argparse.Namespace) -> int:
     from .web.app import paper
 
     settings = load_settings(args)
-    if args.refresh:
-        setup_logging("WARNING")
-        asyncio.run(_refresh_ledger(settings))
     store = _open_store(settings)
     try:
+        if args.refresh:
+            if _sample_desk(store, settings, "A refresh would look up real prices for made-up positions."):
+                return 2
+            setup_logging("WARNING")
+            asyncio.run(_refresh_ledger(settings))
         data = paper(store, settings)
     finally:
         store.close()
@@ -987,10 +1003,10 @@ def cmd_paper(args: argparse.Namespace) -> int:
         return 0
     s = data["summary"]
     out(
-        f"paper ledger - {usd(data['stake_usd'])} hypothetical stake per alert, stocks held {data['hold_days']} days. No real orders, ever."
+        f"paper ledger - {usd(data['stake_usd'])} hypothetical stake per delivered brief, stocks held {data['hold_days']} days. No real orders, ever."
     )
     if not s["positions"]:
-        out("no alerts yet, so no positions.")
+        out("no delivered briefs yet, so no positions.")
         return 0
     out(
         f"{s['positions']} alerts: {s['open']} open, {s['closed']} closed, {s['pending']} waiting for an entry price, {s['skipped']} not tracked"
@@ -1283,7 +1299,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_explain)
 
     p = sub.add_parser(
-        "paper", parents=[common, as_json], help="the paper ledger: a hypothetical stake on every alert"
+        "paper",
+        parents=[common, as_json],
+        help="the paper ledger: a hypothetical stake on every delivered brief",
     )
     p.add_argument("--refresh", action="store_true", help="fetch prices and update the ledger first")
     p.set_defaults(func=cmd_paper)

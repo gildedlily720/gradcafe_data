@@ -3,8 +3,10 @@ are never alerted; one subject is not alerted twice inside the cool-down."""
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import respx
 
 from factories import ARMED_SERVICES_MATCH, congress_signal, form4_filing, insider_signal, whale_signal
@@ -23,6 +25,7 @@ from insiderdesk.timeutil import iso, utcnow
 from sec_helpers import FakeSec, Listed, ownership_xml, submissions_doc, utc
 
 NOW = datetime(2026, 12, 10, 22, 0, tzinfo=timezone.utc)  # an hour after the default insider filing
+WEBHOOK = "https://discord.com/api/webhooks/123456789012345678/abcDEF_ghi-JKL.mno"
 
 
 def make(settings, store, now=NOW):
@@ -472,3 +475,93 @@ def test_a_chosen_signal_that_cannot_be_briefed_hands_over_to_the_next(settings,
     score_all(bot)  # the sibling held back for it is decided again, now without it
     assert store.get_signal(weaker)["status"] == SIG_PASSED
     assert brief_and_book(bot) == 1 and only_alert(store)["signal_id"] == weaker
+
+
+def resized(xml: str, shares: int, after: int) -> str:
+    """The CEO or CFO filing above for a purchase of ``shares`` shares, ``after`` held once it settled."""
+    for old, new in (("10000", shares), ("10200", shares), ("110000", after), ("60200", after)):
+        xml = xml.replace(f"<value>{old}</value>", f"<value>{new}</value>")
+    return xml
+
+
+def test_a_cluster_completed_while_the_first_brief_waits_for_discord_gives_one_brief(
+    settings, store, monkeypatch
+):
+    """Discord is down when the CEO's larger purchase passes alone (90): its brief waits. The CFO then
+    files, and in one pass the CEO is re-scored to 100 on the cluster and the CFO scores 100. The CFO
+    is measured against the score the waiting brief will go out with (100), not the 90 it was
+    written with, so the reader gets one brief at 100, not two."""
+    settings.discord_webhook_url = WEBHOOK
+    ceo = Listed("0000999001-26-000010", resized(CEO_XML, 40_000, 140_000), utc("2026-12-10T21:05:00Z"))
+    cfo = Listed("0000999001-26-000011", resized(CFO_XML, 80_000, 130_000), utc("2026-12-10T22:10:00Z"))
+    with respx.mock(assert_all_called=False) as router:
+        route = router.post(WEBHOOK).mock(return_value=httpx.Response(503, text="down"))
+        desk = EdgarDesk(settings, store, router, "2026-12-10T21:30:00Z")
+        monkeypatch.setattr(store_module, "_now", lambda: iso(desk.now))
+        desk.publish(ceo)
+        desk.cycle()
+        assert (desk.signal(ceo)["score"], only_alert(store)["status"]) == (90, "pending")
+        desk.publish(cfo)
+        desk.cycle("2026-12-10T22:30:00Z")
+        route.mock(return_value=httpx.Response(204))
+        desk.cycle("2026-12-10T23:30:00Z")
+    assert (desk.signal(ceo)["score"], desk.signal(cfo)["score"]) == (100, 100)
+    assert (desk.signal(cfo)["status"], desk.signal(cfo)["kill_reason"]) == (
+        SIG_SUPPRESSED,
+        "duplicate_recent_alert",
+    )
+    sent = [json.loads(c.request.content)["content"] for c in route.calls if c.response.status_code == 204]
+    assert len(sent) == 1 and "score **100**/100" in sent[0]
+    assert only_alert(store)["status"] == "delivered" and len(store.paper_positions()) == 1
+
+
+def test_a_withdrawn_brief_lets_the_duplicate_it_held_back_compete_in_the_same_pass(settings, store):
+    """A brief not sent yet is withdrawn (a correction vetoes its signal) in the pass in which a weaker
+    filing on the subject arrives. The stronger duplicate the brief held back is scored in that same
+    pass, so it is the one that goes out, not the newcomer."""
+    now = utcnow()
+    fresh = iso(now)
+    first, _ = store.upsert_signal(insider_signal(amount=6_000_000, new_position=True, published_at=fresh))
+    bot = make(settings, store, now=now)
+    score_all(bot)  # 98
+    store.create_alert(first, kind=KIND_INSIDER_BUY, subject="ACME", score=98.0, brief="x")  # not sent yet
+    held, _ = store.upsert_signal(
+        insider_signal(accession="0000999001-26-000031", amount=6_000_000, published_at=fresh)
+    )
+    score_all(bot)
+    assert (store.get_signal(held)["status"], store.get_signal(held)["score"]) == (SIG_SUPPRESSED, 90)
+    store.upsert_signal(  # the first purchase was a director's, for far less: 63, under the threshold
+        insider_signal(
+            amount=300_000, role_class="director", role="Director", new_position=True, published_at=fresh
+        )
+    )
+    newcomer, _ = store.upsert_signal(insider_signal(accession="0000999001-26-000032", published_at=fresh))
+    score_all(bot)
+    assert store.alert_for_signal(first)["status"] == "withdrawn"
+    assert store.get_signal(held)["status"] == SIG_PASSED
+    assert (store.get_signal(newcomer)["status"], store.get_signal(newcomer)["score"]) == (SIG_SUPPRESSED, 85)
+    assert brief_and_book(bot) == 1
+    assert store.alert_for_signal(held)["status"] == "delivered" and store.alert_for_signal(newcomer) is None
+
+
+def test_a_duplicate_released_once_it_is_old_news_keeps_its_reason(settings, store):
+    """A duplicate held back while it was news, released when the brief that held it back is given up
+    at that brief's deadline, is old news by then: it stays suppressed as a duplicate, not relabelled
+    as stale at first sight."""
+    now = utcnow()
+    early, _ = store.upsert_signal(
+        insider_signal(accession="0000999001-26-000031", published_at=iso(now - timedelta(hours=1)))
+    )  # 85, an hour before the stronger one
+    first, _ = store.upsert_signal(insider_signal(amount=6_000_000, new_position=True, published_at=iso(now)))
+    score_all(make(settings, store, now=now))
+    assert store.get_signal(early)["status"] == SIG_SUPPRESSED
+    aid, _ = store.create_alert(first, kind=KIND_INSIDER_BUY, subject="ACME", score=98.0, brief="x")
+    assert store.give_up_alert(aid, "no longer news before it could be sent", cooldown_hours=24)
+    assert store.get_signal(early)["rescore"] == 1
+    score_all(make(settings, store, now=now + timedelta(hours=settings.alert_max_age_hours)))
+    row = store.get_signal(early)
+    assert (row["status"], row["kill_reason"], row["rescore"]) == (
+        SIG_SUPPRESSED,
+        "duplicate_recent_alert",
+        0,
+    )

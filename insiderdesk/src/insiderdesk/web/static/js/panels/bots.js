@@ -59,7 +59,7 @@ const SETTINGS = {
   alert_cooldown_hours: ["Cool-down between briefs on one subject", unit("hours")],
   realert_min_gain: ["A repeat brief needs a score gain of", unit("points")],
   channel: ["Delivers to", (v) => (v === "console" ? "the console" : v)],
-  max_attempts: ["Attempts per brief", int],
+  tries_when_refused: ["Tries when the channel refuses a brief", int],
 };
 /** Left out: the whale rule sentence repeats the Whale list panel; the rest is nested state. */
 const NOT_SHOWN = new Set(["sources", "watches", "build", "state"]);
@@ -84,7 +84,7 @@ const FACTS = {
   ],
   brief: (a) => [
     isText(a.channel) ? `sends to ${a.channel === "console" ? "the console" : a.channel}` : "",
-    isNum(a.max_attempts) ? `up to ${int(a.max_attempts)} attempts per brief` : "",
+    isText(a.retried_for) ? `retries a failed delivery ${a.retried_for}` : "",
   ],
 };
 const FACT_KEYS = {
@@ -92,7 +92,7 @@ const FACT_KEYS = {
   congress: ["min_usd"],
   whales: ["tracked", "poll_seconds", "open_clusters"],
   convergence: ["threshold", "rubric_version"],
-  brief: ["channel", "max_attempts"],
+  brief: ["channel", "retried_for"],
 };
 
 export function render(overview, ctx) {

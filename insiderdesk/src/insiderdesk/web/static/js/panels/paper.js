@@ -1,4 +1,4 @@
-// 08 Paper ledger: what a fixed stake on every brief would have done. The summary is shown as
+// 08 Paper ledger: what a fixed stake on every delivered brief would have done. The summary is shown as
 // /api/paper gives it; nothing is recomputed here. Paper only, never a record of real trades.
 
 import { byId, fill, h, reconcile, setAttr, setText } from "../dom.js";
@@ -19,7 +19,7 @@ export function render(data, ctx) {
   const exit = hold === 0 ? "are held with no end date" : hold ? `exit at the first close ${int(hold)} calendar days later` : "exit after a fixed holding period";
   setText(
     byId("paper-rules"),
-    `Paper only: a fixed ${off ? "stake" : usd(stake)} on every brief. Stocks enter at the first close after the alert and ${exit}; ` +
+    `Paper only: a fixed ${off ? "stake" : usd(stake)} on every delivered brief. Stocks enter at the first close after the brief was delivered and ${exit}; ` +
       `prediction markets enter at the best ask and settle at payout. ${bench} uses the same closes. No fees or slippage. ` +
       "Not a track record of real trades.",
   );
@@ -29,7 +29,7 @@ export function render(data, ctx) {
     fill(
       notice,
       h("p", null, h("strong", null, "The paper ledger is off."), " PAPER_STAKE_USD is 0, so no paper position is opened for a brief."),
-      h("p", null, "Set PAPER_STAKE_USD to a dollar amount (for example 100) to follow what a fixed stake on every brief would have done."),
+      h("p", null, "Set PAPER_STAKE_USD to a dollar amount (for example 100) to follow what a fixed stake on every delivered brief would have done."),
     );
   }
   const summary = data.summary && typeof data.summary === "object" ? data.summary : {};
@@ -41,7 +41,7 @@ export function render(data, ctx) {
   const empty = byId("paper-empty");
   empty.hidden = positions.length > 0;
   if (!positions.length) {
-    setText(empty, off ? "No positions: the ledger is off." : "No positions yet. A paper position opens with each brief.");
+    setText(empty, off ? "No positions: the ledger is off." : "No positions yet. A paper position opens when a brief is delivered.");
   }
   byId("paper-scroll").hidden = off && positions.length === 0;
   renderFoot(summary, data.ledger);

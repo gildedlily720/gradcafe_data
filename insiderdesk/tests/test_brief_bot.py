@@ -177,6 +177,24 @@ def test_brief_is_off_and_tries_nothing_while_the_webhook_url_is_not_a_webhook(s
     assert bot.enabled() == (True, "")
 
 
+@respx.mock
+def test_the_paper_ledger_is_woken_by_a_delivery_not_by_a_brief_written(settings, store):
+    """The ledger books delivered briefs only: a BRIEF run that writes a brief Discord refuses does
+    not wake it; the run that delivers the brief does."""
+    from insiderdesk.engine import Engine
+
+    settings.discord_webhook_url = WEBHOOK
+    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(503, text="down"))
+    bot, clock, _, http = pipeline(settings, store, [insider_signal()])
+    engine = Engine(settings, store=store, http=http, bots={"brief": bot})
+    written = run(engine.run_bot("brief"))
+    assert (written.scanned, written.signals) == (1, 0) and not engine._ledger_wake.is_set()
+    route.mock(return_value=httpx.Response(204))
+    clock.advance(retry_wait(1) + 1)
+    assert run(engine.run_bot("brief")).signals == 1 and engine._ledger_wake.is_set()
+    run(http.aclose())
+
+
 def test_retry_wait_grows_and_is_capped():
     assert [retry_wait(n) for n in (1, 2, 3, 4)] == [30, 60, 120, 240]
     assert retry_wait(40) == 900
@@ -506,9 +524,13 @@ def test_a_brief_given_up_stops_holding_back_the_next_one_on_its_subject(setting
     second_id = store.upsert_signal(second)[0]
     run(convergence.run_once())
     assert store.get_signal(second_id)["status"] == SIG_SUPPRESSED
-    while store.recent_alerts()[0]["status"] == "pending":
+    for _ in range(96):  # the brief is news for 48 hours: it is given up long before four days
+        if store.recent_alerts()[0]["status"] != "pending":
+            break
         clock.advance(3600)
         run(bot.run_once())
+    else:
+        pytest.fail("BRIEF never gave the brief up")
     assert (
         store.recent_alerts()[0]["signal_id"] == first_id and store.recent_alerts()[0]["status"] == "given_up"
     )
@@ -519,3 +541,35 @@ def test_a_brief_given_up_stops_holding_back_the_next_one_on_its_subject(setting
     briefed = {a["signal_id"]: a["status"] for a in store.recent_alerts()}
     assert briefed == {first_id: "given_up", second_id: "delivered"}
     assert store.get_signal(second_id)["status"] == SIG_BRIEFED
+
+
+@respx.mock
+def test_a_brief_given_up_after_refusals_stops_holding_back_the_next_one_too(settings, store):
+    """The webhook was deleted: Discord refuses every POST (404) and the brief is given up after
+    MAX_ATTEMPTS, while it is still news. It never went out, so the duplicate it held back is scored
+    again, and goes out once a working webhook is in place."""
+    settings.discord_webhook_url = WEBHOOK
+    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(404, json={"message": "Unknown Webhook"}))
+    bot, clock, (first_id,), http = pipeline(settings, store, [insider_signal()])
+    convergence = Convergence(bot.ctx)
+    run(bot.run_once())
+    clock.advance(600)
+    second = insider_signal(accession="0000999001-26-000011", event_time="2026-12-10")
+    second.published_at = clock.now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    second_id = store.upsert_signal(second)[0]
+    run(convergence.run_once())
+    assert store.get_signal(second_id)["status"] == SIG_SUPPRESSED
+    for _ in range(MAX_ATTEMPTS + 2):  # under three hours: both briefs are still news
+        clock.advance(RETRY_CAP_SECONDS + 100)
+        run(bot.run_once())
+    first = store.alert_for_signal(first_id)
+    assert (first["status"], first["attempts"], route.call_count) == ("given_up", MAX_ATTEMPTS, MAX_ATTEMPTS)
+    assert store.get_signal(second_id)["rescore"] == 1
+    route.mock(return_value=httpx.Response(204))
+    run(convergence.run_once())
+    run(bot.run_once())
+    run(http.aclose())
+    assert {a["signal_id"]: a["status"] for a in store.recent_alerts()} == {
+        first_id: "given_up",
+        second_id: "delivered",
+    }

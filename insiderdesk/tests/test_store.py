@@ -5,6 +5,7 @@ import sqlite3
 import stat
 import threading
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,8 @@ from insiderdesk.models import (
     Signal,
     Transaction,
 )
-from insiderdesk.store import SIG_BRIEFED, SIG_KILLED, SIG_NEW, SIG_PASSED, Store
+from insiderdesk.store import SIG_BRIEFED, SIG_KILLED, SIG_NEW, SIG_PASSED, SIG_SUPPRESSED, Store
+from insiderdesk.timeutil import iso, utcnow
 
 
 def form4(
@@ -282,6 +284,43 @@ def test_an_alert_that_was_not_sent_is_withdrawn_or_given_up_never_deleted(store
         "withdrawn": 0,
         "given_up": 1,
     }
+
+
+def test_a_brief_that_will_not_go_out_reopens_what_it_held_back_in_the_same_transaction(
+    store: Store, monkeypatch
+):
+    """Giving up or withdrawing a brief re-opens, in the same transaction, the duplicates decided
+    within the cool-down before its signal was first recorded, or since; not one decided a month
+    earlier, which another brief held back. If the re-open fails, the brief stays pending."""
+    old, recent, other_subject, first, second = (
+        store.upsert_signal(signal(key, subject))[0]
+        for key, subject in (("k0", "ACME"), ("k2", "ACME"), ("k3", "INIT"), ("k1", "ACME"), ("k4", "ACME"))
+    )
+    for sid in (old, recent, other_subject):
+        store.set_signal_status(sid, SIG_SUPPRESSED, "duplicate_recent_alert")
+    month_ago = iso(utcnow() - timedelta(days=30))
+    store.execute(
+        "UPDATE signals SET created_at = ?, scored_at = ? WHERE id = ?", (month_ago, month_ago, old)
+    )
+    aid, _ = store.create_alert(first, kind=KIND_INSIDER_BUY, subject="ACME", score=90.0, brief="b")
+    assert store.give_up_alert(aid, "8 attempts failed; last error HTTP 404", cooldown_hours=24)
+    rescore = {sid: store.get_signal(sid)["rescore"] for sid in (old, recent, other_subject)}
+    assert rescore == {old: 0, recent: 1, other_subject: 0}
+
+    store.execute("UPDATE signals SET rescore = 0")
+    later, _ = store.create_alert(second, kind=KIND_INSIDER_BUY, subject="ACME", score=95.0, brief="b2")
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "_reopen", staticmethod(broken))
+        for stop in (store.give_up_alert, store.withdraw_alert):
+            with pytest.raises(sqlite3.OperationalError):
+                stop(later, "no longer news", cooldown_hours=24)
+            assert store.alert_for_signal(second)["status"] == "pending"  # retried on BRIEF's next pass
+    assert store.withdraw_alert(later, "vetoed before it was sent", cooldown_hours=24)
+    assert store.get_signal(recent)["rescore"] == 1 and store.get_signal(old)["rescore"] == 0
 
 
 def test_a_sent_alert_cannot_be_withdrawn_only_annotated(store: Store):

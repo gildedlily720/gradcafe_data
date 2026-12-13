@@ -37,7 +37,7 @@ from ..models import (
     kill_label,
     ptr_trade,
 )
-from ..paper import BENCHMARK, position_view, summarize
+from ..paper import BENCHMARK, CLOSED, OPEN, SKIPPED, position_view, summarize
 from ..scoring import load_rubric
 from ..scoring.rubric import RubricError
 from ..scoring.score import VETO_CODES
@@ -485,7 +485,15 @@ def state_token(store: Store) -> dict[str, Any]:
         store.scalar("SELECT COUNT(*) FROM bot_runs WHERE finished_at IS NULL"),  # a run ending changes it
         store.scalar("SELECT COALESCE(MAX(COALESCE(scored_at, updated_at)), '') FROM signals"),
         store.scalar("SELECT COALESCE(MAX(id), 0) || ':' || COUNT(delivered_at) FROM alerts"),
-        store.scalar("SELECT COALESCE(MAX(COALESCE(last_at, created_at)), '') FROM paper_positions"),
+        # Every ledger change shows: a market closed at its resolution can be stamped before the
+        # latest mark, and a note can go without anything else changing.
+        store.scalar(
+            "SELECT COUNT(*) || ':' || TOTAL(status = ?) || ':' || TOTAL(status = ?) || ':' || TOTAL(status = ?) "
+            "|| ':' || TOTAL(entry_price) || ':' || TOTAL(last_price) || ':' || COUNT(benchmark_entry) || ':' "
+            "|| COUNT(benchmark_last) || ':' || TOTAL(LENGTH(note)) || ':' "
+            "|| COALESCE(MAX(COALESCE(last_at, created_at)), '') FROM paper_positions",
+            (OPEN, CLOSED, SKIPPED),
+        ),
     ]
     return {"token": "|".join(str(p) for p in parts)}
 

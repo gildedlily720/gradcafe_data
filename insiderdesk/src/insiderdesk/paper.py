@@ -23,7 +23,8 @@ advance and are the same for every alert, so the result cannot be flattered afte
   and a PTR does not disclose strike or expiry.
 * **Prediction markets**: enter at the best ask when the ledger first sees the delivered alert,
   mark at the best bid, settle at the market's payout, stamped when the market resolved (when the
-  settlement hook says; otherwise when the ledger noticed).
+  settlement hook says; otherwise when the ledger noticed). A market that turns out to have resolved
+  before the entry is recorded as ``skipped``: nobody could have bought that ask.
 * No fees, no dividends, no leverage, no compounding.
 
 Prices come from the optional, unofficial quote helper (``PRICE_PROVIDER``); with it switched off
@@ -435,21 +436,23 @@ class Ledger:
         out: dict[str, int],
     ) -> None:
         stake = float(p["stake_usd"])
-        fields: dict[str, Any] = {}
+        # The lookup worked: the reason an earlier one failed no longer holds, whatever comes next.
+        fields: dict[str, Any] = {"note": ""} if p.get("note") else {}
         if p["status"] == PENDING:
             alerted = parse_iso(p.get("alerted_at")) or self.now()
             bar = prices.close_on_or_after(final, entry_session(alerted).isoformat())
-            if bar is None:
-                return  # the entry session has not closed yet
-            fields.update(status=OPEN, entry_at=close_stamp(bar.day), note="")
-            out["entered"] += 1
         else:
             entry_day = session_day(p.get("entry_at"))
             bar = next((b for b in final if b.day == entry_day), None)
-            if bar is None:
-                return  # the entry session fell out of the series; keep what is stored
-        if bar.close <= 0:
+        if bar is None or bar.close <= 0:
+            # Not entered yet (the entry session has not closed), or the entry session fell out of
+            # the series: keep what is stored, less the note of a failed lookup.
+            if fields:
+                self.store.update_paper_position(p["id"], **fields)
             return
+        if p["status"] == PENDING:
+            fields.update(status=OPEN, entry_at=close_stamp(bar.day), note="")
+            out["entered"] += 1
         # Re-read the entry close every time: a later split rewrites the whole series consistently.
         if p.get("entry_price") is None or abs(float(p["entry_price"]) - bar.close) > 1e-6:
             fields.update(entry_price=bar.close, quantity=round(stake / bar.close, 8))
@@ -487,8 +490,6 @@ class Ledger:
                 fields.update(last_price=last.close, last_at=close_stamp(last.day))
                 fields["benchmark_last"] = next((b.close for b in bench_bars if b.day == last.day), None)
             out["marked"] += 1
-        if p["status"] != PENDING and p.get("note"):
-            fields["note"] = ""  # priced again: the reason a lookup failed before no longer holds
         self.store.update_paper_position(p["id"], **fields)
 
     def _market_functions(self) -> tuple[TokenTop | None, Settlement | None]:
@@ -541,10 +542,18 @@ class Ledger:
                 out["skipped"] += 1
                 return
             # Stamped when the market resolved, not when this refresh noticed (the desk may have
-            # been down); never before the entry or after now.
+            # been down); never after now. One that resolved before the entry (the route lagged)
+            # had stopped trading: nobody could have bought that ask, so there is no position.
             stamp = parse_iso(resolved)
             entry = parse_iso(p.get("entry_at"))
-            exit_at = now if stamp is None else iso(min(max(stamp, entry or stamp), self.now()))
+            if stamp is not None and entry is not None and stamp < entry:
+                self.store.update_paper_position(
+                    p["id"], status=SKIPPED, note="the market resolved before the ledger could enter",
+                    entry_price=None, entry_at=None, quantity=None, last_price=None, last_at=None,
+                )  # fmt: skip
+                out["skipped"] += 1
+                return
+            exit_at = now if stamp is None else iso(min(stamp, self.now()))
             self.store.update_paper_position(
                 p["id"],
                 status=CLOSED,

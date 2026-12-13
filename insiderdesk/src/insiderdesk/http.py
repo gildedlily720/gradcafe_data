@@ -24,9 +24,11 @@ Every network call a bot makes goes through :class:`Http`, which guarantees:
 * **Backing off.** 5xx and transport errors are retried with jittered exponential backoff and
   ``Retry-After``. A refusal (403 or 429) puts the host in a cool-down at once instead of being
   asked again: SEC, for one, blocks an address for ten minutes when it is pushed, and a 429's
-  ``Retry-After`` lengthens the cool-down. Discord is the one exception: a 429 with
-  ``Retry-After`` is its documented rate limit for webhooks, so that wait is honoured and the
-  message is sent again.
+  ``Retry-After`` lengthens the cool-down. Discord is the exception: its hosts are never paused,
+  as a 429 there is a webhook's documented rate limit. A request that may be retried waits out its
+  ``Retry-After``; a webhook POST is never repeated by this layer (``sources/discord.py`` waits the
+  ``Retry-After``, two minutes at most, and posts again, up to three POSTs in all; a longer wait is
+  left to BRIEF's own retry).
 * **No tracking cookies from data APIs.** Polymarket's hosts (behind Cloudflare, which sets
   ``__cf_bm``) never get a cookie stored or sent back; the Senate eFD session cookies are kept.
 

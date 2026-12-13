@@ -98,7 +98,7 @@ def test_reports_on_an_empty_database(env, capsys):
     assert call(capsys, "stats")[0] == 0
     assert "no signals recorded yet" in call(capsys, "signals")[1]
     assert "no briefs yet" in call(capsys, "alerts")[1]
-    assert "no alerts yet" in call(capsys, "paper")[1]
+    assert "no delivered briefs yet, so no positions." in call(capsys, "paper")[1]
     assert call(capsys, "explain", "1") == (1, "no signal with id 1\n")
 
 
@@ -796,6 +796,43 @@ def test_a_desk_refuses_to_run_on_a_kept_sample_database(env, settings, capsys, 
         reader.close()
 
 
+def test_the_ledger_refuses_to_price_a_kept_sample_database(env, settings, capsys, monkeypatch):
+    """`paper --refresh` on the file `demo --keep` wrote would send the fictional tickers and markets
+    to the price sources and write real quotes into made-up positions: it refuses, and asks nothing.
+    Plain `paper` still shows the sample's ledger."""
+    from datetime import datetime
+
+    from insiderdesk import demo
+    from insiderdesk.store import KV_SAMPLE_DESK
+
+    store = Store(env)
+    demo.build(settings, store, now=datetime(2026, 12, 9, 15, 0))
+    query = "SELECT id, status, note, entry_price, last_price, last_at FROM paper_positions ORDER BY id"
+    before = store.query(query)
+    store.close()
+    capsys.readouterr()
+    monkeypatch.setenv("PRICE_PROVIDER", "yahoo")  # the shipped default
+    with respx.mock(assert_all_called=False) as router:
+        asked = router.route().mock(return_value=httpx.Response(503))
+        code, out = call(capsys, "paper", "--refresh")
+    assert code == 2 and "fictional sample desk" in out and "real prices" in out, out
+    assert asked.call_count == 0
+    reader = Store(env, readonly=True)
+    try:
+        assert reader.query(query) == before
+    finally:
+        reader.close()
+    code, out = call(capsys, "paper")
+    assert code == 0 and "paper ledger" in out
+    store = Store(env)
+    store.kv_delete(KV_SAMPLE_DESK)  # any other database is refreshed as before
+    store.close()
+    with respx.mock(assert_all_called=False) as router:
+        asked = router.route().mock(return_value=httpx.Response(503))
+        code, out = call(capsys, "paper", "--refresh")
+    assert code == 0 and "paper ledger" in out and asked.call_count > 0, out
+
+
 def test_the_lag_line_says_how_many_amended_rows_were_left_out():
     lag = {"median": 24, "n": 221, "limit_days": 45, "over_limit_pct": 2.7, "amended_left_out": 3}
     assert cli._lag_text(lag) == "24d median, 2.7% over 45d (n=221; 3 amended rows left out)"
@@ -808,14 +845,17 @@ def test_the_lag_line_says_how_many_amended_rows_were_left_out():
 
 def test_alerts_say_which_briefs_will_never_be_sent(env, capsys):
     """A brief still being tried, one given up and one withdrawn are three different states: only
-    the first may still go out, and the listing must not call the other two "not delivered yet"."""
+    the first may still go out, and the listing must not call the other two "not delivered yet".
+    `explain` says the same of each signal's brief, and `stats` does not count the withdrawn one as a
+    brief that was to be sent."""
     from factories import insider_signal
 
     store = Store(env)
-    ids = []
+    ids, signal_ids = [], []
     for n in range(3):
         s = insider_signal(accession=f"0000999001-26-00002{n}", owner_cik=f"000170000{n + 1}")
         sid, _ = store.upsert_signal(s)
+        signal_ids.append(sid)
         ids.append(store.create_alert(sid, kind=s.kind, subject=s.subject, score=90.0, brief="line")[0])
     store.mark_alert_failed(ids[0], "HTTP 503")
     store.mark_alert_failed(ids[1], "HTTP 503")
@@ -830,3 +870,9 @@ def test_alerts_say_which_briefs_will_never_be_sent(env, capsys):
     assert "withdrawn before it was sent: vetoed: the chain contradicts the fills" in out, out
     items = json.loads(call(capsys, "alerts", "--json")[1])["items"]
     assert sorted(i["status"] for i in items) == ["given_up", "pending", "withdrawn"]
+    explained = [call(capsys, "explain", str(sid))[1] for sid in signal_ids]
+    assert "brief · NOT delivered yet (1 attempt): HTTP 503" in explained[0], explained[0]
+    assert "brief · given up after 1 attempt, never sent: no longer news" in explained[1], explained[1]
+    assert "brief · withdrawn before it was sent: vetoed: the chain" in explained[2], explained[2]
+    stats = call(capsys, "stats")[1]
+    assert "briefs sent 0 of 2 (1 waiting, 1 given up, 1 withdrawn)" in stats, stats

@@ -14,6 +14,7 @@ from insiderdesk.models import DIR_SELL, KIND_CONGRESS_TRADE, KIND_INSIDER_BUY
 from insiderdesk.paper import CLOSED, OPEN, PENDING, SKIPPED, Ledger
 from insiderdesk.sources.prices import Bar, PriceError, Quote
 from insiderdesk.timeutil import iso
+from insiderdesk.web.app import state_token
 
 UTC = timezone.utc
 
@@ -672,16 +673,53 @@ def test_a_market_position_closes_when_the_market_resolved_not_when_the_ledger_n
     assert run(book.refresh())["entered"] == 2
     clock.now = at("2026-12-14T09:00:00")  # the desk was down while both markets resolved
     resolved["1234567890"] = (1.0, "2026-12-12T22:20:12Z")
-    resolved["999"] = (0.0, "2026-12-12T15:00:00Z")  # stamped before the entry: the route lagged
-    assert run(book.refresh())["closed"] == 2
+    resolved["999"] = (0.0, "2026-12-12T15:00:00Z")  # before the entry: the route lagged
+    result = run(book.refresh())
+    assert (result["closed"], result["skipped"]) == (1, 1)
     stamps = {
-        p["instrument"]: (p["status"], p["exit_price"], p["exit_at"], p["last_at"])
+        p["instrument"]: (p["status"], p["exit_price"], p["exit_at"], p["last_at"], p["entry_price"])
         for p in store.paper_positions()
     }
     assert stamps == {
-        "1234567890": (CLOSED, 1.0, "2026-12-12T22:20:12Z", "2026-12-12T22:20:12Z"),
-        "999": (CLOSED, 0.0, "2026-12-12T15:05:00Z", "2026-12-12T15:05:00Z"),  # never before the entry
+        "1234567890": (CLOSED, 1.0, "2026-12-12T22:20:12Z", "2026-12-12T22:20:12Z", 0.56),
+        "999": (SKIPPED, None, None, None, None),  # it had stopped trading: nobody could buy that ask
     }
+    skipped = next(p for p in store.paper_positions() if p["instrument"] == "999")
+    assert skipped["note"] == "the market resolved before the ledger could enter"
+    assert paper.summarize(store.paper_positions())["priced"] == 1
+
+
+def test_the_terminal_sees_every_ledger_change_through_the_state_token(settings, store):
+    """The terminal reloads the ledger only when the state token changes. A market closed at its
+    resolution is stamped before the stock's latest mark, and a note can go with nothing else
+    changing: the token must change all the same."""
+    clock = Clock("2026-12-12T15:05:00")
+    stock = alert_for(store, insider_signal(), iso(clock.now))
+    alert_for(store, whale_signal(), iso(clock.now))
+    resolved: dict[str, tuple[float, str] | None] = {"value": None}
+
+    async def token_top(http, token_id):
+        return 0.55, 0.56
+
+    async def settlement(http, condition_id, token_id):
+        return resolved["value"]
+
+    book = ledger(settings, store, clock, token_top=token_top, settlement=settlement)
+    settings.price_provider = "none"  # the stock keeps the mark set below
+    run(book.refresh())
+    stock_row = store.query_one("SELECT id FROM paper_positions WHERE alert_id = ?", (stock,))["id"]
+    store.update_paper_position(stock_row, status=OPEN, entry_price=100.0, quantity=1.0,
+                                entry_at="2026-12-11T21:00:00Z", last_price=101.0, last_at="2026-12-14T09:10:00Z")  # fmt: skip
+    clock.now = at("2026-12-14T09:00:00")
+    run(book.refresh())  # the market is marked at the bid, before the stock's latest mark
+    before = state_token(store)["token"]
+    resolved["value"] = (1.0, "2026-12-12T22:20:12Z")
+    clock.now = at("2026-12-14T09:15:00")
+    assert run(book.refresh())["closed"] == 1
+    closed = state_token(store)["token"]
+    assert closed != before
+    store.update_paper_position(stock_row, note="")  # a lookup worked: only the note goes
+    assert state_token(store)["token"] != closed
 
 
 def test_market_without_an_ask_waits(settings, store):
@@ -776,3 +814,19 @@ def test_an_open_position_drops_the_note_of_a_failed_lookup_once_it_is_priced_ag
     run(ledger(settings, store, clock, history=fake_history(series)).refresh())
     (p,) = store.paper_positions()
     assert (p["status"], p["note"]) == (OPEN, "")
+
+
+def test_a_pending_position_drops_the_note_of_a_failed_lookup_before_it_can_enter(settings, store):
+    """A lookup that works before the entry close leaves the row pending, and must still take off the
+    reason an earlier lookup failed: the terminal shows a pending row's note."""
+    clock = Clock("2026-12-07T15:00:00")
+    alert_for(store, insider_signal(), iso(clock.now))
+    series = {"ACME": [("2026-12-07", 100.0)], "SPY": [("2026-12-07", 500.0)]}
+    clock.now = at("2026-12-07T16:00:00")
+    run(ledger(settings, store, clock, history=failing(fake_history(series), "ACME")).refresh())
+    (p,) = store.paper_positions()
+    assert (p["status"], p["note"]) == (PENDING, "price lookup failed for ACME: HTTP 503")
+    clock.now = at("2026-12-07T17:00:00")  # the lookup works; the entry session has not closed yet
+    run(ledger(settings, store, clock, history=fake_history(series)).refresh())
+    (p,) = store.paper_positions()
+    assert (p["status"], p["note"], p["entry_price"]) == (PENDING, "", None)

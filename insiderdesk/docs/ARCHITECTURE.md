@@ -25,7 +25,7 @@ web terminal. It reads public records and never places a trade.
 | `scoring/` | Rubric loading (`data/scoring.yaml`), evidence gathering from the store, the scoring arithmetic. |
 | `briefing.py` | Turns a scored signal into the five-line brief. |
 | `engine.py` | Schedules the bots, isolates their failures, records every run. |
-| `paper.py` | The paper ledger (a hypothetical fixed stake per alert). |
+| `paper.py` | The paper ledger (a hypothetical fixed stake per delivered brief). |
 | `web/` | Read-only JSON API and the static terminal. |
 | `cli.py` | `insiderdesk run / once / doctor / stats / signals / explain / ...`. |
 

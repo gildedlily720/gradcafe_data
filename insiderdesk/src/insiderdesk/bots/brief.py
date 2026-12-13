@@ -10,20 +10,24 @@ waiting for CONVERGENCE waits for that score. What is sent is rebuilt from the s
 A failed delivery is retried with capped backoff for as long as the brief is news (the alert age
 limit, ``ALERT_MAX_AGE_HOURS``); a failure that will not pass by itself (a deleted webhook, a bad
 URL) gets :data:`MAX_ATTEMPTS` tries. Then the alert is given up with the reason on record, so a
-brief is never dropped silently, and the signals it held back as duplicates are scored again: a brief
-that never went out holds nothing back. Delivery is at-least-once: a POST that timed out may still have
-been posted, and it is tried again (see ``sources/discord.py``).
+brief is never dropped silently. A brief that never went out holds nothing back: whichever way it
+stops (withdrawn, or given up on either path), the signals it held back as duplicates within the
+cool-down are scored again, in the same transaction. Delivery is at-least-once: a POST that timed out
+may still have been posted, and it is tried again (see ``sources/discord.py``).
 """
 
 from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta
+from functools import cached_property
 from typing import Any
 
 from ..briefing import build_brief, plain
 from ..http import HTTPError
 from ..models import BOT_BRIEF, RunStats, kill_label
+from ..scoring import load_rubric
+from ..scoring.rubric import RubricError
 from ..sources import discord
 from ..store import ALERT_GIVEN_UP, ALERT_PENDING, ALERT_WITHDRAWN, SIG_BRIEFED, SIG_KILLED, SIG_PASSED
 from ..timeutil import iso, parse_iso
@@ -81,7 +85,7 @@ class Brief(Bot):
             "channel": self.channel,
             "retried_for": f"as long as a brief is news ({limit:g} h after publication)"
             if limit > 0
-            else f"{NO_AGE_LIMIT_RETRY_HOURS:g} h after it was written",
+            else f"for {NO_AGE_LIMIT_RETRY_HOURS:g} h after it was written",
             "tries_when_refused": MAX_ATTEMPTS,
             "not_sent": {
                 "waiting": counts[ALERT_PENDING],
@@ -89,6 +93,16 @@ class Brief(Bot):
                 "given_up": counts[ALERT_GIVEN_UP],
             },
         }
+
+    @cached_property
+    def cooldown_hours(self) -> float | None:
+        """The rubric's cool-down between briefs on one subject: a brief that will not go out
+        re-opens the duplicates decided within it (every one on the subject when the rubric cannot be
+        read)."""
+        try:
+            return load_rubric(self.settings).alert_cooldown_hours
+        except RubricError:
+            return None
 
     def _to_brief(self) -> list[dict[str, Any]]:
         rows = self.store.signals(status=SIG_PASSED, include_backfill=False, limit=200)
@@ -238,8 +252,13 @@ class Brief(Bot):
                 stats.errors += 1
                 # Parked like a signal that cannot be scored; the duplicates it held back are
                 # scored again, so the strongest of them can still go out.
-                self.store.set_signal_status(signal["id"], SIG_KILLED, "score_error")
-                self.store.reopen_suppressed(signal["kind"], signal["subject"], exclude_id=signal["id"])
+                first, hours = parse_iso(signal.get("created_at")), self.cooldown_hours
+                since = iso(first - timedelta(hours=hours)) if first and hours is not None else None
+                with self.store.atomic():
+                    self.store.set_signal_status(signal["id"], SIG_KILLED, "score_error")
+                    self.store.reopen_suppressed(
+                        signal["kind"], signal["subject"], exclude_id=signal["id"], since=since
+                    )
                 continue
             _, created = self.store.create_alert(
                 signal["id"],
@@ -255,21 +274,15 @@ class Brief(Bot):
             # Read again right before the attempt: a source bot may have changed it meanwhile.
             signal = self.store.get_signal(alert["signal_id"])
             why = self._unbriefable(signal)
+            # A brief that stops here never went out: the store re-opens what it held back.
+            hours = self.cooldown_hours
             if why:
-                if self.store.withdraw_alert(alert["id"], f"withdrawn before it was sent: {why}"):
-                    withdrawn += 1
-                    if signal is not None:
-                        self.store.reopen_suppressed(
-                            signal["kind"], signal["subject"], exclude_id=signal["id"]
-                        )
+                withdrawn += self.store.withdraw_alert(
+                    alert["id"], f"withdrawn before it was sent: {why}", cooldown_hours=hours
+                )
                 continue
             if signal is None or self.ctx.now() >= self._deadline(alert, signal):
-                if self.store.give_up_alert(alert["id"], self._too_late(alert)):
-                    given_up += 1
-                    if signal is not None:  # the duplicates it held back are scored again
-                        self.store.reopen_suppressed(
-                            signal["kind"], signal["subject"], exclude_id=signal["id"]
-                        )
+                given_up += self.store.give_up_alert(alert["id"], self._too_late(alert), cooldown_hours=hours)
                 continue
             if signal["rescore"]:
                 continue  # new evidence arrived during this pass: CONVERGENCE scores it first
@@ -284,6 +297,7 @@ class Brief(Bot):
                     given_up += self.store.give_up_alert(
                         alert["id"],
                         f"{attempts} attempts failed for a reason retrying will not fix; last error {error}",
+                        cooldown_hours=hours,
                     )
                 self.log.warning("brief %s not delivered (attempt %s): %s", alert["id"], attempts, exc)
                 continue

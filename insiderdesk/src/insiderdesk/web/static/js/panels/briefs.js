@@ -7,7 +7,6 @@ import { ago, etStamp, int, isNum, isText, parseTs, score } from "../format.js";
 const LIMIT = 200;
 const state = { items: [], seen: new Set(), primed: false, ctx: null };
 
-/** A delivery error in words; the stored text stays one hover (or one detail view) away. */
 /** Why a brief has not gone out: still being tried, or given up or withdrawn and never sent. */
 export function undelivered(item) {
   const tries = isNum(item.attempts) ? `${int(item.attempts)} ${item.attempts === 1 ? "attempt" : "attempts"}` : "";
@@ -19,6 +18,7 @@ export function undelivered(item) {
   return `Not delivered yet${tries ? ` after ${tries}` : ""}: ${deliveryError(item.delivery_error)}`;
 }
 
+/** A delivery error in words; the stored text stays one hover (or one detail view) away. */
 export function deliveryError(raw) {
   if (!isText(raw)) return "no error was recorded";
   const http = /\b(?:HTTP|status)\D{0,3}([45]\d\d)\b/i.exec(raw);

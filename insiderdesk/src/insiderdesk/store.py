@@ -22,7 +22,7 @@ import uuid
 import weakref
 from collections.abc import Iterable, Sequence
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -1133,15 +1133,44 @@ class Store:
             "UPDATE signals SET status = ?, kill_reason = ? WHERE id = ?", (status, kill_reason, signal_id)
         )
 
-    def reopen_suppressed(self, kind: str, subject: str, *, exclude_id: int | None = None) -> int:
+    def reopen_suppressed(
+        self, kind: str, subject: str, *, exclude_id: int | None = None, since: str | None = None
+    ) -> int:
         """Flag the signals held back as duplicates on one subject for re-scoring: the brief that held
-        them back will not go out, so the strongest of them may."""
+        them back will not go out, so the strongest of them may. ``since`` keeps those decided since
+        then (scored, or recorded when never scored)."""
+        with self.tx() as conn:
+            return self._reopen(conn, kind, subject, exclude_id=exclude_id, since=since)
+
+    @staticmethod
+    def _reopen(
+        conn: sqlite3.Connection, kind: str, subject: str, *, exclude_id: int | None, since: str | None
+    ) -> int:
         sql = "UPDATE signals SET rescore = 1 WHERE kind = ? AND subject = ? AND status = ?"
         params: list[Any] = [kind, subject, SIG_SUPPRESSED]
         if exclude_id is not None:
             sql += " AND id != ?"
             params.append(exclude_id)
-        return self.execute(sql, params)
+        if since:
+            sql += " AND COALESCE(scored_at, created_at) >= ?"
+            params.append(since)
+        return conn.execute(sql, params).rowcount
+
+    def _reopen_held_back(self, conn: sqlite3.Connection, alert_id: int, cooldown_hours: float | None) -> int:
+        """Re-open the duplicates an alert that will not go out may have held back: the suppressed
+        signals on its subject decided at most ``cooldown_hours`` before its signal was first recorded,
+        or since (a signal it held back was decided in the pass that chose it, or later). All of them
+        when ``cooldown_hours`` is None."""
+        row = conn.execute(
+            "SELECT a.kind, a.subject, a.signal_id, a.created_at, s.created_at AS first_seen "
+            "FROM alerts a LEFT JOIN signals s ON s.id = a.signal_id WHERE a.id = ?",
+            (alert_id,),
+        ).fetchone()
+        since = None
+        stamps = [t for t in (parse_iso(row["created_at"]), parse_iso(row["first_seen"])) if t is not None]
+        if cooldown_hours is not None and stamps:
+            since = iso(min(stamps) - timedelta(hours=cooldown_hours))
+        return self._reopen(conn, row["kind"], row["subject"], exclude_id=row["signal_id"], since=since)
 
     # -- alerts ----------------------------------------------------------------------------------
     def create_alert(
@@ -1213,9 +1242,10 @@ class Store:
             (error[:500], _now(), alert_id),
         )
 
-    def withdraw_alert(self, alert_id: int, reason: str) -> bool:
+    def withdraw_alert(self, alert_id: int, reason: str, *, cooldown_hours: float | None = None) -> bool:
         """Withdraw an alert that was not sent: it stays on record as ``withdrawn`` with the reason,
-        is never sent, and loses its paper position, so the ledger never scores a withdrawn call.
+        is never sent, and loses its paper position, so the ledger never scores a withdrawn call. The
+        duplicates it held back are re-opened in the same transaction (:meth:`_reopen_held_back`).
         Returns False when the alert was sent or is already withdrawn."""
         with self.tx() as conn:
             changed = conn.execute(
@@ -1224,16 +1254,21 @@ class Store:
             ).rowcount
             if changed:
                 conn.execute("DELETE FROM paper_positions WHERE alert_id = ?", (alert_id,))
+                self._reopen_held_back(conn, alert_id, cooldown_hours)
             return bool(changed)
 
-    def give_up_alert(self, alert_id: int, reason: str) -> bool:
-        """Stop delivering an alert: it stays on record as ``given_up`` with the reason."""
-        return bool(
-            self.execute(
+    def give_up_alert(self, alert_id: int, reason: str, *, cooldown_hours: float | None = None) -> bool:
+        """Stop delivering an alert: it stays on record as ``given_up`` with the reason. It never went
+        out, so it holds nothing back: the duplicates it held back are re-opened in the same
+        transaction (:meth:`_reopen_held_back`). Returns False when the alert is not pending."""
+        with self.tx() as conn:
+            changed = conn.execute(
                 "UPDATE alerts SET status = ?, status_reason = ? WHERE id = ? AND status = ?",
                 (ALERT_GIVEN_UP, reason[:500], alert_id, ALERT_PENDING),
-            )
-        )
+            ).rowcount
+            if changed:
+                self._reopen_held_back(conn, alert_id, cooldown_hours)
+            return bool(changed)
 
     def note_alert(self, alert_id: int, note: str | None) -> None:
         """Record what became of a sent alert's signal afterwards (a sent brief cannot be recalled);

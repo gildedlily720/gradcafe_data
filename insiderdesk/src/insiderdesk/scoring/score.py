@@ -493,7 +493,8 @@ def score_whale_cluster(signal: dict[str, Any], evidence: Evidence, rubric: Rubr
 
     # The chain contradicted the fills after the signal was emitted unconfirmed. WHALE TRACKER keeps
     # the facts the signal was emitted with and records onchain_verified=false; the signal can never
-    # be briefed (one already briefed keeps its alert, with this score on record).
+    # be briefed (a brief of it not sent yet is withdrawn; one already sent keeps its alert, with this
+    # score on record).
     contradicted = r.get("contradicted_on_chain") or {}
     if contradicted and d.get("onchain_verified") is False:
         out.append(

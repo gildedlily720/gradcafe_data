@@ -12,8 +12,8 @@ of public evidence line up:
 | **BRIEF** | what CONVERGENCE passes | a five-line message to Discord (or the console): what, who, exact size and price, why, and the link to the official record |
 
 Around them: a funnel that accounts for **every** record scanned (kept or killed, and why), a live
-terminal in the browser, a paper ledger that tracks what a fixed stake on every brief would have
-done against SPY, and a command line.
+terminal in the browser, a paper ledger that tracks what a fixed stake on every delivered brief
+would have done against SPY, and a command line.
 
 insiderdesk only **reads public records**. It has no brokerage connection, no wallet and no trading
 keys, and cannot place a trade. It does keep credentials, and they are worth protecting: the
@@ -48,9 +48,9 @@ filing watcher can produce, and nothing here pretends otherwise:
   market makers, and counts *net* buying. Expect real clusters to be rare.
 - **A score is not a prediction.** The 0-100 rubric is a transparent way to rank evidence. Its
   weights are a judgement, not a backtest. See [docs/SCORING.md](docs/SCORING.md).
-- **The paper ledger is how you find out.** It records a hypothetical fixed stake on every brief,
-  entered at the first close you could really have traded, next to the same dollars in SPY. Let it
-  run for a few months before believing anything, including this tool.
+- **The paper ledger is how you find out.** It records a hypothetical fixed stake on every
+  delivered brief, entered at the first close you could really have traded, next to the same
+  dollars in SPY. Let it run for a few months before believing anything, including this tool.
 
 Nothing in this repository is investment advice.
 
@@ -233,7 +233,9 @@ once it has reached you.
   once its lookups have kept failing for more than ten days, counted from the first failure (one
   failure after the desk was off is not ten days of them);
 - a prediction-market position enters at the best ask once the brief has been delivered, is marked
-  at the best bid, and settles at the market's payout, stamped when the market resolved;
+  at the best bid, and settles at the market's payout, stamped when the market resolved; one whose
+  market turns out to have resolved before that entry (the resolution was reported late) is
+  recorded as skipped, as nobody could have bought that ask;
 - a brief that is still being retried gets its position when it is delivered; one given up (after
   failed deliveries, or because it was no longer news before it could be sent) is recorded as
   skipped with the reason; one withdrawn before it went out is not recorded at all.
