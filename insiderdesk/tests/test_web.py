@@ -450,12 +450,18 @@ def test_requests_during_a_recomputation_get_the_figures_already_computed(
         return lag_stats(source, *args, **kwargs)
 
     monkeypatch.setattr(store, "lag_stats", slow)
-    try:
+
+    def timed_get() -> tuple[object, float]:
         began = time.monotonic()
-        assert cache.get() is before  # stale: answered at once, and a pass starts in the background
+        return cache.get(), time.monotonic() - began
+
+    try:
+        figures, first = timed_get()  # stale: answered at once, and a pass starts in the background
+        assert figures is before
         assert entered.wait(10)
-        assert cache.get() is before  # no second pass over the history while one is running
-        assert time.monotonic() - began < 5
+        figures, second = timed_get()  # no second pass over the history while one is running
+        assert figures is before
+        assert first < 2 and second < 2, (first, second)  # the pass is held for up to 10 s
     finally:
         release.set()
     assert _until(lambda: cache.get() is not before)
