@@ -940,6 +940,7 @@ class Records:
                 "sic": issuer.sic,
                 "sector": issuer.sector,
                 "committees": list(member.committees),
+                "committee_names": {c: COMMITTEES[c][0] for c in member.committees if c in COMMITTEES},
                 "committee_match": row.details["committee_match"],
                 "leadership": member.leadership,
                 "published_precision": filing.payload["published_precision"],

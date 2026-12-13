@@ -19,7 +19,7 @@ from typing import Any
 
 from .bots import Bot, Context, get_bot_class
 from .config import Settings
-from .http import ConfigurationError, HostBlocked, Http
+from .http import ConfigurationError, HostBlocked, Http, count_requests
 from .models import (
     BOT_BRIEF,
     BOT_CONGRESS,
@@ -116,38 +116,38 @@ class Engine:
             return None
 
         run_id = self.store.start_run(name)
-        before = self.http.total_requests
         state["running"] = True
         started = time.monotonic()
-        try:
-            stats = await bot.run_once()
-        except asyncio.CancelledError:
-            self.store.finish_run(run_id, RunStats(note="cancelled"), ok=False, error="cancelled")
-            raise
-        except HostBlocked as exc:
-            state["failures"] += 1
-            note = f"host cooling down for {exc.retry_in:.0f}s after a refusal"
-            stats = RunStats(note=note, requests=self.http.total_requests - before)
-            self.store.finish_run(run_id, stats, ok=False, error=str(exc))
-            log.warning("%s: %s", BOT_TITLES.get(name, name), note)
-            return None
-        except ConfigurationError as exc:
-            state["failures"] += 1
-            state["enabled"], state["reason"] = False, str(exc)
-            self.store.finish_run(run_id, RunStats(note="not configured"), ok=False, error=str(exc))
-            log.warning("%s: %s", BOT_TITLES.get(name, name), exc)
-            return None
-        except Exception as exc:
-            state["failures"] += 1
-            stats = RunStats(requests=self.http.total_requests - before)
-            self.store.finish_run(run_id, stats, ok=False, error=f"{type(exc).__name__}: {exc}")
-            log.exception("%s failed", BOT_TITLES.get(name, name))
-            return None
-        finally:
-            state["running"] = False
-            state["last_duration"] = round(time.monotonic() - started, 2)
+        with count_requests() as sent:  # this run's own requests: other bots run at the same time
+            try:
+                stats = await bot.run_once()
+            except asyncio.CancelledError:
+                self.store.finish_run(run_id, RunStats(note="cancelled"), ok=False, error="cancelled")
+                raise
+            except HostBlocked as exc:
+                state["failures"] += 1
+                note = f"host cooling down for {exc.retry_in:.0f}s after a refusal"
+                stats = RunStats(note=note, requests=sent.requests)
+                self.store.finish_run(run_id, stats, ok=False, error=str(exc))
+                log.warning("%s: %s", BOT_TITLES.get(name, name), note)
+                return None
+            except ConfigurationError as exc:
+                state["failures"] += 1
+                state["enabled"], state["reason"] = False, str(exc)
+                self.store.finish_run(run_id, RunStats(note="not configured"), ok=False, error=str(exc))
+                log.warning("%s: %s", BOT_TITLES.get(name, name), exc)
+                return None
+            except Exception as exc:
+                state["failures"] += 1
+                stats = RunStats(requests=sent.requests)
+                self.store.finish_run(run_id, stats, ok=False, error=f"{type(exc).__name__}: {exc}")
+                log.exception("%s failed", BOT_TITLES.get(name, name))
+                return None
+            finally:
+                state["running"] = False
+                state["last_duration"] = round(time.monotonic() - started, 2)
         state["failures"] = 0
-        stats.requests = self.http.total_requests - before
+        stats.requests = sent.requests
         self.store.finish_run(run_id, stats, ok=True)
         if stats.signals and name in SOURCE_BOTS:
             self.ctx.notify()

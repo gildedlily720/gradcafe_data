@@ -778,6 +778,11 @@ def test_a_purchase_by_a_sitting_member_becomes_one_signal_shaped_as_the_contrac
             "sic": "3812",
             "sector": "defense",
             "committees": ["HSAS", "HSAS28", "HSWM"],
+            "committee_names": {
+                "HSAS": "House Committee on Armed Services",
+                "HSAS28": "Subcommittee on Seapower and Projection Forces",
+                "HSWM": "House Committee on Ways and Means",
+            },
             "committee_match": ARMED_MATCH,
             "leadership": None,
             "published_precision": PRECISION_MINUTE,
@@ -875,6 +880,7 @@ def test_sales_and_options_reported_to_the_senate_carry_the_senators_seat_and_le
     assert details["published_precision"] == PRECISION_DATE and details["comment"] == "Sold to rebalance"
     assert (details["sic"], details["sector"]) == ("6022", "financials")  # sector derived from the SIC code
     assert details["committees"] == ["SSBK"] and details["leadership"] == "Senate Majority Whip"
+    assert details["committee_names"] == {"SSBK": "Senate Committee on Banking"}
     match = details["committee_match"]
     assert (match["level"], match["committee"], match["chair_or_ranking"], match["title"]) == (
         LEVEL_SPECIFIC,

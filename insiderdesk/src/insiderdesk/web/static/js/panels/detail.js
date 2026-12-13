@@ -217,6 +217,20 @@ function text(value, fallback = DASH) {
   return isText(value) ? value : fallback;
 }
 
+// The member's committees by name where the signal names them, else by code. A subcommittee is
+// listed in brackets after its committee when both are there (its code starts with the committee's).
+function committeeText(codes, names) {
+  const named = names && typeof names === "object" ? names : {};
+  const groups = [];
+  for (const code of codes.filter(isText)) {
+    const name = isText(named[code]) ? named[code] : code;
+    const parent = groups.find((g) => code.length > g.code.length && code.startsWith(g.code));
+    if (!parent) groups.push({ code, name, subs: [] });
+    else parent.subs.push(name.startsWith(`${parent.name}, `) ? name.slice(parent.name.length + 2) : name);
+  }
+  return groups.map((g) => (g.subs.length ? `${g.name} (${g.subs.join("; ")})` : g.name)).join("; ");
+}
+
 function thresholdOf(sig, ctx) {
   return isNum(sig.threshold) ? sig.threshold : ctx.threshold();
 }
@@ -516,7 +530,7 @@ function congressFacts(sig, d, add) {
     const why = [match.level, match.why].filter(isText).join(": ");
     add("Committee match", `${match.committee_name}${title}${why ? ` (${why})` : ""}`);
   }
-  if (Array.isArray(d.committees) && d.committees.length) add("Committees", d.committees.filter(isText).join(", "));
+  if (Array.isArray(d.committees) && d.committees.length) add("Committees", committeeText(d.committees, d.committee_names));
   add("Leadership", text(d.leadership, ""));
   add("Sector", sectorText(d));
   const amended = isNum(d.amendment) && d.amendment > 0 ? `, amendment ${int(d.amendment)}` : isText(d.filing_status) ? `, row marked ${d.filing_status}` : "";

@@ -33,12 +33,15 @@ Tests mock the network with ``respx``; nothing here needs the real internet.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import http.cookiejar
 import json
 import logging
 import random
 import re
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit
@@ -287,6 +290,40 @@ def redact_url(url: str) -> str:
     return rebuilt
 
 
+class RequestCounter:
+    """The requests sent on behalf of one piece of work (a bot's run), counted as they are sent.
+
+    Bots of one cycle run at the same time on one :class:`Http`, so a difference of
+    :attr:`Http.total_requests` taken around a run would also count the requests of the others."""
+
+    __slots__ = ("requests",)
+
+    def __init__(self) -> None:
+        self.requests = 0
+
+
+_COUNTERS: contextvars.ContextVar[tuple[RequestCounter, ...]] = contextvars.ContextVar(
+    "insiderdesk_request_counters", default=()
+)
+
+
+@contextlib.contextmanager
+def count_requests() -> Iterator[RequestCounter]:
+    """Count every request sent inside the block by this task and by the tasks it starts there.
+    Blocks may nest: a request counts in each block it is sent in."""
+    counter = RequestCounter()
+    token = _COUNTERS.set((*_COUNTERS.get(), counter))
+    try:
+        yield counter
+    finally:
+        _COUNTERS.reset(token)
+
+
+def _counted() -> None:
+    for counter in _COUNTERS.get():
+        counter.requests += 1
+
+
 @dataclass
 class HostStats:
     requests: int = 0
@@ -492,6 +529,7 @@ class Http:
             await self._wait_turn(host)
             stats.requests += 1
             self.total_requests += 1
+            _counted()
             stats.last_at = time.time()
             try:
                 resp = await self._client.request(
@@ -527,6 +565,7 @@ class Http:
                     await self._wait_turn(to_host)
                     stats.requests += 1
                     self.total_requests += 1
+                    _counted()
                     resp = await self._client.send(hop)
             except (httpx.TransportError, httpx.TimeoutException) as exc:
                 stats.errors += 1

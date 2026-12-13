@@ -47,7 +47,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
-from ..http import ConfigurationError, HostBlocked, HTTPError, scrub
+from ..http import ConfigurationError, HostBlocked, HTTPError, count_requests, scrub
 from ..models import (
     BOT_CONGRESS,
     DIR_BUY,
@@ -854,45 +854,45 @@ class CongressRadar(Bot):
         stats = RunStats()
         run = _Run(now=self.ctx.now(), stats=stats)
         self._answers = {t: a for t, a in self._answers.items() if run.now - a[0] < ANSWER_MAX_AGE}
-        requests_before = self.http.total_requests
         notes: list[str] = []
         polled = 0
         failures: list[BaseException] = []
-        try:
-            for source in self._source_list():
-                label = _SHORT_NAMES.get(source.source, source.source)
-                on, why = _is_on(source)
-                if not on:
-                    notes.append(f"{label}: off ({_short(why or 'no reason given')})")
-                    continue
-                wait = self._seconds_until_due(source.source, run.now)
-                if wait > 0:
-                    notes.append(f"{label}: next poll in {wait:.0f} s")
-                    continue
-                self._polled_at[source.source] = run.now
-                polled += 1
-                tally = _Tally()
-                try:
-                    await self._poll(run, source, tally)
-                except RosterUnavailable:
-                    raise
-                except Exception as exc:
-                    failures.append(exc)
-                    stats.errors += 1
-                    self._last_error[source.source] = f"{iso(run.now)} {_error_text(exc)}"
-                    self.log.warning("%s poll failed: %s", label, _error_text(exc))
-                    done = tally.sentence()
-                    notes.append(
-                        f"{label}: failed ({_short(_error_text(exc))})"
-                        + ("" if done == "nothing new" else f" after {done}")
-                    )
-                else:
-                    self._last_error.pop(source.source, None)
-                    notes.append(f"{label}: {tally.sentence()}")
-        finally:
-            stats.requests = self.http.total_requests - requests_before
-            if stats.signals:
-                self.ctx.notify()
+        with count_requests() as sent:
+            try:
+                for source in self._source_list():
+                    label = _SHORT_NAMES.get(source.source, source.source)
+                    on, why = _is_on(source)
+                    if not on:
+                        notes.append(f"{label}: off ({_short(why or 'no reason given')})")
+                        continue
+                    wait = self._seconds_until_due(source.source, run.now)
+                    if wait > 0:
+                        notes.append(f"{label}: next poll in {wait:.0f} s")
+                        continue
+                    self._polled_at[source.source] = run.now
+                    polled += 1
+                    tally = _Tally()
+                    try:
+                        await self._poll(run, source, tally)
+                    except RosterUnavailable:
+                        raise
+                    except Exception as exc:
+                        failures.append(exc)
+                        stats.errors += 1
+                        self._last_error[source.source] = f"{iso(run.now)} {_error_text(exc)}"
+                        self.log.warning("%s poll failed: %s", label, _error_text(exc))
+                        done = tally.sentence()
+                        notes.append(
+                            f"{label}: failed ({_short(_error_text(exc))})"
+                            + ("" if done == "nothing new" else f" after {done}")
+                        )
+                    else:
+                        self._last_error.pop(source.source, None)
+                        notes.append(f"{label}: {tally.sentence()}")
+            finally:
+                stats.requests = sent.requests
+                if stats.signals:
+                    self.ctx.notify()
         if run.reference_error is not None:
             notes.append(
                 f"reference data: {_plural(len(run.unanswered), 'ticker')} unknown for now "
@@ -1679,6 +1679,7 @@ class CongressRadar(Bot):
             "sic": verdict.issuer.sic,
             "sector": verdict.issuer.sector,
             "committees": member.committee_codes() if case.sitting else [],
+            "committee_names": member.committee_names() if case.sitting else {},
             "committee_match": verdict.committee_match,
             "leadership": member.leadership if case.sitting else None,
             "published_precision": stamp.precision,

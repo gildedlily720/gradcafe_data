@@ -186,7 +186,8 @@ chamber}`), `owner`* (`self`, `spouse`, `joint`, `child`), `asset_type`* (`stock
 `asset_type_raw`, `tx_type`* (`purchase`, `sale_full`, `sale_partial`), `report_id`*, `row`*,
 `filing_date`* (`YYYY-MM-DD`, the chamber's own date), `lag_days`* (transaction to filing),
 `notified_date`, `comment`, `issuer_cik`, `sic`, `sector`, `committees`* (committee codes the
-member sits on), `committee_match`* (`{level: "specific" | "broad" | None, committee,
+member sits on), `committee_names` (code -> display name from the roster's committee file; a code
+it does not name is left out), `committee_match`* (`{level: "specific" | "broad" | None, committee,
 committee_name, sector, why, chair_or_ranking, title}`), `leadership` (title or `None`),
 `published_precision` (`"date"` when the source publishes a date rather than a time; gives the
 staleness rule a day of slack), `visible_at` (UTC ISO, optional: when the report first appeared

@@ -399,3 +399,18 @@ def test_console_output_never_carries_terminal_controls_or_direction_overrides(c
     assert "\x1b" not in printed and "\x07" not in printed and "\x9b" not in printed
     assert "‮" not in printed and printed.count("�") == 4
     assert "\tcol\nnext" in printed  # tab and newline are layout, not controls
+
+
+def test_signals_says_when_history_signals_are_hidden(env, capsys):
+    """Signals loaded as history are listed only with --backfill. An empty list says that they are
+    hidden, or that the filters match nothing, instead of claiming that nothing was recorded."""
+    from factories import congress_signal
+
+    store = Store(env)
+    store.upsert_signal(congress_signal(is_backfill=True))
+    store.close()
+    code, out = call(capsys, "signals")
+    assert code == 0 and "no live signals; 1 history signal hidden" in out and "--backfill" in out
+    assert "ACME" in call(capsys, "signals", "--backfill")[1]
+    assert "no signals match these filters" in call(capsys, "signals", "--status", "briefed")[1]
+    assert "no signals match these filters" in call(capsys, "signals", "--status", "briefed", "--backfill")[1]

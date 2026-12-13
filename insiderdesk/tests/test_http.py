@@ -8,7 +8,15 @@ import respx
 
 from helpers import no_sleep, run
 from insiderdesk.config import Settings
-from insiderdesk.http import ConfigurationError, HostBlocked, Http, HTTPError, redact_url, scrub
+from insiderdesk.http import (
+    ConfigurationError,
+    HostBlocked,
+    Http,
+    HTTPError,
+    count_requests,
+    redact_url,
+    scrub,
+)
 from insiderdesk.store import Store
 
 SEC_CONTACT = "Test Operator ops@example.org"
@@ -535,3 +543,28 @@ def test_the_sec_contact_echoed_in_an_error_never_reaches_the_message_or_the_bod
     error = run(go())
     for leaked in ("ops@example", "ops@", "@example.org", "Test Operator ops"):
         assert leaked not in str(error) and leaked not in error.body
+
+
+def test_count_requests_counts_its_block_and_the_tasks_started_in_it(settings: Settings):
+    """A request counts in every block it is sent in, tasks started inside included, and in no
+    block it was not sent in."""
+    import asyncio
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+    http = Http(settings, sleep=no_sleep, transport=transport)
+
+    async def go():
+        try:
+            with count_requests() as outer:
+                await http.get("https://example.org/a")
+                with count_requests() as inner:
+                    await asyncio.gather(http.get("https://example.org/b"), http.get("https://example.net/c"))
+                await http.get("https://example.org/d")
+            await http.get("https://example.org/e")
+            with count_requests() as idle:
+                pass
+            return outer.requests, inner.requests, idle.requests, http.total_requests
+        finally:
+            await http.aclose()
+
+    assert run(go()) == (4, 2, 0, 5)

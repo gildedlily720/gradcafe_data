@@ -222,6 +222,11 @@ class Member:
         """Codes of every committee and subcommittee the member sits on, in roster order."""
         return [seat.code for seat in self.seats]
 
+    def committee_names(self) -> dict[str, str]:
+        """The display name of each of those committees, by code, as the roster's committee file
+        gives it. A code that file does not name is left out (its seat's name is the code)."""
+        return {seat.code: seat.name for seat in self.seats if seat.name and seat.name != seat.code}
+
     def to_detail(self) -> dict[str, Any]:
         """The ``details["member"]`` block of a ``congress_trade`` signal."""
         return {

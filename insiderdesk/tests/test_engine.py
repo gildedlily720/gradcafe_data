@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 
+import httpx
+
 from helpers import no_sleep, run
 from insiderdesk.bots.base import Bot
 from insiderdesk.config import Settings
@@ -192,3 +194,53 @@ def test_the_next_pass_backs_off_after_failures_and_waits_out_a_cool_down(settin
     assert engine.next_delay(BOT_CONGRESS, RunStats()) == 60.0
     state["enabled"] = False
     assert engine.next_delay(BOT_CONGRESS, RunStats(errors=2)) == 300.0
+
+
+def test_each_run_records_only_the_requests_it_sent(settings, store):
+    """The source bots of a cycle run at the same time on one Http. Each run records the requests
+    it sent itself; a difference of the shared total would also count the other bot's."""
+    plan = {BOT_FORM4: ("a.example.org", 3), BOT_WHALES: ("b.example.org", 5)}
+
+    def chatty(name: str) -> type[Bot]:
+        host, count = plan[name]
+
+        class Chatty(Bot):
+            def enabled(self):
+                return True, ""
+
+            def interval(self):
+                return 0.01
+
+            async def run_once(self):
+                for _ in range(count):
+                    await self.http.get(f"https://{host}/ping")
+                    await asyncio.sleep(0)  # the other bot sends in between
+                return RunStats(scanned=count)
+
+        Chatty.name = name
+        return Chatty
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+    http = Http(settings, store, sleep=no_sleep, transport=transport)
+    engine = Engine(settings, store=store, http=http, bots={})
+    for name in plan:
+        engine.bots[name] = chatty(name)(engine.ctx)
+        engine.state[name] = {
+            "enabled": True,
+            "reason": "",
+            "running": False,
+            "failures": 0,
+            "next_run_at": None,
+        }
+
+    async def go():
+        try:
+            return await engine.run_cycle()
+        finally:
+            await http.aclose()
+
+    results = run(go())
+    assert http.total_requests == 8
+    assert {name: results[name].requests for name in plan} == {BOT_FORM4: 3, BOT_WHALES: 5}
+    status = store.bot_status()
+    assert {name: status[name]["last_run"]["requests"] for name in plan} == {BOT_FORM4: 3, BOT_WHALES: 5}

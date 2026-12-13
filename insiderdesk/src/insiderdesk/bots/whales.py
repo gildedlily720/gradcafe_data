@@ -100,7 +100,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, ClassVar
 
 from ..config import Settings
-from ..http import HostBlocked, HTTPError, host_of
+from ..http import HostBlocked, HTTPError, count_requests, host_of
 from ..models import (
     BOT_WHALES,
     DIR_BUY,
@@ -744,23 +744,25 @@ class WhaleTracker(Bot):
         """
         now = self.ctx.now()
         run = _Run(RunStats())
-        before = self.http.total_requests
-        try:
-            since = _age(self.store.kv_get(KV_ROUND), now)
-            if since is not None and 0 <= since < MIN_ROUND_SECONDS:
-                run.stats.note = f"skipped: the last round began {since:.0f} s ago (at most two per minute)"
-                return run.stats
-            self.store.kv_set(KV_ROUND, iso(now))
+        with count_requests() as sent:
             try:
-                await self._refresh_list(now, run)
-            except HostBlocked as exc:
-                run.notes.append(_blocked(exc, "list refresh and polling round stopped"))
-            else:
-                await self._poll_round(now, run)
-            await self._cluster_pass(now, run)
-            self._finish(run)
-        finally:
-            run.stats.requests = self.http.total_requests - before
+                since = _age(self.store.kv_get(KV_ROUND), now)
+                if since is not None and 0 <= since < MIN_ROUND_SECONDS:
+                    run.stats.note = (
+                        f"skipped: the last round began {since:.0f} s ago (at most two per minute)"
+                    )
+                    return run.stats
+                self.store.kv_set(KV_ROUND, iso(now))
+                try:
+                    await self._refresh_list(now, run)
+                except HostBlocked as exc:
+                    run.notes.append(_blocked(exc, "list refresh and polling round stopped"))
+                else:
+                    await self._poll_round(now, run)
+                await self._cluster_pass(now, run)
+                self._finish(run)
+            finally:
+                run.stats.requests = sent.requests
         return run.stats
 
     # -- the tracked list (rule A) ----------------------------------------------------------------------

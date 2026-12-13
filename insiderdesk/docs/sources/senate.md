@@ -62,9 +62,12 @@ for testing, and session 2 submitted the form after comparing the fingerprint of
 site showed with the value in section 2.2. No mirror or third-party copy of the data was used at
 any point.
 
-One limit of what "verified" means here: the request shapes and the pages were verified live by
-the capture sessions. The client class in `senate.py` sends those shapes and is tested against
-replays of the captures. It has not itself talked to the site (section 11, step 1).
+What "verified" means here: the request shapes and the pages were verified live by the capture
+sessions. The client class in `senate.py` sends those shapes and is tested against replays of the
+captures. It then talked to the site itself on 2026-12-13, between about 15:15 and 15:28 UTC, with
+the owner's opt-in for testing: in two passes of the desk (`insiderdesk once`: a handshake with the
+fingerprint check, a search of the last 7 days and 2 report pages, 5 requests 2 s apart; the second
+pass found nothing new in its search) and in the live test of section 11, step 1, which passed.
 
 ### 0.1 Endpoints at a glance
 
@@ -923,8 +926,8 @@ the edge makes of a client that returns every 15 minutes for weeks: point 3 of t
 A first run that wants the past year: `discover` with a date 12 months back is 2 requests, and
 fetching the 156 report pages at 2 s each takes a little over five minutes.
 
-What production sends that no capture sent (**OPEN** in the strict sense; none of it is expected
-to matter):
+What production sends that no capture sent (the site accepted all of it when the client itself
+ran on 2026-12-13: section 11, step 1):
 
 - the User-Agent of section 7 instead of `insiderdesk-dev/0.1 (public filings research tool)`;
 - `Accept-Encoding: gzip, deflate` on every request. Session 2 sent none; session 1 sent
@@ -1082,9 +1085,10 @@ What remains, in the order that settles the most:
 
 1. **Run the client once against the site.** `pytest -m live tests/test_senate.py` with the
    opt-in set runs `test_live_search_and_one_report`: a handshake, a 30-day search and one report
-   page, about four requests, through `SenateEFD` itself. The test is skipped without the opt-in
-   and has not been run. It checks the three things production does differently from the
-   captures (end of section 8).
+   page, about four requests, through `SenateEFD` itself. The test is skipped without the opt-in.
+   **Done on 2026-12-13**: it passed, and so did two passes of the desk with the opt-in set, so
+   the site accepts the three things production does differently from the captures (end of
+   section 8).
 2. **Time zone of the date filter.** Two searches on a filing made late in the evening,
    Washington time. Report `2c6aa6e3-1d8d-4ac5-a68a-f9b181eec9f1` was filed on 12/02/2026 at
    11:32 PM Eastern, which is 04:32 on 12/03/2026 in UTC. Search with
@@ -1138,7 +1142,6 @@ Smaller open points:
 - Report pages: whether the `Referer` is needed; an id on the wrong route; a removed report; a
   report without rows; an exchange with two linked symbols (sections 6.1, 6.6, 6.9).
 - Paper filings: the media host and the print route (section 6.7).
-- Production's own request details that no capture sent (end of section 8).
 
 What became of the unverified points U1 to U20 of the first session:
 

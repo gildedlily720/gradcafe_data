@@ -561,6 +561,11 @@ def cmd_signals(args: argparse.Namespace) -> int:
         data = signals(
             store, status=args.status, kind=args.kind, limit=args.limit, include_backfill=args.backfill
         )
+        hidden = 0  # history signals the same filters would show with --backfill
+        if not data["items"] and not args.backfill:
+            hidden = len(
+                signals(store, status=args.status, kind=args.kind, limit=500, include_backfill=True)["items"]
+            )
     finally:
         store.close()
     if args.json:
@@ -584,7 +589,16 @@ def cmd_signals(args: argparse.Namespace) -> int:
             ]  # fmt: skip
         )
     if not rows:
-        out("no signals recorded yet")
+        if hidden:
+            many = "500 or more" if hidden >= 500 else str(hidden)
+            out(
+                f"no live signals; {many} history signal{'' if hidden == 1 else 's'} hidden (loaded as "
+                "context when the desk first read its sources, never briefed): --backfill lists them"
+            )
+        elif args.status or args.kind:
+            out("no signals match these filters")
+        else:
+            out("no signals recorded yet")
         return 0
     out(
         table(
