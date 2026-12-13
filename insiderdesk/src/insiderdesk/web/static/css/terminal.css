@@ -2426,7 +2426,11 @@ button.open:hover {
   color: var(--ink-2);
 }
 
+/* Every wallet row is one line of figures, so the list's lower edge always cuts a row at the same height.
+   At 21.75rem it runs through the middle of the figures, where the row plainly continues below; at 22rem
+   it ran just under them and hid only the tails of the commas, so $3,837,915 read as $3.837.915. */
 .p-whales .scroller {
+  max-height: 21.75rem;
   margin: 0 calc(-1 * var(--pad));
   border-top: 1px solid var(--rule);
 }

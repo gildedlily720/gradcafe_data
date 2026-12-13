@@ -17,7 +17,8 @@
 //   1. every panel renders rows on the sample desk; no text reads NaN, undefined or null; no panel
 //      note is up; the masthead names the desk's mode from the API (Live only with an engine), the
 //      SAMPLE DATA banner follows the API's demo flag; meters are green only for passed and briefed
-//      signals; whale volume is in shares; no tape name or description is cut short;
+//      signals; whale volume is in shares; no tape name or description is cut short; the whale
+//      list's lower edge never runs just under a row's figures (commas would read as full stops);
 //   2. the funnel, the signal and brief counts and the tape count equal what the API's own records
 //      give for the window on screen (signal statuses counted from /api/signals, briefs from
 //      /api/alerts, records from /api/overview), before and after the window is switched; a source
@@ -42,7 +43,8 @@
 //  10. while the desk cannot be reached on the first load, every panel says so, the filters stay
 //      disabled, and the page fills in on its own once the desk answers;
 //  11. on a phone (390 x 844): no sideways scroll even with a long run error, inner scrollers hand
-//      the swipe to the page and stay under half the screen, the detail keeps its score axis;
+//      the swipe to the page and stay under half the screen, the whale list's edge still cuts
+//      through its figures, the detail keeps its score axis;
 //  12. when the API stops answering, the page turns stale, then offline, keeps what it showed, and
 //      goes back to live on its own once the API answers again.
 // Throughout, any console error, page error, Content-Security-Policy violation or request to
@@ -94,6 +96,10 @@ const KEEP_KEYS = new Set([
   "since",
 ]);
 const TIME_KEY = /(?:^|_)(?:at|date|time)$/;
+// Where a scroller's lower edge crosses a line of text, as the share of the line's box above the edge. From
+// this share down to the bottom of the box the edge hides little more than the descenders: the figures look
+// whole while the tails of their commas are gone, and $3,837,915 reads as $3.837.915.
+const UNDER_THE_FIGURES = 0.7;
 
 const problems = [];
 let passed = 0;
@@ -210,6 +216,27 @@ async function chooseWindow(page, key) {
   await Promise.all([page.waitForResponse((r) => r.url().includes(`/api/overview?window=${key}`)), page.click(windowLabel(key))]);
 }
 
+/** The lines of text a scroller's lower edge cuts off just under their figures (see UNDER_THE_FIGURES). */
+async function cutUnderFigures(page, selector) {
+  return page.evaluate(
+    ([sel, under]) => {
+      const scroller = document.querySelector(sel);
+      const edge = scroller.getBoundingClientRect().top + scroller.clientTop + scroller.clientHeight;
+      const walk = document.createTreeWalker(scroller, NodeFilter.SHOW_TEXT);
+      const cut = [];
+      while (walk.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(walk.currentNode);
+        for (const box of range.getClientRects()) {
+          if (box.top < edge && box.bottom > edge && (edge - box.top) / box.height >= under) cut.push(walk.currentNode.data.trim());
+        }
+      }
+      return cut;
+    },
+    [selector, UNDER_THE_FIGURES],
+  );
+}
+
 // --- 1. every panel renders rows -----------------------------------------------------------------
 async function panelsHaveRows(page) {
   const overview = await api("/api/overview?window=session");
@@ -286,6 +313,8 @@ async function panelsHaveRows(page) {
   assert(!seen.clipped.length, `text running out of its cell: ${seen.clipped.join(", ")}`);
   assert(seen.volumeHead.includes("shares"), `the whale volume column is headed "${seen.volumeHead}"`);
   assert(seen.volumeDollars === 0, `${seen.volumeDollars} whale volume(s) shown in dollars`);
+  const underFigures = await cutUnderFigures(page, "#whale-scroll");
+  assert(!underFigures.length, `the whale list's edge runs just under ${underFigures.join(", ")}`);
   for (const [what, pattern] of [
     ["NaN, undefined or null", /\b(NaN|undefined|null)\b/],
     ["a dollar sign before a hyphen", /\$-\d/],
@@ -1090,6 +1119,8 @@ async function phoneFitsAndScrolls(browser) {
     assert(!trapping.length, `scrollers that keep the swipe from the page: ${trapping.join(", ")}`);
     const tall = seen.scrollers.filter((s) => s.height > PHONE.height / 2 + 1).map((s) => `${s.id} ${Math.round(s.height)}px`);
     assert(!tall.length, `scrollers taller than half the screen: ${tall.join(", ")}`);
+    const underFigures = await cutUnderFigures(page, "#whale-scroll");
+    assert(!underFigures.length, `on a phone the whale list's edge runs just under ${underFigures.join(", ")}`);
 
     await page.locator("#sig-body tr button.open").first().focus();
     await page.keyboard.press("Enter");
