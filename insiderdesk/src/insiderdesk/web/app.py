@@ -57,7 +57,10 @@ LAG_SOURCES = (SRC_FORM4, SRC_HOUSE, SRC_SENATE)
 LAG_LIMIT_DAYS = {SRC_HOUSE: 45, SRC_SENATE: 45}  # the STOCK Act's outer limit for a PTR
 EXPLORER_TX = "https://polygonscan.com/tx/"
 
-CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+CSP = (
+    "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
+    "base-uri 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+)  # the Trusted Types directives repeat the page's own meta tag, so the header alone also enforces them
 
 
 # --- helpers --------------------------------------------------------------------------------------

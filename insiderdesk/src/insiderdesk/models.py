@@ -146,7 +146,9 @@ KILL_REASONS: dict[str, str] = {
     ),
     # CONVERGENCE (signal level)
     "score_below_threshold": "Convergence score below the threshold",
-    "stale_at_first_sight": "Published before the alert age limit (startup backlog)",
+    "stale_at_first_sight": (
+        "Too old to brief when scored: past the alert age limit (a backlog, or a late re-score)"
+    ),
     "duplicate_recent_alert": "Same subject already briefed inside the cool-down",
     "score_error": "Could not be scored (malformed signal)",
 }
