@@ -11,6 +11,7 @@ an HTTP server.
 
 from __future__ import annotations
 
+import logging
 import threading
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
@@ -46,6 +47,8 @@ from ..timeutil import iso, utcnow
 
 if TYPE_CHECKING:
     from ..engine import Engine
+
+log = logging.getLogger("insiderdesk.web")
 
 KIND_LABELS = {
     "insider_buy": "Insider buy",
@@ -162,31 +165,43 @@ def all_time_stats(store: Store) -> dict[str, dict[str, Any]]:
 class AllTimeStats:
     """:func:`all_time_stats` for the terminal, computed again only when filings changed.
 
-    Those figures cover every stored filing, so computing them reads all of that history: seconds
-    once months of Form 4 volume are stored. Storing or replacing a filing gives it a new id, so the
-    figures are kept until the newest filing id changes, and computed by one request at a time:
-    requests arriving meanwhile get the figures already computed instead of repeating the work.
+    Those figures cover every stored filing, so computing them reads all of that history: a second
+    or two once a year of Form 4 volume is stored. Storing or replacing a filing gives it a new id,
+    so the figures are kept until the newest filing id changes. The first request computes them
+    (requests arriving meanwhile wait for it); after that, figures made stale by a new filing are
+    computed again on a background thread, one pass at a time, and every request gets the figures
+    already computed without waiting.
     """
 
     def __init__(self, store: Store):
         self.store = store
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # held while a pass runs
         self._cached: tuple[int, dict[str, dict[str, Any]]] | None = None  # (newest filing id, figures)
 
     def get(self) -> dict[str, dict[str, Any]]:
         cached = self._cached
         if cached is not None:
-            if cached[0] == self._newest_filing():
-                return cached[1]
-            if not self._lock.acquire(blocking=False):
-                return cached[1]  # another request is computing them
-        else:
-            self._lock.acquire()  # the first figures: wait for whoever computes them
-        try:
             newest = self._newest_filing()
-            if self._cached is None or self._cached[0] != newest:
+            if cached[0] != newest and self._lock.acquire(blocking=False):
+                try:
+                    threading.Thread(
+                        target=self._recompute, args=(newest,), name="all-time figures", daemon=True
+                    ).start()
+                except BaseException:
+                    self._lock.release()
+                    raise
+            return cached[1]
+        with self._lock:  # the first figures: wait for whoever computes them
+            if self._cached is None:
+                newest = self._newest_filing()
                 self._cached = (newest, all_time_stats(self.store))
             return self._cached[1]
+
+    def _recompute(self, newest: int) -> None:
+        try:
+            self._cached = (newest, all_time_stats(self.store))
+        except Exception as exc:  # the store closing under it, or a database error: try at the next request
+            log.warning("the all-time lag figures were not updated (%s: %s)", type(exc).__name__, exc)
         finally:
             self._lock.release()
 

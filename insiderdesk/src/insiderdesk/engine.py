@@ -60,6 +60,7 @@ PIPELINE_MAX_BACKOFF_SECONDS = 300.0  # a failing pipeline still retries deliver
 DISABLED_RECHECK_SECONDS = 300.0
 MAX_BACKOFF_SECONDS = 900.0
 LOOP_ERROR_SECONDS = 60.0  # the pause after an error outside a bot's own pass
+LOOP_BUSY_TIMEOUT_SECONDS = 1.0  # how long a store call on the event loop waits for a lock held elsewhere
 
 
 def _why(exc: BaseException) -> str:
@@ -85,7 +86,8 @@ class DeskLock:
 
     def __init__(self, db_path: str | Path):
         self.db = Path(db_path)
-        self.path = Path(f"{self.db}.lock")
+        # Beside the file itself: SQLite follows a symbolic link, and so must the lock.
+        self.path = Path(f"{os.path.realpath(self.db)}.lock")
         self._fd: int | None = None
 
     @property
@@ -160,6 +162,7 @@ class Engine:
         self.load_errors: dict[str, str] = {}
         self.state: dict[str, dict[str, Any]] = {}
         self._stop = asyncio.Event()
+        self._pipeline_failures = 0  # consecutive pipeline passes in which CONVERGENCE or BRIEF failed
         self.started_at: str | None = None
         self.ledger = Ledger(settings, self.store, self.http, now=now)
         self.ledger_state: dict[str, Any] = {"last_run_at": None, "last": None, "error": None}
@@ -349,11 +352,12 @@ class Engine:
         return delay
 
     def pipeline_delay(self) -> float:
-        """Seconds until the next timed pipeline pass: the tick, doubled per consecutive failed pass
-        of CONVERGENCE or BRIEF (up to :data:`PIPELINE_MAX_BACKOFF_SECONDS`). A locked database
-        costs every write a busy wait on the event loop, so a failing pipeline must not retry at full
-        speed. New signals still wake it at once."""
-        failures = max((self.state[n]["failures"] for n in PIPELINE_BOTS if n in self.bots), default=0)
+        """Seconds until the next timed pipeline pass: the tick, doubled per consecutive pass in
+        which CONVERGENCE or BRIEF failed (up to :data:`PIPELINE_MAX_BACKOFF_SECONDS`). A locked
+        database costs every write a busy wait on the event loop, so a failing pipeline must not
+        retry at full speed. A pass in which each bot worked or had nothing to do ends the back-off,
+        and new signals still wake it at once."""
+        failures = self._pipeline_failures
         if not failures:
             return PIPELINE_TICK_SECONDS
         return min(PIPELINE_MAX_BACKOFF_SECONDS, PIPELINE_TICK_SECONDS * 2 ** min(failures, 5))
@@ -389,6 +393,7 @@ class Engine:
                 await self._sleep(LOOP_ERROR_SECONDS)
 
     async def _pipeline_pass(self) -> None:
+        failed = False
         for name in PIPELINE_BOTS:
             bot = self.bots.get(name)
             if bot is None:
@@ -399,7 +404,10 @@ class Engine:
                     continue  # nothing to do: do not record an empty run
             except Exception:
                 pass
+            before = self.state[name]["failures"]
             await self.run_bot(name)
+            failed = failed or self.state[name]["failures"] > before
+        self._pipeline_failures = self._pipeline_failures + 1 if failed else 0
 
     async def _ledger_loop(self) -> None:
         while not self._stop.is_set():
@@ -418,8 +426,14 @@ class Engine:
         Raises :class:`RuntimeError` when a loop ends while the desk is open. The loops catch every
         error, so only a bug can do that; the desk then closes rather than stay up without the loop,
         and the process exits non-zero for its supervisor to start a fresh one.
+
+        The bots, and under ``insiderdesk run`` the terminal, share the event loop: a store call
+        that waits there for another connection's write lock freezes them all. So the loop's own
+        connection waits :data:`LOOP_BUSY_TIMEOUT_SECONDS` at most; the pass then fails, and its
+        back-off tries it again.
         """
         self._mark_session()
+        self.store.set_busy_timeout(LOOP_BUSY_TIMEOUT_SECONDS)
         tasks = [
             asyncio.create_task(self._source_loop(n), name=f"bot:{n}") for n in SOURCE_BOTS if n in self.bots
         ]

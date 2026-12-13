@@ -738,6 +738,45 @@ def test_serve_shows_a_desk_without_changing_its_database(tmp_path, settings, ca
     assert "read-only view" in output and "Traceback" not in output
 
 
+def test_serve_refuses_a_database_from_an_earlier_version_and_says_how_to_upgrade_it(
+    tmp_path, settings, capsys
+):
+    """The previous release's alerts had no status. A read-only view cannot add the column, and its
+    overview answered 500; serve says why at the start instead, and leaves the file as it is."""
+    db = tmp_path / "desk.db"
+    settings.db_path = db
+    store = Store(db)
+    seed(settings, store)
+    store.close()
+    capsys.readouterr()
+    raw = __import__("sqlite3").connect(db)
+    raw.execute("PRAGMA journal_mode=DELETE")
+    raw.execute("ALTER TABLE alerts DROP COLUMN status_reason")
+    raw.execute("ALTER TABLE alerts DROP COLUMN status")
+    raw.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+    raw.commit()
+    raw.close()
+    before = db.read_bytes()
+    command = [sys.executable, "-m", "insiderdesk.cli"]
+    done = subprocess.run(
+        [*command, "serve", "--port", str(_free_port())],
+        capture_output=True, text=True, env=_cli_env(tmp_path, db), cwd=tmp_path, timeout=30,
+    )  # fmt: skip
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert (
+        "written by an earlier version of insiderdesk: it has no alerts.status, alerts.status_reason"
+        in done.stdout
+    )
+    assert "insiderdesk stats --db PATH" in done.stdout and "Traceback" not in done.stdout + done.stderr
+    assert db.read_bytes() == before, "serve changed the database"
+    upgrade = subprocess.run(
+        [*command, "stats", "--db", str(db)],
+        capture_output=True, text=True, env=_cli_env(tmp_path, db), cwd=tmp_path, timeout=30,
+    )  # fmt: skip
+    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
+    Store(db, readonly=True).close()  # the advice works: serve opens it now
+
+
 # --- one desk per database ---------------------------------------------------------------------------
 def test_a_second_desk_on_the_same_database_refuses_to_start(tmp_path):
     """Two desks on one file poll every source twice and post every brief twice. The second one must
@@ -886,6 +925,17 @@ def test_the_lag_line_says_how_many_amended_rows_were_left_out():
         == "2d median (n=9; 1 amended row left out)"
     )
     assert cli._lag_text({"median": 2, "n": 9, "amended_left_out": 0}) == "2d median (n=9)"
+    # Dated rows, none counted: the line says why rather than nothing.
+    nothing = {"n": 0, "negative": 0, "amended_left_out": 2, "limit_days": 45}
+    assert cli._lag_text(nothing) == "none counted (2 amended rows left out)"
+    assert (
+        cli._lag_text({**nothing, "negative": 1})
+        == "none counted (1 dated after its report; 2 amended rows left out)"
+    )
+    assert (
+        cli._lag_text({"n": 0, "negative": 3, "amended_left_out": 0})
+        == "none counted (3 dated after their report)"
+    )
 
 
 def test_alerts_say_which_briefs_will_never_be_sent(env, capsys):

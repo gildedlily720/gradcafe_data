@@ -393,6 +393,15 @@ arrived).
 `put_entities`, `replace_members`, `kv_get` / `kv_set`, ...). The key-value table holds cursors and the Senate
 session; it is never exposed by the API.
 
+Each thread has its own connection. The bots share the event loop (and, under `insiderdesk run`, so
+does the terminal's web server), so a store call there that waits for a write lock held elsewhere
+stops them all: the loop's connection waits a second at most (`engine.LOOP_BUSY_TIMEOUT_SECONDS`),
+then the pass fails and its back-off retries it; the terminal's reader threads wait up to 10 s. `Store.close()` does not
+close a connection that another live thread is using, as closing it mid-statement can crash the
+process: it interrupts that statement and waits briefly for the thread to let go. A read-only store
+(`insiderdesk serve`) refuses a database that lacks a table or column of the current schema, as it
+cannot add them; any writable open (`run`, `once`, `stats`) adds them.
+
 ## Tests
 
 `pytest` runs offline: network calls are mocked with `respx`, and parsers are tested against

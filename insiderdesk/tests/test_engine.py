@@ -3,7 +3,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import sqlite3
+import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -318,15 +321,91 @@ def test_a_failing_pipeline_pass_backs_off_until_woken(settings, store, monkeypa
     """A failed CONVERGENCE or BRIEF pass waits longer before the next timed pass (a locked
     database costs a busy wait per write), but new signals still wake it at once."""
     monkeypatch.setattr(engine_module, "PIPELINE_TICK_SECONDS", 30.0)
-    specs = {BOT_CONVERGENCE: make_bot(BOT_CONVERGENCE, lambda n: RunStats())}
+    locked = sqlite3.OperationalError("database is locked")
+    specs = {BOT_CONVERGENCE: make_bot(BOT_CONVERGENCE, lambda n: locked if n < 10 else RunStats())}
     engine, http, _ = engine_with(settings, store, specs)
-    state = engine.state[BOT_CONVERGENCE]
     assert engine.pipeline_delay() == 30.0
-    state["failures"] = 1
+    run(engine._pipeline_pass())
     assert engine.pipeline_delay() == 60.0
-    state["failures"] = 9
+    for _ in range(8):
+        run(engine._pipeline_pass())
     assert engine.pipeline_delay() == engine_module.PIPELINE_MAX_BACKOFF_SECONDS
+    run(engine._pipeline_pass())  # the tenth pass works
+    assert engine.pipeline_delay() == 30.0
     run(http.aclose())
+
+
+def test_the_pipeline_back_off_ends_once_a_pass_has_no_failure(settings, store, monkeypatch):
+    """CONVERGENCE failed once (the database refused its run record, say) and then has nothing to
+    score, so it is not run again and its own failure count stays at 1. The timed passes, which carry
+    BRIEF's delivery retries, still go back to the tick."""
+    monkeypatch.setattr(engine_module, "PIPELINE_TICK_SECONDS", 30.0)
+    work = {"convergence": 1}
+
+    def converge(_n):
+        work["convergence"] = 0  # nothing left to score after this pass
+        return sqlite3.OperationalError("database is locked")
+
+    specs = {
+        BOT_CONVERGENCE: make_bot(BOT_CONVERGENCE, converge, pending=lambda: work["convergence"]),
+        BOT_BRIEF: make_bot(BOT_BRIEF, lambda n: RunStats(), pending=lambda: 1),  # a retry is due every pass
+    }
+    engine, http, calls = engine_with(settings, store, specs)
+    run(engine._pipeline_pass())
+    assert engine.state[BOT_CONVERGENCE]["failures"] == 1 and engine.pipeline_delay() == 60.0
+    run(engine._pipeline_pass())
+    assert calls[BOT_CONVERGENCE] == [0] and calls[BOT_BRIEF] == [0, 1]
+    assert engine.state[BOT_CONVERGENCE]["failures"] == 1  # still what its last run did
+    assert engine.pipeline_delay() == 30.0
+    run(http.aclose())
+
+
+def test_a_write_lock_held_elsewhere_stalls_the_event_loop_briefly_not_until_it_is_released(
+    settings, store, monkeypatch
+):
+    """Store calls on the event loop block it while SQLite waits for another connection's write lock,
+    and every bot (and under `run` the terminal) freezes meanwhile: a 12 s lock froze them for 12 s.
+    The loop's connection gives up after LOOP_BUSY_TIMEOUT_SECONDS; the pass fails and backs off."""
+    monkeypatch.setattr(engine_module, "LOOP_BUSY_TIMEOUT_SECONDS", 0.2)
+    specs = {BOT_FORM4: make_bot(BOT_FORM4, lambda n: RunStats(), interval=0.01)}
+    engine, http, calls = engine_with(settings, store, specs)
+
+    def hold_the_write_lock() -> None:  # another process writing, for 2 s
+        other = sqlite3.connect(settings.db_path)
+        other.execute("BEGIN IMMEDIATE")
+        time.sleep(2.0)
+        other.rollback()
+        other.close()
+
+    async def go() -> list[float]:
+        ticks: list[float] = []
+
+        async def tick() -> None:  # what the terminal's requests see of the loop
+            while True:
+                ticks.append(time.monotonic())
+                await asyncio.sleep(0.02)
+
+        task = asyncio.create_task(engine.run_forever())
+        ticker = asyncio.create_task(tick())
+        holder = threading.Thread(target=hold_the_write_lock)
+        try:
+            await asyncio.sleep(0.1)
+            holder.start()
+            while holder.is_alive():
+                await asyncio.sleep(0.05)
+            return ticks
+        finally:
+            ticker.cancel()
+            engine.stop()
+            await asyncio.wait_for(task, 5)
+            await http.aclose()
+            holder.join(5)
+
+    ticks = run(go())
+    stall = max(b - a for a, b in zip(ticks, ticks[1:], strict=False))
+    assert stall < 1.0, f"the event loop stood still for {stall:.2f} s"
+    assert calls[BOT_FORM4], "the bot ran before the lock"
+    assert engine.state[BOT_FORM4]["failures"] >= 1  # the refused pass is counted, and backs off
 
 
 def test_a_loop_that_ends_anyway_closes_the_desk_with_an_error(settings, store, caplog):
@@ -386,6 +465,34 @@ def test_the_desk_lock_lets_one_desk_hold_a_database(tmp_path):
     assert second.acquire() is True and second.held  # free again once the first desk let go
     second.release()
     second.release()  # twice is harmless
+
+
+@pytest.mark.skipif(engine_module.fcntl is None, reason="no flock on this platform")
+@pytest.mark.parametrize("linked", ["file", "folder"])
+def test_a_second_desk_reaching_the_database_through_a_symbolic_link_is_refused(tmp_path, linked):
+    """SQLite follows the link, so both desks would write the same file and its -wal."""
+    real = tmp_path / "real"
+    real.mkdir()
+    db = real / "desk.db"
+    Store(db).close()
+    elsewhere = tmp_path / "elsewhere"
+    if linked == "file":
+        elsewhere.mkdir()
+        link = elsewhere / "link.db"
+        link.symlink_to(db)
+    else:
+        elsewhere.symlink_to(real, target_is_directory=True)
+        link = elsewhere / "desk.db"
+    first = engine_module.DeskLock(db)
+    assert first.acquire()
+    try:
+        with pytest.raises(engine_module.DeskBusy, match=rf"already running on {re.escape(str(link))} "):
+            engine_module.DeskLock(link).acquire()  # named as the operator gave it
+    finally:
+        first.release()
+    assert sorted(p.name for p in real.iterdir() if p.suffix == ".lock") == ["desk.db.lock"]
+    if linked == "file":
+        assert not any(p.suffix == ".lock" for p in elsewhere.iterdir())
 
 
 def test_the_desk_lock_waits_for_the_store_to_create_a_new_folder(tmp_path):

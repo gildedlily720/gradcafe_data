@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -374,6 +376,16 @@ def test_the_terminal_reads_no_whole_table_once_the_all_time_figures_are_known(c
     assert _whole_table_reads(store, statements) == []
 
 
+def _until(check, seconds: float = 10.0):
+    """Ask ``check`` again until it returns something true, for ``seconds`` at most."""
+    deadline = time.monotonic() + seconds
+    while True:
+        found = check()
+        if found or time.monotonic() > deadline:
+            return found
+        time.sleep(0.02)
+
+
 def test_the_all_time_figures_are_computed_once_and_again_after_a_filing_is_stored(
     client, store, monkeypatch
 ):
@@ -392,35 +404,66 @@ def test_the_all_time_figures_are_computed_once_and_again_after_a_filing_is_stor
     store.save_filing(
         form4_filing(accession="0000999001-26-000124", owner_cik="0001700009", tx_date="2026-11-30")
     )
-    later = client.get("/api/overview?window=24h").json()
-    assert len(calls) == 6  # a new filing (stored, or replacing a placeholder) has a new id: computed again
-    assert {s["key"]: s for s in later["sources"]}["form4"]["lag_days"]["n"] == lag["n"] + 1
+
+    def form4_rows() -> int:
+        data = client.get("/api/overview?window=24h").json()
+        return {s["key"]: s for s in data["sources"]}["form4"]["lag_days"]["n"]
+
+    assert form4_rows() == lag["n"]  # answered at once with what was computed, while a new pass runs
+    # A new filing (stored, or replacing a placeholder) has a new id: computed again, once.
+    assert _until(lambda: form4_rows() == lag["n"] + 1)
+    assert len(calls) == 6
 
 
 def test_requests_during_a_recomputation_get_the_figures_already_computed(
     settings, store, monkeypatch, capsys
 ):
+    """On a desk a year old the figures take seconds to compute, and the terminal gives up on a
+    request after 8: no request waits for a pass over the history once there are figures to show."""
     seed(settings, store)
     cache = web.AllTimeStats(store)
     before = cache.get()
     store.save_filing(form4_filing(accession="0000999001-26-000125", owner_cik="0001700010"))
     entered, release = threading.Event(), threading.Event()
+    passes: list[str] = []
     lag_stats = store.lag_stats
 
     def slow(source, *args, **kwargs):
+        passes.append(source)
         entered.set()
         release.wait(10)
         return lag_stats(source, *args, **kwargs)
 
     monkeypatch.setattr(store, "lag_stats", slow)
-    worker = threading.Thread(target=cache.get)
-    worker.start()
     try:
+        began = time.monotonic()
+        assert cache.get() is before  # stale: answered at once, and a pass starts in the background
         assert entered.wait(10)
         assert cache.get() is before  # no second pass over the history while one is running
+        assert time.monotonic() - began < 5
     finally:
         release.set()
-        worker.join(10)
+    assert _until(lambda: cache.get() is not before)
+    assert cache.get()["form4"]["lag_days"]["n"] == before["form4"]["lag_days"]["n"] + 1
+    assert sorted(passes) == ["form4", "house_ptr", "senate_ptr"]
+
+
+def test_a_failed_recomputation_keeps_the_figures_and_is_tried_again(settings, store, monkeypatch, caplog):
+    seed(settings, store)
+    cache = web.AllTimeStats(store)
+    before = cache.get()
+    store.save_filing(form4_filing(accession="0000999001-26-000126", owner_cik="0001700011"))
+    lag_stats = store.lag_stats
+
+    def refused(*_args, **_kwargs):
+        raise sqlite3.OperationalError("interrupted")  # the store closing under it, say
+
+    monkeypatch.setattr(store, "lag_stats", refused)
+    with caplog.at_level(logging.WARNING, logger="insiderdesk"):
+        assert cache.get() is before
+        assert _until(lambda: "figures were not updated (OperationalError: interrupted)" in caplog.text)
+    monkeypatch.setattr(store, "lag_stats", lag_stats)
+    assert _until(lambda: cache.get() is not before)  # the next request starts another pass
     assert cache.get()["form4"]["lag_days"]["n"] == before["form4"]["lag_days"]["n"] + 1
 
 

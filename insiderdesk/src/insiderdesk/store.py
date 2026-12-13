@@ -3,8 +3,9 @@
 One writer (the engine's event loop) and any number of readers (the web UI's worker threads): the
 database runs in WAL mode and each thread gets its own connection, closed once its thread has ended.
 A read-only store (``Store(path, readonly=True)``, for ``insiderdesk serve``) opens an existing
-database without changing it. All timestamps are UTC ISO strings (``YYYY-MM-DDTHH:MM:SSZ``); JSON
-columns are decoded on read.
+database without changing it, so it refuses one written by an earlier version (:class:`OutdatedDatabase`)
+that a writable open would bring up to date. All timestamps are UTC ISO strings
+(``YYYY-MM-DDTHH:MM:SSZ``); JSON columns are decoded on read.
 
 Bots should use the typed methods. ``query`` / ``execute`` exist for one-off reads in a bot or the
 web layer; schema changes belong here, behind ``SCHEMA_VERSION``.
@@ -12,12 +13,16 @@ web layer; schema changes belong here, behind ``SCHEMA_VERSION``.
 
 from __future__ import annotations
 
+import functools
+import gc
 import json
 import math
 import os
+import re
 import sqlite3
 import stat
 import threading
+import time
 import uuid
 import weakref
 from collections.abc import Iterable, Sequence
@@ -375,6 +380,21 @@ def _filing_day(stamp: str | None) -> date | None:
     return to_eastern(moment).date()
 
 
+# A stamp as the store writes it, from 1970 on and not at midnight exactly: its US Eastern day
+# depends on its UTC date and hour only, as New York has changed its offset on the hour since then.
+_HOURLY_STAMP = re.compile(
+    r"(?:19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T(?!00:00:00Z)(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z"
+)
+
+
+def _json_object(text: str | None) -> dict[str, Any]:
+    try:
+        value = json.loads(text) if text else None
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:
         return None
@@ -417,6 +437,51 @@ def _alive(thread: threading.Thread | None) -> bool:
     return thread is not None and thread.is_alive()
 
 
+# How long :meth:`Store.close` waits for other threads to let go of their connections.
+CLOSE_WAIT_SECONDS = 2.0
+
+
+class _Connection(sqlite3.Connection):
+    """A connection that can be referenced weakly, and that closes once nothing references it. The
+    store never closes a connection another live thread may be using: closing one while its thread
+    runs a statement can crash the whole process."""
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001 - nothing to report to, mid-collection
+            pass
+
+
+def _wait_released(refs: list[weakref.ref[_Connection]], seconds: float) -> None:
+    """Interrupt the statements on these connections until their threads let go of them, for
+    ``seconds`` at most. An interrupt stops the running statement only, so it is repeated. A
+    connection references itself through its statement cache (Python 3.11 and later), so one that
+    no thread holds any more is closed by the garbage collector, run here every 0.2 s."""
+    deadline = time.monotonic() + seconds
+    collect_at = 0.0
+    while True:
+        refs = [ref for ref in refs if ref() is not None]
+        now = time.monotonic()
+        if not refs or now >= deadline:
+            return
+        if now >= collect_at:
+            gc.collect()
+            collect_at = now + 0.2
+            continue
+        for ref in refs:
+            _interrupt(ref())
+        time.sleep(0.01)
+
+
+def _interrupt(conn: sqlite3.Connection | None) -> None:
+    try:
+        if conn is not None:
+            conn.interrupt()  # safe from any thread, unlike close()
+    except sqlite3.Error:  # closed meanwhile
+        pass
+
+
 def _check_desk(conn: sqlite3.Connection) -> None:
     """Refuse a database that is not a desk's (a mistyped path to some other SQLite file)."""
     found = conn.execute(
@@ -426,6 +491,48 @@ def _check_desk(conn: sqlite3.Connection) -> None:
         raise sqlite3.DatabaseError(
             "not an insiderdesk database (it has no filings, signals or bot_runs table)"
         )
+
+
+class OutdatedDatabase(sqlite3.DatabaseError):
+    """A desk's database written by an earlier version: a read-only store cannot bring it up to date."""
+
+    def __init__(self, missing: list[str]):
+        self.missing = missing
+        super().__init__(
+            f"written by an earlier version of insiderdesk (it has no {', '.join(missing)}); a read-only "
+            "open does not upgrade it, opening it once for writing does (insiderdesk run, once or stats)"
+        )
+
+
+@functools.lru_cache(maxsize=1)
+def _schema_columns() -> dict[str, tuple[str, ...]]:
+    """Every table :data:`SCHEMA` creates, with its columns."""
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(SCHEMA)
+        tables = [
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY rowid")
+            if not row[0].startswith("sqlite_")
+        ]
+        return {t: tuple(row[1] for row in conn.execute(f"PRAGMA table_info({t})")) for t in tables}
+    finally:
+        conn.close()
+
+
+def _check_up_to_date(conn: sqlite3.Connection) -> None:
+    """Refuse a database that lacks a table or column of :data:`SCHEMA`, which a writable open (or
+    :meth:`Store._migrate`) would add: reads that use it would fail one by one. A missing index or
+    meta row slows nothing down that matters, and is not refused."""
+    missing: list[str] = []
+    for table, columns in _schema_columns().items():
+        found = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if not found:
+            missing.append(f"table {table}")
+        else:
+            missing.extend(f"{table}.{column}" for column in columns if column not in found)
+    if missing:
+        raise OutdatedDatabase(missing)
 
 
 class Store:
@@ -449,8 +556,9 @@ class Store:
         self._local = threading.local()
         self._all: list[sqlite3.Connection] = []
         self._all_lock = threading.Lock()
+        self._closed = False
         self._owners: dict[sqlite3.Connection, weakref.ref[threading.Thread]] = {}
-        self._anchor = self._connect()  # keeps an in-memory database alive
+        self._anchor = self._connect(anchor=True)  # keeps an in-memory database alive
         with self._anchor:
             self._anchor.executescript(SCHEMA)
             self._migrate(self._anchor)
@@ -487,6 +595,7 @@ class Store:
         self._local = threading.local()
         self._all = []
         self._all_lock = threading.Lock()
+        self._closed = False
         self._owners = {}
         try:
             self._anchor = self._open_checked(f"{path.resolve().as_uri()}?mode=ro")
@@ -501,37 +610,51 @@ class Store:
     def _open_checked(self, uri: str) -> sqlite3.Connection:
         self._uri = uri
         try:
-            conn = self._connect()
+            conn = self._connect(anchor=True)
             _check_desk(conn)  # the first read: SQLite opens the file lazily
+            _check_up_to_date(conn)
         except BaseException:
             self.close()
             raise
         return conn
 
     # -- connections -----------------------------------------------------------------------------
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, anchor: bool = False) -> sqlite3.Connection:
+        """A new connection for the calling thread, or the store's own (``anchor``), refused once
+        the store is closed."""
         if self._uri:  # an in-memory database, or a file opened read-only
-            conn = sqlite3.connect(self._uri, uri=True, check_same_thread=False, timeout=10)
+            conn = sqlite3.connect(
+                self._uri, uri=True, check_same_thread=False, timeout=10, factory=_Connection
+            )
         else:
-            conn = sqlite3.connect(self.path, check_same_thread=False, timeout=10)
+            conn = sqlite3.connect(self.path, check_same_thread=False, timeout=10, factory=_Connection)
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=10000")
         with self._all_lock:
-            self._all.append(conn)
-        return conn
+            if not self._closed:
+                self._all.append(conn)
+                if not anchor:
+                    self._owners[conn] = weakref.ref(threading.current_thread())
+                return conn
+        conn.close()
+        raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
 
     @property
     def conn(self) -> sqlite3.Connection:
-        conn = getattr(self._local, "conn", None)
+        local = self._local
+        conn = getattr(local, "conn", None)
         if conn is None:
             self._close_orphans()
-            conn = self._local.conn = self._connect()
-            with self._all_lock:
-                self._owners[conn] = weakref.ref(threading.current_thread())
+            conn = local.conn = self._connect()
         return conn
+
+    def set_busy_timeout(self, seconds: float) -> None:
+        """How long this thread's statements wait for a lock another connection holds before they
+        fail with "database is locked" (10 s unless set). Other threads' connections keep theirs."""
+        self.conn.execute(f"PRAGMA busy_timeout={max(0, round(seconds * 1000))}")
 
     def _close_orphans(self) -> None:
         """Close the connections of threads that have ended. Server worker threads come and go all
@@ -550,15 +673,30 @@ class Store:
                 pass
 
     def close(self) -> None:
+        """Close every connection, and refuse new ones. Another live thread's connection is not
+        closed under it: its statement is interrupted (that thread gets an OperationalError), and
+        the connection closes once its thread lets go of it, which this waits for briefly."""
+        me = threading.current_thread()
         with self._all_lock:
+            self._closed = True
             conns, self._all = self._all, []
-            self._owners.clear()
-        for conn in conns:
-            try:
-                conn.close()
-            except sqlite3.Error:
-                pass
+            owners, self._owners = self._owners, {}
         self._local = threading.local()
+        busy: list[weakref.ref[_Connection]] = []
+        while conns:
+            conn = conns.pop()
+            owner = owners.pop(conn, None)
+            thread = owner() if owner is not None else None
+            if thread is not me and _alive(thread):
+                _interrupt(conn)
+                busy.append(weakref.ref(conn))
+            else:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+            del conn
+        _wait_released(busy, CLOSE_WAIT_SECONDS)
 
     @contextmanager
     def tx(self):
@@ -1633,13 +1771,21 @@ class Store:
         An amendment restates trades that were disclosed before, so its rows count from the date
         of the report it amends when the source gives it (a Senate amendment does), and a trade
         dated after that report from the amendment's own date. A row from an amendment whose
-        original date is not on file (a House row marked "Amended", a Form 4/A), and a row killed
-        as the repeat of a trade stored from the other report of an amendment pair, are left out
-        and counted in ``amended_left_out``.
+        original date is not on file (a House row marked "Amended", a Form 4/A) is left out and
+        counted in ``amended_left_out``. So is a row killed as the repeat of a trade stored from the
+        other report of an amendment pair, as that trade counts from the other row; but a row of
+        the original report, read after its amendment, counts from its own filing day when the
+        amendment's row is left out, so that the trade is counted once, not never.
+
+        ``None`` when the source has no dated row; ``n`` is 0 when it has some but none counts.
         """
+        # Only rows whose JSON can hold what is read here have it decoded: not the bulk of Form 4.
         sql = (
-            "SELECT t.tx_date AS tx_date, t.kill_reason AS kill_reason, t.details AS details, "
-            "f.published_at AS published_at, f.payload AS payload, f.form_type AS form_type "
+            "SELECT t.tx_date, t.kill_reason, f.published_at, f.form_type, f.id, "
+            "CASE WHEN instr(f.payload, '\"filing_date\"') OR instr(f.payload, '\"amendment\"') "
+            "OR instr(f.payload, '\"source_extra\"') THEN f.payload END, "
+            "CASE WHEN instr(t.details, '\"filing_status\"') OR instr(t.details, '\"duplicate_of\"') "
+            "THEN t.details END "
             "FROM transactions t JOIN filings f ON f.id = t.filing_id "
             "WHERE t.source = ? AND t.tx_date IS NOT NULL AND f.published_at IS NOT NULL"
         )
@@ -1647,18 +1793,55 @@ class Store:
         if since:
             sql += " AND f.published_at >= ?"
             params.append(since)
+        dates: dict[Any, date | None] = {}
+        filing_days: dict[str, date | None] = {}
+        payloads: dict[int, dict[str, Any]] = {}
+
+        def day(value: Any) -> date | None:  # parse_date, once per distinct value
+            if value not in dates:
+                dates[value] = parse_date(value) if isinstance(value, str) else None
+            return dates[value]
+
+        def filed_on(payload: dict[str, Any], stamp: str) -> date | None:
+            filed = day(payload.get("filing_date"))
+            if filed is None:
+                key = stamp[:13] if _HOURLY_STAMP.fullmatch(stamp) else stamp
+                if key not in filing_days:
+                    filing_days[key] = _filing_day(stamp)
+                filed = filing_days[key]
+            return filed
+
         lags: list[int] = []
         negative = left_out = 0
-        for r in self.query(sql, params):
-            traded = parse_date(r["tx_date"])
-            payload = r["payload"] if isinstance(r["payload"], dict) else {}
-            filed = parse_date(payload.get("filing_date")) or _filing_day(r["published_at"])
+        waiting: list[tuple[str, int]] = []  # (the other report, own lag) of repeats read before
+        cursor = self.conn.cursor()
+        cursor.row_factory = None
+        for tx_date, kill_reason, stamp, form_type, filing_id, payload_text, details_text in cursor.execute(
+            sql, params
+        ):
+            if payload_text is None:
+                payload = {}
+            elif filing_id in payloads:
+                payload = payloads[filing_id]
+            else:
+                payload = payloads[filing_id] = _json_object(payload_text)
+            traded = day(tx_date)
+            filed = filed_on(payload, stamp)
             if traded is None or filed is None:
                 continue
-            if r["kill_reason"] in AMENDMENT_REPEATS:
-                left_out += 1
-                continue
-            if _from_amendment(r["form_type"], payload, r["details"]):
+            details = _json_object(details_text)
+            amended = _from_amendment(form_type, payload, details)
+            if kill_reason in AMENDMENT_REPEATS:
+                if amended:
+                    left_out += 1
+                    continue
+                other = details.get("duplicate_of")
+                if isinstance(other, str):  # decided below, once that report is looked up
+                    waiting.append((other, (filed - traded).days))
+                    continue
+                # A Form 4 original read after its 4/A, which names no report: the 4/A's row is left
+                # out, so this one counts.
+            elif amended:
                 original = _amended_report_day(payload, filed)
                 if original is None:
                     left_out += 1
@@ -1670,8 +1853,38 @@ class Store:
                 negative += 1
             else:
                 lags.append(lag)
+
+        def counted_there(where: str) -> bool:
+            """Whether the report ``source:ext_id`` is an amendment whose rows count from the date of
+            the report it amends (a repeat of one of its rows is then left out)."""
+            other_source, _, ext_id = where.partition(":")
+            found = self.conn.execute(
+                "SELECT published_at, payload FROM filings WHERE source = ? AND ext_id = ?",
+                (other_source, ext_id),
+            ).fetchone()
+            if found is None or not isinstance(found[0], str):
+                return False
+            payload = _json_object(found[1])
+            filed = filed_on(payload, found[0])
+            return filed is not None and _amended_report_day(payload, filed) is not None
+
+        decided: dict[str, bool] = {}
+        for other, lag in waiting:
+            if other not in decided:
+                decided[other] = counted_there(other)
+            if decided[other]:
+                left_out += 1
+            elif lag < 0:
+                negative += 1
+            else:
+                lags.append(lag)
         if not lags:
-            return None
+            if not (negative or left_out):
+                return None
+            empty: dict[str, Any] = {"n": 0, "negative": negative, "amended_left_out": left_out}
+            if limit_days is not None:
+                empty["limit_days"] = limit_days
+            return empty
         lags.sort()
         n = len(lags)
         out: dict[str, Any] = {

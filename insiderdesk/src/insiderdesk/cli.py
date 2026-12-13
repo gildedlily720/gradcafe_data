@@ -425,7 +425,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     import uvicorn
 
-    from .store import Store
+    from .store import OutdatedDatabase, Store
     from .web import create_app
 
     settings = load_settings(args)
@@ -435,6 +435,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
     except FileNotFoundError:
         out(f"no database at {settings.db_path}: serve only shows the database of an existing desk.")
         out("Point --db or INSIDERDESK_DB at it, or start a desk with `insiderdesk run`.")
+        return 2
+    except OutdatedDatabase as exc:
+        missing = ", ".join(exc.missing)
+        out(f"{settings.db_path} was written by an earlier version of insiderdesk: it has no {missing}.")
+        out("serve never changes the database, so it cannot bring it up to date. Start the desk once")
+        out("with this version (`insiderdesk run`, or restart its service): it upgrades the file as it")
+        out("opens it. To upgrade a copy without running the bots, run `insiderdesk stats --db PATH` on")
+        out("it once. Then serve it again.")
         return 2
     except sqlite3.Error as exc:
         out(f"cannot read {settings.db_path}: {exc}")
@@ -649,13 +657,19 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 # --- read-only reports ------------------------------------------------------------------------------
 def _lag_text(lag: dict[str, Any]) -> str:
-    """'24d median, 2.7% over 45d (n=221)': the measured gap between a trade and its disclosure."""
+    """'24d median, 2.7% over 45d (n=221)': the measured gap between a trade and its disclosure;
+    'none counted (3 amended rows left out)' when the source has dated rows but none counts."""
     if not lag:
         return ""
-    late = f", {lag['over_limit_pct']}% over {lag['limit_days']}d" if lag.get("limit_days") else ""
     k = int(lag.get("amended_left_out") or 0)
-    amended = f"; {k:,} amended row{'' if k == 1 else 's'} left out" if k else ""
-    return f"{lag['median']}d median{late} (n={lag['n']:,}{amended})"
+    amended = [f"{k:,} amended row{'' if k == 1 else 's'} left out"] if k else []
+    if not lag.get("n"):
+        bad = int(lag.get("negative") or 0)
+        why = [f"{bad:,} dated after {'its' if bad == 1 else 'their'} report"] if bad else []
+        return "none counted" + (f" ({'; '.join(why + amended)})" if why or amended else "")
+    late = f", {lag['over_limit_pct']}% over {lag['limit_days']}d" if lag.get("limit_days") else ""
+    counted = "; ".join([f"{lag['n']:,}", *amended])
+    return f"{lag['median']}d median{late} (n={counted})"
 
 
 # Why a candidate was killed, in the few words of the stats line (models.KILL_REASONS has the long

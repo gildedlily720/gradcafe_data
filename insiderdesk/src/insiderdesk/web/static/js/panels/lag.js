@@ -56,21 +56,26 @@ export function render(overview) {
     byId("lag-foot"),
     "Calendar days from the trade to its official filing, over the dated trades in the database (the window does not apply). " +
       "A Senate amendment's trades count from the report it amends; House and Form 4 rows from amended reports, " +
-      "whose original date is not on file, and repeats of a trade already counted are left out. " +
+      "whose original date is not on file, are left out, and a trade that both reports carry is counted once. " +
       "Median: half were disclosed faster. p90: nine in ten were disclosed within that many days. " +
       "Polymarket fills have no disclosure lag: they are read from the market as they happen.",
   );
 }
 
 function update(li, s, axis) {
-  const lag = s.lag_days && typeof s.lag_days === "object" ? s.lag_days : null;
+  const all = s.lag_days && typeof s.lag_days === "object" ? s.lag_days : null;
+  // Dated rows can all be left out (n is 0): the notes below still say how many and why.
+  const lag = all && isNum(all.n) && all.n > 0 ? all : null;
   const axisMax = axis.max;
   li.dataset.source = s.key;
   li.classList.toggle("is-empty", !lag);
   setText(li.querySelector(".lag-name"), SOURCE_NAMES[s.key] || s.key);
   setText(li.querySelector(".lag-n"), lag ? `${int(lag.n)} ${UNITS[s.key] || "rows"}` : "");
   setText(li.querySelector(".lag-big"), lag ? days(lag.median) : DASH);
-  setText(li.querySelector(".lag-unit"), lag ? `${lag.median === 1 ? "day" : "days"}, median` : "no dated trades yet");
+  setText(
+    li.querySelector(".lag-unit"),
+    lag ? `${lag.median === 1 ? "day" : "days"}, median` : all ? "none counted" : "no dated trades yet",
+  );
   const strip = li.querySelector(".lag-strip");
   const beyond = Boolean(lag && isNum(lag.max) && lag.max > axisMax);
   if (lag) {
@@ -124,14 +129,14 @@ function update(li, s, axis) {
     over.hidden = true;
   }
   const extra = [];
-  if (lag && isNum(lag.negative) && lag.negative > 0) {
-    extra.push(`${int(lag.negative)} ${lag.negative === 1 ? "row is" : "rows are"} dated after their own report (an error in the source document) and left out.`);
+  if (all && isNum(all.negative) && all.negative > 0) {
+    extra.push(`${int(all.negative)} ${all.negative === 1 ? "row is" : "rows are"} dated after their own report (an error in the source document) and left out.`);
   }
-  if (lag && isNum(lag.amended_left_out) && lag.amended_left_out > 0) {
-    const one = lag.amended_left_out === 1;
+  if (all && isNum(all.amended_left_out) && all.amended_left_out > 0) {
+    const one = all.amended_left_out === 1;
     extra.push(
-      `${int(lag.amended_left_out)} ${one ? "row" : "rows"} from amended reports ${one ? "is" : "are"} left out: ` +
-        "a repeat of a trade already counted from its first report, or a row of an amendment whose original date is not on file.",
+      `${int(all.amended_left_out)} ${one ? "row" : "rows"} from amended reports or their originals ${one ? "is" : "are"} left out: ` +
+        "a repeat of a trade counted from the other report, or a row of an amendment whose original date is not on file.",
     );
   }
   const vis = visibility(s.visibility);

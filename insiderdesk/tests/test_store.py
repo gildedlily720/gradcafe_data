@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 import sqlite3
 import stat
+import subprocess
+import sys
 import threading
 from dataclasses import replace
 from datetime import timedelta
@@ -29,7 +31,15 @@ from insiderdesk.models import (
     Signal,
     Transaction,
 )
-from insiderdesk.store import SIG_BRIEFED, SIG_KILLED, SIG_NEW, SIG_PASSED, SIG_SUPPRESSED, Store
+from insiderdesk.store import (
+    SIG_BRIEFED,
+    SIG_KILLED,
+    SIG_NEW,
+    SIG_PASSED,
+    SIG_SUPPRESSED,
+    OutdatedDatabase,
+    Store,
+)
 from insiderdesk.timeutil import iso, utcnow
 
 
@@ -549,6 +559,63 @@ def test_an_amendment_counts_its_trades_from_the_report_it_amends(store: Store):
     assert (form["n"], form["max"]) == (2, 1) and form["amended_left_out"] == 2
 
 
+def test_a_trade_whose_amendment_was_read_first_is_counted_once(store: Store):
+    def report(source, ext, filed, rows, *, form_type="PTR", **payload):
+        return Filing(source=source, ext_id=ext, url="u", actor="Rep X", disposition=KEPT, form_type=form_type,
+                      published_at=f"{filed}T15:00:00Z", payload={"filing_date": filed, **payload},
+                      transactions=rows)  # fmt: skip
+
+    def row(tx_date, kill_reason=None, tx_code="purchase", **details):
+        return Transaction(seq=1, tx_code=tx_code, direction=DIR_BUY, disposition=KILLED if kill_reason else KEPT,
+                           kill_reason=kill_reason, ticker="ACME", tx_date=tx_date, details=details)  # fmt: skip
+
+    # The House: the amendment, read first, marks its row "Amended" and names no original date, so
+    # that row is left out. The original's row, read next, is killed as its repeat; it counts, from
+    # its own filing day (5 days), or the trade would be counted nowhere.
+    store.save_filing(report(SRC_HOUSE, "20039002", "2026-12-10", [row("2026-12-03", filing_status="Amended")],
+                             form_type="PTR/A", amendment=0))  # fmt: skip
+    store.save_filing(report(SRC_HOUSE, "20039001", "2026-12-08", [
+        row("2026-12-03", "ptr_amendment_duplicate", duplicate_of=f"{SRC_HOUSE}:20039002", filing_status="New"),
+    ]))  # fmt: skip
+    house = store.lag_stats(SRC_HOUSE, limit_days=45)
+    assert (house["n"], house["median"], house["amended_left_out"], house["over_limit"]) == (1, 5, 1, 0)
+
+    # The Senate: the amendment read first names the report it amends, so its row counts from that
+    # report's date (18 days) and the original's repeat of it is left out.
+    store.save_filing(report(SRC_SENATE, "amend", "2026-12-09", [row("2026-11-02")], form_type="PTR/A",
+                             amendment=1, source_extra={"report_date": "2026-11-20"}))  # fmt: skip
+    store.save_filing(report(SRC_SENATE, "orig", "2026-11-20", [
+        row("2026-11-02", "ptr_amendment_duplicate", duplicate_of=f"{SRC_SENATE}:amend"),
+    ]))  # fmt: skip
+    senate = store.lag_stats(SRC_SENATE)
+    assert (senate["n"], senate["median"], senate["amended_left_out"]) == (1, 18, 1)
+
+    # Form 4: a 4/A read before its original has no original date on file and is left out; the
+    # original's purchase, killed as its repeat, counts (1 day).
+    store.save_filing(
+        replace(form4("0001-26-000002", rows=[row("2026-12-10", tx_code="P")]), form_type="4/A")
+    )
+    store.save_filing(form4(rows=[row("2026-12-10", "f4_amendment_duplicate", tx_code="P")]))
+    form = store.lag_stats(SRC_FORM4)
+    assert (form["n"], form["median"], form["amended_left_out"]) == (1, 1, 1)
+
+
+def test_a_source_whose_dated_rows_are_all_left_out_still_says_how_many(store: Store):
+    def ptr(ext, tx_date, published, form_type="PTR", **details):
+        return Filing(source=SRC_HOUSE, ext_id=ext, url="u", actor="Rep X", disposition=KEPT, form_type=form_type,
+                      published_at=published,
+                      transactions=[Transaction(seq=0, tx_code="purchase", direction=DIR_BUY, disposition=KEPT,
+                                                ticker="ACME", tx_date=tx_date, details=details)])  # fmt: skip
+
+    assert store.lag_stats(SRC_HOUSE, limit_days=45) is None  # no dated row at all
+    store.save_filing(ptr("1", "2026-11-02", "2026-12-08T15:00:00Z", "PTR/A", filing_status="Amended"))
+    assert store.lag_stats(SRC_HOUSE, limit_days=45) == {
+        "n": 0, "negative": 0, "amended_left_out": 1, "limit_days": 45,
+    }  # fmt: skip
+    store.save_filing(ptr("2", "2026-12-09", "2026-12-08T15:00:00Z"))  # dated after its own report
+    assert store.lag_stats(SRC_HOUSE) == {"n": 0, "negative": 1, "amended_left_out": 1}
+
+
 def test_visibility_delay_is_measured_only_for_reports_seen_to_appear(store: Store):
     def ptr(ext, published, **payload):
         return Filing(source=SRC_HOUSE, ext_id=ext, url="u", actor="Rep X", disposition=KILLED,
@@ -763,6 +830,72 @@ def test_a_live_thread_keeps_its_connection(store: Store):
     assert seen == [1, 1]
 
 
+def test_a_busy_timeout_applies_to_the_thread_that_sets_it(store: Store):
+    """The engine shortens the wait of the event loop's connection; the terminal's readers keep 10 s."""
+    store.set_busy_timeout(0.25)
+    assert store.scalar("PRAGMA busy_timeout") == 250
+    seen: list[int] = []
+    reader = threading.Thread(target=lambda: seen.append(store.scalar("PRAGMA busy_timeout")))
+    reader.start()
+    reader.join()
+    assert seen == [10000]
+
+
+_CLOSE_WHILE_READING = r"""
+import sqlite3, sys, threading, time
+from insiderdesk.store import Store
+
+store = Store(sys.argv[1])
+store.kv_set("a", 1)
+started, outcome = threading.Event(), []
+LONG = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3e8) SELECT COUNT(*) FROM c"
+
+def read():
+    try:
+        if sys.argv[2] == "one long query":
+            started.set()
+            store.scalar(LONG)
+        else:
+            for i in range(10**9):
+                store.scalar(f"SELECT {i % 120} + ?", (i,))
+                if i == 500:
+                    started.set()
+        outcome.append("finished")
+    except sqlite3.Error as exc:
+        outcome.append(type(exc).__name__ + ": " + str(exc))
+
+reader = threading.Thread(target=read)
+reader.start()
+started.wait(30)
+time.sleep(0.2)
+began = time.monotonic()
+store.close()
+took = time.monotonic() - began
+reader.join(30)
+print(outcome, round(took, 1), flush=True)
+"""
+
+
+@pytest.mark.parametrize("load", ["one long query", "many short queries"])
+def test_closing_the_store_interrupts_another_threads_reads_and_does_not_crash(tmp_path, load):
+    """``run`` and ``serve`` close the store as they stop, while a terminal request may still be
+    reading on a worker thread. Closing that thread's connection under it crashed the process
+    (a segmentation fault); its statement is interrupted instead, and the store refuses new ones."""
+    result = subprocess.run(
+        [sys.executable, "-c", _CLOSE_WHILE_READING, str(tmp_path / "desk.db"), load],
+        capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+    assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+    outcome, took = result.stdout.rsplit(" ", 1)
+    assert outcome in (
+        "['OperationalError: interrupted']",
+        "['ProgrammingError: Cannot operate on a closed database.']",
+    ), result.stdout
+    if load == "one long query":
+        assert outcome == "['OperationalError: interrupted']"
+    assert float(took) < 5, result.stdout  # the reader let go: close() did not wait out its query
+
+
 # --- read-only opening (insiderdesk serve) -----------------------------------------------------------
 def test_a_read_only_store_reads_the_desk_and_changes_nothing(tmp_path):
     path = tmp_path / "desk.db"
@@ -801,6 +934,44 @@ def test_a_read_only_store_reads_the_desk_and_changes_nothing(tmp_path):
         assert raw.execute("SELECT name FROM sqlite_master WHERE name = 'filings_subject'").fetchone() is None
     finally:
         raw.close()
+
+
+@pytest.mark.parametrize(
+    ("change", "missing"),
+    [
+        (  # the previous release: alerts were only delivered or not
+            ["ALTER TABLE alerts DROP COLUMN status_reason", "ALTER TABLE alerts DROP COLUMN status"],
+            "alerts.status, alerts.status_reason",
+        ),
+        (["DROP TABLE unreadable_rows"], "table unreadable_rows"),
+        (["ALTER TABLE alerts DROP COLUMN status_reason"], "alerts.status_reason"),  # any column, not one
+    ],
+)
+def test_a_read_only_store_refuses_a_database_from_an_earlier_version_and_changes_nothing(
+    tmp_path, change, missing
+):
+    """A writable open adds what an earlier version did not have; a read-only one cannot, and the
+    terminal's views that read it would fail one by one (the overview with a 500). It says so instead."""
+    path = tmp_path / "desk.db"
+    writer = Store(path)
+    writer.save_filing(form4())
+    writer.close()
+    raw = sqlite3.connect(path)
+    raw.execute("PRAGMA journal_mode=DELETE")
+    for sql in change:
+        raw.execute(sql)
+    raw.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+    raw.commit()
+    raw.close()
+    before = path.read_bytes()
+    with pytest.raises(OutdatedDatabase, match="written by an earlier version") as refused:
+        Store(path, readonly=True)
+    assert ", ".join(refused.value.missing) == missing
+    assert isinstance(refused.value, sqlite3.DatabaseError)  # what a caller of Store already catches
+    assert path.read_bytes() == before
+    if "status, " in missing or "table" in missing:  # what an earlier version left: a writable open adds it
+        Store(path).close()
+        Store(path, readonly=True).close()
 
 
 def test_a_read_only_store_refuses_a_missing_database_and_creates_nothing(tmp_path):
