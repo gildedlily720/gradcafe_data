@@ -1301,6 +1301,7 @@ def test_signal_matches_the_insider_buy_contract() -> None:
             "business_days_to_file": 1,
             "counted_from": "2026-12-09",
             "late": False,
+            "date_problems": [],
             "footnote_flags": [],
             "sic": "3569",
             "sector": "industrials",
@@ -2023,7 +2024,8 @@ def test_a_late_purchase_behind_one_reported_early_is_the_one_named_late(store, 
 
 def test_business_days_are_counted_once_per_filing(monkeypatch: pytest.MonkeyPatch) -> None:
     """The lag of the earliest purchase is the longest: one count decides. Counted row by row, 30
-    rows with a mistyped year (0001) took about 0.4 s each."""
+    rows with a mistyped year (0001) took about 0.4 s each; such a year is no longer counted from
+    (see the next test), but 30 purchases from nine years back are still counted once."""
     starts = []
 
     def counting(start, end):
@@ -2031,10 +2033,50 @@ def test_business_days_are_counted_once_per_filing(monkeypatch: pytest.MonkeyPat
         return business_days_between(start, end)
 
     monkeypatch.setattr(form4_rules, "business_days_between", counting)
-    rows = [row(date="0001-01-05", shares=100.0) for _ in range(30)] + [row(date="2026-12-09")]
+    rows = [row(date="2017-12-11", shares=100.0) for _ in range(30)] + [row(date="2026-12-09")]
     ev = judge(doc(*rows), ctx(filed_date="2026-12-10"))
-    assert [day.isoformat() for day in starts] == ["0001-01-05"]
-    assert ev.signal.details["counted_from"] == "0001-01-05" and ev.signal.details["late"] is True
+    assert [day.isoformat() for day in starts] == ["2017-12-11"]
+    assert ev.signal.details["counted_from"] == "2017-12-11" and ev.signal.details["late"] is True
+    assert ev.signal.details["date_problems"] == []
+
+
+@pytest.mark.parametrize(
+    ("dates", "timing", "problems", "tail"),
+    [
+        # A lone purchase dated after the filing day: nothing to count from, and the brief says so.
+        (
+            ("9999-12-30",),
+            (None, None, None),
+            ["9999-12-30"],
+            "| traded 9999-12-30, filed 2026-12-10 16:05 ET; date as filed cannot be right: 9999-12-30",
+        ),
+        # Counted from the year-1 typo, this on-time filing was 508,275 business days late (-10) and
+        # killed; now the real purchase decides. Not every purchase is dated right: no timely either.
+        (
+            ("0001-01-05", "2026-12-09"),
+            (1, "2026-12-09", None),
+            ["0001-01-05"],
+            "| traded 0001-01-05 to 2026-12-09, filed 2026-12-10 16:05 ET"
+            " (1 business day after the purchase of 2026-12-09); date as filed cannot be right: 0001-01-05",
+        ),
+        # More than ten years before the filing day is taken for a typo too; ten years to the day is not.
+        (("2016-12-09", "2026-12-09"), (1, "2026-12-09", None), ["2016-12-09"], None),
+        (("2016-12-10", "2026-12-09"), (2503, "2016-12-10", True), [], None),
+    ],
+)
+def test_a_purchase_date_that_cannot_be_right_is_named_and_not_counted_from(
+    dates, timing, problems, tail, store, settings
+) -> None:
+    """R3F review: once a mistyped year no longer stopped the pass, the date was scored as filed."""
+    ev = judge(doc(*(row(date=day, shares=20_000.0) for day in dates)), ctx(filed_date="2026-12-10"))
+    assert tuple(ev.signal.details[key] for key in TIMING) == timing
+    assert ev.signal.details["date_problems"] == problems
+    stored, score = scored(ev, store, settings)
+    if timing[2] is None:
+        assert component(score, "late") is None and component(score, "timely") is None
+    if tail is not None:
+        brief = briefing.build_brief({**stored, "score": score.total, "score_detail": score.to_dict()})
+        assert brief.splitlines()[3].endswith(tail)
 
 
 def test_scoring_sees_cautions_entities_and_new_positions(store, settings) -> None:

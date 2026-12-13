@@ -70,7 +70,7 @@ cannot drift from the code.
 | cluster | 15 / 25 / 30 | 2 / 3 / 4 or more distinct insiders bought the issuer within `FORM4_CLUSTER_DAYS` (14) either side; a co-buyer counts from $25K; joint filers of one purchase count once |
 | conviction | 3 / 5 / 8 | the purchase raised the reported holding by 10% / 25% / 100%; a first reported position scores 8 |
 | timely | 5 | every purchase on the form was filed within the two business days Section 16 allows |
-| late | -10 | at least one purchase was filed later than that (each has its own deadline): the news is older than it looks |
+| late | -10 | at least one purchase was filed later than that (each has its own deadline): the news is older than it looks. A purchase dated after the filing day, or more than ten years before it, is taken for a mistyped date: it never makes a filing late, the filing gets no timely points, and the brief names the date |
 | congress overlap | 5 | a member of Congress disclosed buying the same ticker, traded between 45 days before the insider's purchase and the day the Form 4 was filed (Washington time). A report disclosed later counts once it arrives, and the signal is scored again; a put sold is not a purchase and does not count |
 | congress committee overlap | 10 | ... and that member sits on a committee with jurisdiction over the issuer's sector (replaces the 5) |
 | entity owner | -15 | the buyer is a fund or company rather than a person |

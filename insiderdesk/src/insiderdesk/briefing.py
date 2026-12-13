@@ -214,11 +214,17 @@ def brief_insider_buy(s: dict[str, Any]) -> list[str]:
     start = d.get("counted_from") or first
     after = (" the first trade" if start == first else f" the purchase of {start}") if several else ""
     lag_txt = "" if lag is None else f" ({lag} business day{'s' if lag != 1 else ''} after{after})"
+    # A purchase dated after the filing day, or decades before it, is a mistyped date: say so rather
+    # than pass it on as when the trade happened.
+    odd = [str(day) for day in d.get("date_problems") or [] if day]
+    odd_txt = (
+        f"; date{'s' if len(odd) > 1 else ''} as filed cannot be right: {esc(', '.join(odd))}" if odd else ""
+    )
     return [
         f"**INSIDER BUY · {esc(s['subject'])}** - {esc(s['subject_name'])} · score **{_score(s)}**/100",
         f"WHO: {who}",
         f"SIZE: {size}",
-        f"WHY: {top_reasons(s.get('score_detail'))} | traded {traded}, filed {eastern_stamp(s.get('published_at'))}{lag_txt}",
+        f"WHY: {top_reasons(s.get('score_detail'))} | traded {traded}, filed {eastern_stamp(s.get('published_at'))}{lag_txt}{odd_txt}",
         f"FILING: {_link(s.get('official_url'))}",
     ]
 

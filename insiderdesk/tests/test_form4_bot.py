@@ -586,6 +586,48 @@ def test_a_mistyped_year_in_one_form4_does_not_stop_the_filings_listed_with_it(s
     assert (row["disposition"], row["kill_reason"], stats.errors) == (KILLED, "f4_amendment_duplicate", 0)
 
 
+def test_a_purchase_with_a_mistyped_year_is_briefed_with_a_caution_and_not_as_late(
+    settings, store, sec, capsys
+):
+    """R3F review, end to end: a 300-share row dated 0001-01-05 filed with a 40,000-share purchase of
+    2026-12-09 made the filing 508,275 business days late (-10, killed at 78; 93 without the row).
+    The mistyped date is not counted from: the real purchase decides the lag, and the brief names
+    the date that cannot be right."""
+    base = ownership_xml("ceo_single_purchase")
+    start = base.index("<nonDerivativeTransaction>")
+    end = base.index("</nonDerivativeTransaction>") + len("</nonDerivativeTransaction>")
+
+    def purchase(day: str, shares: int, after: int) -> str:
+        text = base[start:end].replace("<value>2026-12-09</value>", f"<value>{day}</value>")
+        return text.replace("<value>10000</value>", f"<value>{shares}</value>").replace(
+            "<value>110000</value>", f"<value>{after}</value>"
+        )
+
+    rows = purchase("0001-01-05", 300, 10_300) + purchase("2026-12-09", 40_000, 50_300)
+    typo = Listed(acc(77), base[:start] + rows + base[end:], utc("2026-12-10T21:05:00Z"), "4", "3569")
+    sec.add(typo)
+    sec.issuers[EXRB[0]] = exrb_doc(typo)
+    bot, _ = make_bot(settings, store)
+    assert run(bot.run_once()).errors == 0
+    run(Convergence(bot.ctx).run_once())
+    run(Brief(bot.ctx).run_once())
+
+    (signal,) = store.signals()
+    details = store.get_signal(signal["id"])["details"]
+    assert (details["business_days_to_file"], details["counted_from"], details["late"]) == (
+        1,
+        "2026-12-09",
+        None,
+    )
+    assert details["date_problems"] == ["0001-01-05"]
+    scored = store.get_signal(signal["id"])
+    codes = {c["code"] for c in scored["score_detail"]["components"]}
+    assert scored["status"] == SIG_BRIEFED and not codes & {"late", "timely"}
+    (alert,) = store.recent_alerts()
+    assert "; date as filed cannot be right: 0001-01-05" in alert["brief"]
+    assert "date as filed cannot be right: 0001-01-05" in capsys.readouterr().out
+
+
 def test_a_404_for_one_filing_does_not_stop_the_others_and_a_later_success_replaces_it(settings, store, sec):
     sec.add(
         listed("gift", acc(1), "2026-12-10T21:49:00Z"),

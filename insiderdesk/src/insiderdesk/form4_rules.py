@@ -134,6 +134,9 @@ FLAG_PRICE_RANGE = "price_range"
 FLAG_INDIRECT = "indirect"
 
 LATE_AFTER_BUSINESS_DAYS = 2  # Section 16(a): due before the end of the second business day
+# A purchase dated after its filing day, or more than this many years before it, is taken for a
+# mistyped date: it is not judged for timeliness, and the signal names it (``date_problems``).
+PLAUSIBLE_YEARS_BEFORE_FILING = 10
 FORM_TYPES = ("4", "4/A")
 
 PurchaseSignature = tuple[str, "str | None", int, float]
@@ -875,12 +878,14 @@ def _timeliness(kept: list[Form4Row], ctx: Form4Context) -> tuple[int | None, bo
     that could have been reported later, such as a small acquisition Rule 16a-6 lets wait) is not
     judged. Timely needs every judged purchase dated, on or before the filing day and within the
     limit, and no "L" (late) mark from the filer: the mark alone never makes a filing late, but it
-    does stop a timely verdict. A purchase dated after the filing day contradicts it and is not
-    counted from. With nothing to count from, all three are None."""
+    does stop a timely verdict. A purchase dated after the filing day contradicts it, and one dated
+    more than ten years before it is taken for a mistyped year (:func:`_plausible`): neither is
+    counted from, so a typo cannot make a filing late. With nothing to count from, all three are
+    None."""
     filed = _filing_day(ctx)
     judged = [row for row in kept if row.timeliness != "E"]
     dates = [parse_date(row.tx_date) for row in judged]
-    usable = [day for day in dates if day is not None and filed is not None and day <= filed]
+    usable = [day for day in dates if day is not None and _plausible(day, filed)]
     if filed is None or not usable:
         return None, None, None
     first = min(usable)
@@ -889,6 +894,34 @@ def _timeliness(kept: list[Form4Row], ctx: Form4Context) -> tuple[int | None, bo
         return days, True, first.isoformat()
     timely = len(usable) == len(judged) and not any(row.timeliness == "L" for row in judged)
     return days, (False if timely else None), first.isoformat()
+
+
+def _plausible(day: date, filed: date | None) -> bool:
+    """Whether a purchase date can be right for a filing made on ``filed``: on or before that day and
+    not more than :data:`PLAUSIBLE_YEARS_BEFORE_FILING` years before it (the same day of the month,
+    or 28 February for a filing made on the 29th)."""
+    if filed is None:
+        return False
+    year = max(filed.year - PLAUSIBLE_YEARS_BEFORE_FILING, 1)
+    floor = (
+        filed.replace(year=year, day=28) if (filed.month, filed.day) == (2, 29) else filed.replace(year=year)
+    )
+    return floor <= day <= filed
+
+
+def _date_problems(kept: list[Form4Row], ctx: Form4Context) -> list[str]:
+    """The kept purchases' dates, as filed, that cannot be right (:func:`_plausible`): after the
+    filing day, or more than ten years before it. Such a row is still a purchase; its date is
+    shown with a caution and not judged for timeliness."""
+    filed = _filing_day(ctx)
+    if filed is None:
+        return []
+    odd = set()
+    for row in kept:
+        day = parse_date(row.tx_date)
+        if day is not None and not _plausible(day, filed):
+            odd.add(str(row.tx_date))
+    return sorted(odd)
 
 
 def _form_type(doc: Form4Doc, ctx: Form4Context) -> str:
@@ -1026,6 +1059,7 @@ def evaluate(doc: Form4Doc, ctx: Form4Context, *, min_usd: float) -> Evaluation:
         "business_days_to_file": days_to_file,
         "counted_from": counted_from,
         "late": late,
+        "date_problems": _date_problems(kept, ctx),
         "footnote_flags": footnote_flags,
         "sic": ctx.sic,
         "sector": ctx.sector or sector_for_sic(ctx.sic),

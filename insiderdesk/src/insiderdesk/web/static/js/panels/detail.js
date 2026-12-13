@@ -504,6 +504,9 @@ function insiderFacts(sig, d, add) {
     const from = isText(d.counted_from) && d.counted_from !== d.first_tx_date ? `the purchase of ${d.counted_from}` : several ? "the first trade" : "the trade";
     add("Filed", `${int(n)} business ${n === 1 ? "day" : "days"} after ${from}${d.late === true ? ", late" : ""}`);
   }
+  // Purchase dates after the filing day, or decades before it, are mistyped: not judged for timeliness.
+  const odd = Array.isArray(d.date_problems) ? d.date_problems.filter(isText) : [];
+  if (odd.length) add("Date problem", `${odd.join(", ")} as filed cannot be right; not counted for the filing lag`);
   if (isNum(d.shares_after)) {
     const change = d.new_position === true ? ", a new position" : isNum(d.holding_increase_pct) ? `, up ${pct(d.holding_increase_pct)}` : "";
     add("Holding after", `${int(d.shares_after)} shares${change}`);

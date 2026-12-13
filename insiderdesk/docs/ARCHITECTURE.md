@@ -125,13 +125,16 @@ kept purchase rows), `first_tx_date`*, `last_tx_date`*, `shares_after` (shares o
 kept row, same ownership line), `holding_increase_pct` (purchased shares as a percentage of the
 holding before them; `None` when unknown), `new_position`* (nothing was held before the purchases),
 `business_days_to_file`* (from the first judged purchase to the filing date: the earliest kept
-purchase not marked `E` and dated on or before the filing date), `counted_from` (that purchase's
-date), `late`* (`True` when any judged purchase was filed more than 2 business days after it, the
-same as that count exceeding 2; `False` only when every judged purchase is dated, on or before the
-filing date and on time; `None` otherwise; computed from the dates: the filer's own `L` mark never
-makes a filing late on its own but stops a `False`; a purchase marked `E`, reported early, could
-have been reported later, as a small acquisition Rule 16a-6 lets wait, and is not judged: when every
-kept one is marked `E`, all three are `None`), `footnote_flags`* (list drawn from `offering_hint`,
+purchase not marked `E` and dated on or before the filing date, and not more than ten years before
+it), `counted_from` (that purchase's date), `late`* (`True` when any judged purchase was filed more
+than 2 business days after it, the same as that count exceeding 2; `False` only when every judged
+purchase is dated, on or before the filing date, not more than ten years before it and on time;
+`None` otherwise; computed from the dates: the filer's own `L` mark never makes a filing late on its
+own but stops a `False`; a purchase marked `E`, reported early, could have been reported later, as
+a small acquisition Rule 16a-6 lets wait, and is not judged: when every kept one is marked `E`, all
+three are `None`), `date_problems`* (the kept purchases' dates, as filed, that cannot be right:
+after the filing date, or more than ten years before it, taken for mistyped years; the brief and
+the terminal show them with a caution, and they are not counted from), `footnote_flags`* (list drawn from `offering_hint`,
 `plan_hint`, `price_range`, `indirect`), `sic`, `sector`, `security_titles`* (the titles of the
 kept rows' securities as filed: Table I can carry preferred stock, units or notes as well as common
 stock), `equity_swap`* (`True` when a kept row says an equity swap was involved), `amends` (for a
