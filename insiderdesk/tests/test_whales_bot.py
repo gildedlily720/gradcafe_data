@@ -221,7 +221,9 @@ class Service:
     carries a ``Date`` header on the Data API's clock, which is block time: the desk's clock
     (``clock``, set by :class:`Desk`) less ``skew``, the seconds the desk's clock runs ahead. With
     ``age`` set, every Data API answer is a CDN copy made ``age`` seconds before its ``Date`` (the
-    ``Age`` header), and a poll holds no row newer than that."""
+    ``Age`` header), and a poll holds no row newer than that. With ``lag`` set, the Data API serves
+    ``lag`` seconds behind the chain: no answer (poll or probe) holds a row younger than that, and
+    ``/v2/status`` reports it as ``serving.lag_seconds``."""
 
     def __init__(self) -> None:
         self.board: list[dict[str, Any]] = []
@@ -242,6 +244,7 @@ class Service:
         self.clock: Clock | None = None
         self.skew = 0
         self.age = 0
+        self.lag = 0
         self.polls: list[tuple[str, int]] = []
         self.probes: list[str] = []
         self.count: Counter[str] = Counter()
@@ -297,7 +300,7 @@ class Service:
                 return httpx.Response(self.probe_status[wallet], text="not now")
             if wallet in self.probe:
                 return httpx.Response(200, text=self.probe[wallet])
-            rows = sorted(self._typed(wallet, params), key=lambda row: row["timestamp"], reverse=True)
+            rows = sorted(self._held(self._typed(wallet, params)), key=lambda r: r["timestamp"], reverse=True)
             return page(rows[: int(params["limit"])])
         self.count["poll"] += 1
         start = int(params["start"])
@@ -307,13 +310,16 @@ class Service:
             return httpx.Response(status, text="not now")
         if wallet in self.pages:
             return httpx.Response(200, text=self.pages[wallet])
-        made = int(self.clock.now.timestamp()) - self.skew - self.age if self.clock else None
-        rows = [
-            row
-            for row in self._typed(wallet, params)
-            if row["timestamp"] >= start and (made is None or row["timestamp"] <= made)
-        ]
+        rows = [row for row in self._held(self._typed(wallet, params)) if row["timestamp"] >= start]
         return page(sorted(rows, key=lambda row: row["timestamp"]))
+
+    def _held(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The rows the answer holds: none younger than the moment its copy was made (``skew``,
+        ``age``) less the serving lag (``lag``)."""
+        if self.clock is None:
+            return rows
+        made = int(self.clock.now.timestamp()) - self.skew - self.age - self.lag
+        return [row for row in rows if row["timestamp"] <= made]
 
     def _typed(self, wallet: str, params: Any) -> list[dict[str, Any]]:
         """The rows of ``wallet`` that the request's ``type`` filter lets through."""
@@ -330,7 +336,11 @@ class Service:
     def _status(self, request: httpx.Request) -> httpx.Response:
         self._reach(request)
         self.count["status"] += 1
-        return httpx.Response(200, text=(POLY / "dataapi_status.json").read_text(encoding="utf-8"))
+        if not self.lag:
+            return httpx.Response(200, text=(POLY / "dataapi_status.json").read_text(encoding="utf-8"))
+        body = load("dataapi_status.json")
+        body["data"]["serving"]["lag_seconds"] = self.lag
+        return httpx.Response(200, text=dumps(body))
 
     def _gamma(self, request: httpx.Request) -> httpx.Response:
         self.count["gamma"] += 1
@@ -569,6 +579,140 @@ def test_a_probe_answer_that_ignored_the_type_filter_leaves_the_wallet_undecided
     assert stats.errors == 1 and store.tracked_whales() == [] and store.kv_get("whales:probes") == {}
 
 
+CHANGED = "the activity format has changed since 2026-12-13"
+FRESH_FIELDS = (
+    "3 activity rows recorded in the last day with fields that the format of 2026-12-13 does not have: "
+    "the feed has changed, and such rows stay unread until the parser knows the fields"
+)
+
+
+def test_unreadable_probe_answers_keep_the_last_list_and_are_recorded_once(settings, store, service):
+    """Hand-built (OPS-5): the list is built on readable probe answers; then every new row carries a
+    field the format of 2026-12-13 does not have. Eight days later the cached answers have expired
+    and the newest row of each wallet cannot be read. An answer the desk cannot read says nothing
+    about a wallet, so the last list is kept, not emptied; each row is recorded once, under the key
+    a poll gives it (the cold polls of the same run read the rows again), no fill is stored from it,
+    and the run note, the bots panel and the doctor say that the format has changed. The next try
+    is the hourly refresh, with no more probes than rule A allows."""
+    settings.polygon_rpc_url = "none"
+    service.board = board_of(A, B, C)
+    service.add(*(fill(w, T0S - 2 * DAY) for w in (A, B, C)))
+    desk = Desk(settings, store, service)
+    desk.run()
+    later = T0S + 8 * DAY
+    service.add(*(fill(w, later - 100 + 10 * i, settlement_id=f"s{i}") for i, w in enumerate((A, B, C))))
+    stats = desk.run(after=8 * DAY)
+    build = store.kv_get(KV_BUILD)
+    assert [w["address"] for w in store.tracked_whales()] == [A, B, C]
+    assert [w["details"]["last_trade_at"] for w in store.tracked_whales()] == [at(T0S - 2 * DAY)] * 3
+    assert (build["tracked"], build["kept_undecided"], build["skipped"]) == (3, 3, NO_SKIPS)
+    assert build["probes"] == {
+        "asked": 3,
+        "failed": 3,
+        "budget": 60,
+        "stale_answers": 0,
+        "unreadable": {"unknown_field": 3},
+    }
+    assert (service.count["board"], service.count["probe"]) == (2, 6) and stats.errors == 3
+    assert desk.bot.describe()["unreadable_history_rows"] == {"unknown_field": 3}  # the polls were cold
+    assert store.scalar("SELECT COUNT(*) FROM unreadable_rows") == 3 and desk.rows() == []
+    reading = f"3 probe answers with a newest row this desk cannot read (unknown_field 3): {CHANGED}"
+    assert f"{reading}; 3 wallets of the last list kept, undecided" in stats.note
+    assert "3 unreadable history rows recorded" in stats.note and "no wallet to poll" not in stats.note
+    assert desk.bot.describe()["sources"] == {
+        "polymarket": {
+            "label": "Polymarket Data API",
+            "enabled": True,
+            "state": {
+                "problems": [
+                    "the activity probes of the last list build answered 3 rows this desk cannot read "
+                    f"(unknown_field 3): {CHANGED}; 3 wallets of the last list kept, undecided",
+                    FRESH_FIELDS,
+                ]
+            },
+        }
+    }
+    desk.run(after=60)  # within the hour: no board, no probe
+    assert (service.count["board"], service.count["probe"]) == (2, 6)
+    desk.run(after=3600)
+    assert (service.count["board"], service.count["probe"]) == (3, 9)  # asked again: never cached
+    assert [w["address"] for w in store.tracked_whales()] == [A, B, C]
+    assert store.scalar("SELECT COUNT(*) FROM unreadable_rows") == 3
+    checks = {check.name: check for check in run(desk.bot.doctor())}
+    desk.close()
+    assert checks["tracked list"].ok is False and reading in checks["tracked list"].detail
+    assert checks["activity rows"].ok is False and checks["activity rows"].detail.startswith(
+        "3 unreadable rows recorded: 3 history, outside it (unknown_field 3); 3 of them, in the last day"
+    )
+
+
+def test_a_row_a_probe_could_not_read_is_not_counted_again_by_a_poll(desk):
+    """Hand-built (OPS-5): A, B and C are polled warm (WHALE_ACTIVE_DAYS 0); then the newest row of
+    each carries a field the format of 2026-12-13 does not have, and WHALE_ACTIVE_DAYS becomes 30,
+    which rebuilds the list at once with one probe per wallet. The wallets stay on the list. Each
+    probe's row is young and its wallet polled warm, so the probe records it as a live unreadable
+    row, counted in the funnel by this run although every poll of the run fails. The next run's
+    polls read the same rows and count none of them again: the probe used the key a poll uses."""
+    started(desk)
+    t = desk.ts
+    desk.service.add(*(fill(w, t + 10 + 10 * i, settlement_id=f"s{i}") for i, w in enumerate((A, B, C))))
+    desk.settings.whale_active_days = 30
+    desk.service.poll_status.update(dict.fromkeys((A, B, C), 500))
+    first = desk.run(after=60)
+    assert [w["address"] for w in desk.store.tracked_whales()] == [A, B, C]
+    assert desk.store.kv_get(KV_BUILD)["kept_undecided"] == 3 and desk.service.count["probe"] == 3
+    assert (first.scanned, first.unparsed, first.errors) == (3, 3, 6)  # 3 probes and 3 polls failed
+    assert "3 unreadable rows counted" in first.note
+    desk.service.poll_status.clear()
+    second = desk.run(after=60)
+    assert [wallet for wallet, _ in desk.service.polls[-3:]] == [A, B, C]
+    assert (second.scanned, second.unparsed) == (0, 0) and "unreadable" not in second.note
+    funnel = desk.store.funnel()["by_source"]["polymarket"]
+    assert (funnel["scanned"], funnel["unparsed"]) == (3, 3) and desk.rows() == []
+    assert desk.bot.describe()["unreadable_rows"] == {"unknown_field": 3}
+
+
+def test_unreadable_probe_answers_on_the_first_run_track_nobody_and_say_why(settings, store, service):
+    """Hand-built (OPS-5): a new desk. The newest row of A, B and C carries a field the format of
+    2026-12-13 does not have; D has no trade at all. With no last list to keep, a wallet whose
+    activity cannot be read is not tracked: the list is empty, the rows are recorded once, as
+    history (no wallet was polled yet), and D is dormant (an empty answer is no unreadable row).
+    The run note, the bots panel and the doctor say why the list is empty, and keep saying it until
+    the next try, the hourly refresh with at most 60 probes (rule A): no board or probe before it."""
+    settings.polygon_rpc_url = "none"
+    service.board = board_of(A, B, C, D)
+    service.add(*(fill(w, T0S - 100 + 10 * i, settlement_id=f"s{i}") for i, w in enumerate((A, B, C))))
+    desk = Desk(settings, store, service)
+    stats = desk.run()
+    build = store.kv_get(KV_BUILD)
+    assert store.tracked_whales() == [] and (build["tracked"], build["kept_undecided"]) == (0, 0)
+    assert build["skipped"] == {**NO_SKIPS, "dormant": 1, "activity_unknown": 3} and build["complete"]
+    assert build["probes"]["unreadable"] == {"unknown_field": 3} and stats.errors == 3
+    assert desk.bot.describe()["unreadable_history_rows"] == {"unknown_field": 3}
+    assert desk.bot.describe()["unreadable_rows"] == {} and stats.unparsed == 0
+    reading = f"3 probe answers with a newest row this desk cannot read (unknown_field 3): {CHANGED}"
+    empty = (
+        "no wallet to poll: the tracked list is empty, and the last list build left out 3 candidates "
+        "whose newest activity row this desk cannot read (unknown_field 3)"
+    )
+    assert reading in stats.note and empty in stats.note
+    assert "3 unreadable history rows recorded" in stats.note
+    assert desk.bot.describe()["sources"]["polymarket"]["state"]["problems"] == [
+        "the activity probes of the last list build answered 3 rows this desk cannot read "
+        f"(unknown_field 3): {CHANGED}; no wallet is tracked until such rows can be read",
+        FRESH_FIELDS,
+    ]
+    again = desk.run(after=60)
+    assert again.note == empty and (service.count["board"], service.count["probe"]) == (1, 4)
+    desk.run(after=3600 - 60)
+    assert (service.count["board"], service.count["probe"]) == (2, 4 + 3)  # D's answer is cached
+    assert store.scalar("SELECT COUNT(*) FROM unreadable_rows") == 3
+    checks = {check.name: check for check in run(desk.bot.doctor())}
+    desk.close()
+    assert checks["tracked list"].ok is False and reading in checks["tracked list"].detail
+    assert checks["activity rows"].ok is False
+
+
 def test_probe_answers_are_cached_and_asked_again_only_once_a_day_old(settings, store, service):
     """Hand-built: three wallets with one trade two days old; the list is refreshed hourly."""
     settings.polygon_rpc_url = "none"
@@ -786,14 +930,16 @@ def test_a_cold_poll_stores_history_and_a_warm_poll_stores_live_rows(desk):
 
     desk.service.add(fill(A, T0S + 40))
     second = desk.run(after=60)
-    assert desk.service.polls[3:] == [(w, T0S - 120) for w in (A, B, C)]  # warm: 120 s overlap
+    # Warm: 120 s before the newest fill read (A's and B's), or one window back (C has none).
+    assert desk.service.polls[3:] == [(A, T0S - 420), (B, T0S - 150), (C, T0S + 60 - 900)]
     assert [row["is_backfill"] for row in desk.rows()] == [1, 1, 0] and second.scanned == 1
-    assert len(desk.rows()) == 3  # B's fill was read again inside the overlap: not stored twice
+    assert len(desk.rows()) == 3  # A's and B's fills were read again: not stored twice
     assert desk.store.kv_get(KV_POLLS)[A] == {
         "at": iso(desk.clock.now),
         "resume_from": None,
         "served_at": desk.ts,
         "ahead": 0,
+        "hwm": T0S + 40,
     }
 
     desk.service.add(fill(C, T0S + 1000))
@@ -805,10 +951,10 @@ def test_a_cold_poll_stores_history_and_a_warm_poll_stores_live_rows(desk):
 
 def test_polls_are_anchored_on_the_data_api_clock_when_this_machine_runs_ahead(settings, store, service):
     """Hand-built (TIME-3): this machine's clock runs 300 s ahead of block time, which is the clock
-    of the Data API's Date header. Warm polls start 120 s before the last poll on the Data API's
-    clock (not on the machine's, which would start after every new fill), so each fill is read and
-    stored live, the cluster gives a live signal, and the run note and the doctor say how far this
-    machine's clock is off."""
+    of the Data API's Date header. Warm polls go by the Data API's clock (on the machine's, the
+    120 s overlap would start after every new fill): with no fill read yet they read one window
+    back on that clock, so each fill is read and stored live, the cluster gives a live signal, and
+    the run note and the doctor say how far this machine's clock is off."""
     settings.polygon_rpc_url = "none"
     settings.whale_active_days = 0
     service.board = board_of(A, B, C)
@@ -817,7 +963,7 @@ def test_polls_are_anchored_on_the_data_api_clock_when_this_machine_runs_ahead(s
     desk.run()  # block time T0: the list is built and every wallet polled cold
     three_buys(desk, T0S + 10, gap=20)
     stats = desk.run(after=60)
-    assert service.polls[3:] == [(w, T0S - 120) for w in (A, B, C)]
+    assert service.polls[3:] == [(w, T0S + 60 - 900) for w in (A, B, C)]  # not 300 s later
     assert [(row["address"], row["is_backfill"]) for row in desk.rows()] == [(A, 0), (B, 0), (C, 0)]
     (signal,) = desk.signals()
     assert signal["is_backfill"] == 0 and stats.signals == 1
@@ -830,14 +976,15 @@ def test_polls_are_anchored_on_the_data_api_clock_when_this_machine_runs_ahead(s
 
 
 def test_a_machine_clock_behind_the_data_api_loses_no_row_and_is_reported(desk):
-    """Hand-built (TIME-3): this machine's clock runs 300 s behind the Data API's. Warm polls start
-    120 s before the last poll on this machine's clock, earlier than they need to, so every fill is
-    read and stored live; nothing is set forward, and the doctor says how far the clock is off."""
+    """Hand-built (TIME-3): this machine's clock runs 300 s behind the Data API's. Warm polls go by
+    this machine's clock, so they start earlier than they need to (one window back on it, with no
+    fill read yet), and every fill is read and stored live; nothing is set forward, and the doctor
+    says how far the clock is off."""
     desk.service.skew = -300
     started(desk)
     three_buys(desk, T0S + 300 + 10, gap=20)  # block time is 300 s ahead of this machine's clock
     stats = desk.run(after=60)
-    assert desk.service.polls[3:] == [(w, T0S - 120) for w in (A, B, C)]
+    assert desk.service.polls[3:] == [(w, T0S + 60 - 900) for w in (A, B, C)]
     assert [(row["address"], row["is_backfill"]) for row in desk.rows()] == [(A, 0), (B, 0), (C, 0)]
     assert stats.signals == 1 and "clock" not in stats.note
     clock = {check.name: check for check in run(desk.bot.doctor())}["clock"]
@@ -852,8 +999,9 @@ def test_a_cached_copy_is_read_again_from_the_moment_it_was_made_and_not_taken_f
     settings, store, service
 ):
     """Hand-built (TIME-3): every Data API answer is a CDN copy made 200 s before its Date, which is
-    longer than the 120 s overlap. Each warm poll starts 120 s before the last copy was made, not
-    before this machine's last poll, so the fills a copy did not hold yet are read from the next
+    longer than the 120 s overlap. No warm poll starts later than 120 s before the last copy was
+    made (rule B's start goes by the copy, not by this machine's last poll), and with no fill read
+    yet each reads one window back, so the fills a copy did not hold yet are read from the next
     one, live; and the clocks agree, so the copy's age is not taken for clock skew."""
     settings.polygon_rpc_url = "none"
     settings.whale_active_days = 0
@@ -863,7 +1011,8 @@ def test_a_cached_copy_is_read_again_from_the_moment_it_was_made_and_not_taken_f
     desk.run()  # the list is built and every wallet polled cold
     three_buys(desk, T0S + 10, gap=20)
     notes = [desk.run(after=60).note for _ in range(5)]
-    assert service.polls[3:6] == [(w, T0S - 200 - 120) for w in (A, B, C)]
+    assert service.polls[3:6] == [(w, T0S + 60 - 900) for w in (A, B, C)]
+    assert all(start <= T0S + 40 - 120 for _, start in service.polls[-3:])  # the last copy: T0 + 40
     assert [(row["address"], row["is_backfill"]) for row in desk.rows()] == [(A, 0), (B, 0), (C, 0)]
     (signal,) = desk.signals()
     assert signal["is_backfill"] == 0
@@ -871,6 +1020,55 @@ def test_a_cached_copy_is_read_again_from_the_moment_it_was_made_and_not_taken_f
     clock = {check.name: check for check in run(desk.bot.doctor())}["clock"]
     desk.close()
     assert (clock.ok, clock.detail) == (True, "within 30 s of the Data API's (0 s apart)")
+
+
+def test_fills_served_later_than_the_overlap_are_read_once_and_live(desk):
+    """Hand-built (NF-a33c-5): the Data API serves 300 s behind the chain (its /v2/status says so),
+    longer than the 120 s overlap. A buys every 15 s for five minutes, B and C once. A warm poll
+    reads back to 120 s before the newest fill it has read (one window at most), so every fill is
+    stored once and live, with one request per wallet and round, and the cluster is a live signal.
+    When the lag falls back to 3 s, eight fills served at once are read too: none is lost, none is
+    counted twice. The doctor says what the lag does to the desk."""
+    desk.service.lag = 300
+    started(desk)
+    t = desk.ts
+    desk.service.add(*(fill(A, t + 5 + 15 * i) for i in range(20)), fill(B, t + 100), fill(C, t + 200))
+    moments = []
+    for _ in range(12):
+        desk.run(after=60)
+        moments += [desk.ts] * 3
+    assert len(desk.rows()) == 22 and {row["is_backfill"] for row in desk.rows()} == {0}
+    (signal,) = desk.signals()
+    assert (signal["is_backfill"], signal["published_at"]) == (0, at(t + 200))
+    polls = desk.service.polls[3:]
+    assert len(polls) == len(moments) and desk.service.count["poll"] == 3 + 36  # one page per poll
+    assert all(start >= moment - 900 for (_, start), moment in zip(polls, moments, strict=True))
+    check = {check.name: check for check in run(desk.bot.doctor())}["Polymarket Data API"]
+    assert (check.ok, check.detail) == (
+        False,
+        "source degraded: serving 300 s behind the chain, so fills, and the clusters they make, can reach "
+        "the desk that much later; each poll reads back to 120 s before the newest fill it has read, so a "
+        "fill served late is still read while it is younger than the 900 s window",
+    )
+
+    desk.service.add(*(fill(A, t + 1100 + 15 * i) for i in range(8)))  # served from t + 1400 on
+    for _ in range(11):
+        desk.run(after=60)
+    assert len(desk.rows()) == 22 and desk.ts == t + 1380
+    desk.service.lag = 3
+    recovered = desk.run(after=60)  # all eight are served at once
+    assert len(desk.rows()) == 30 and {row["is_backfill"] for row in desk.rows()} == {0}
+    assert recovered.scanned == 8 and desk.store.funnel()["by_source"]["polymarket"]["scanned"] == 30
+    assert len(desk.signals()) == 1  # A alone: no new cluster
+
+    desk.service.lag = 1000
+    check = {check.name: check for check in run(desk.bot.doctor())}["Polymarket Data API"]
+    assert (check.ok, check.detail) == (
+        False,
+        "source degraded: serving 1000 s behind the chain, more than the 900 s window: if the activity "
+        "feed is that far behind, its fills are older than the window when they are served, further back "
+        "than any poll reads, and no cluster can be found until the lag is back under the window",
+    )
 
 
 def test_a_999_row_is_resolved_by_the_token_lookup_or_deferred_never_stored_as_999(desk):
@@ -936,6 +1134,7 @@ def test_a_row_deferred_by_a_cold_poll_stays_history_when_a_warm_poll_stores_it(
         "resume_from": None,
         "served_at": desk.ts,
         "ahead": 0,
+        "hwm": T0S - 5,
     }
 
 
@@ -1044,8 +1243,10 @@ def test_one_failing_wallet_does_not_stop_the_round(desk):
     assert {row["address"] for row in desk.rows()} == {A, C}
     assert desk.store.kv_get(KV_POLLS)[B] == before  # its last successful poll is unchanged
     del desk.service.poll_status[B]
+    desk.service.add(fill(B, desk.ts + 10))
     desk.run(after=60)
-    assert desk.service.polls[-2] == (B, T0S - 120)  # still counted from its last successful poll
+    # Still warm, from its last successful poll, which read no fill: one window back.
+    assert desk.service.polls[-2] == (B, desk.ts - 900) and desk.rows(address=B)[0]["is_backfill"] == 0
 
 
 def test_requests_that_get_no_answer_are_reported_with_their_reason(desk):
@@ -1138,20 +1339,25 @@ def test_rows_the_parser_does_not_understand_are_counted_once(settings, store, s
 
 def test_a_fill_served_again_older_than_start_is_not_counted_twice(desk):
     """Hand-built (ACC-8): the Data API stops honouring ``start`` and serves A's page on every poll:
-    a fill of 10 s after the first poll and one of 2,000 s before it. The fill already stored keeps
-    its key when it is served older than start, so it is neither stored nor counted again; the old
-    one, older than the window, is left out. The run note and the doctor say the filter was not
-    honoured."""
+    a fill of 10 s after the first poll and one of 2,000 s before it, and from the third poll on
+    one of 150 s after it, which moves the start of the next polls past the first. The fill already
+    stored keeps its key when it is served older than start, so it is neither stored nor counted
+    again; the old one, older than the window, is left out. The run note and the doctor say the
+    filter was not honoured."""
     started(desk)
-    old, row = fill(A, desk.ts - 2000), fill(A, desk.ts + 10)
+    old, row, newer = fill(A, desk.ts - 2000), fill(A, desk.ts + 10), fill(A, desk.ts + 150)
     desk.service.pages[A] = page([old, row]).text  # served whatever start says
-    for _ in range(5):
+    for _ in range(2):
+        desk.run(after=60)
+    desk.service.pages[A] = page([old, row, newer]).text
+    for _ in range(3):
         stats = desk.run(after=60)
     assert desk.service.polls[-3][1] > row["timestamp"]  # the last polls asked for a later start
-    assert [r["ext_id"].split(":")[0] for r in desk.rows()] == [row["transaction_hash"]]
+    keys = [r["ext_id"].split(":")[0] for r in desk.rows()]
+    assert keys == [row["transaction_hash"], newer["transaction_hash"]]
     assert desk.store.scalar("SELECT COUNT(*) FROM unreadable_rows") == 0
     funnel = desk.store.funnel()["by_source"]["polymarket"]
-    assert (funnel["scanned"], funnel["unparsed"]) == (1, 0) and stats.scanned == 0
+    assert (funnel["scanned"], funnel["unparsed"]) == (2, 0) and stats.scanned == 0
     assert (
         "2 rows served older than the requested start (the start filter was not honoured), "
         "1 of them older than the window left out"

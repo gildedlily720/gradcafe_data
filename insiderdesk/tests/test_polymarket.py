@@ -1245,6 +1245,24 @@ def test_newest_trade_reads_the_first_trade_row_and_says_why_an_answer_is_unusab
     assert_identity(route, settings)
 
 
+def test_newest_trade_gives_a_row_it_cannot_read_the_key_a_poll_gives_it(settings):
+    """OPS-5. Raw fixture: the first TRADE row of dataapi_activity_rank1_dormant_50.json, with a
+    field added by hand that the format of 2026-12-13 does not have. The probe's answer fails and
+    carries the row as unreadable, under the key a poll of the same wallet gives the same row, so a
+    caller can record it once whichever request sees it first. No fill is made from it."""
+    rows = json.loads((PM / "dataapi_activity_rank1_dormant_50.json").read_text())["data"]
+    trade = dict(next(row for row in rows if row.get("type") == "TRADE"), settlement_id="s1")
+    body = {"data": [trade], "pagination": {"has_more": False}}
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(DATA + "/activity").mock(side_effect=[httpx.Response(200, json=body) for _ in range(2)])
+        probe = call(settings, pm.newest_trade, trade["proxy_wallet"])
+        poll = call(settings, pm.wallet_fills, trade["proxy_wallet"], start=0)
+    assert (probe.traded_at, probe.failed) == (None, "the newest row could not be read (unknown_field)")
+    assert probe.unreadable is not None and probe.unreadable.reason == "unknown_field"
+    assert poll.fills == () and [row.key for row in poll.unreadable] == [probe.unreadable.key]
+    assert probe.unreadable.timestamp == trade["timestamp"]
+
+
 def test_newest_trade_lets_a_refusal_through_and_refuses_a_bad_address(settings):
     with respx.mock() as mock:
         mock.get(DATA + "/activity").mock(return_value=httpx.Response(403, text="denied"))

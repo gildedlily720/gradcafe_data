@@ -404,6 +404,11 @@ Limits of the method, to state in the README:
   is treated as dormant. The exact test is one request per candidate,
   `GET /v2/leaderboard?user=<wallet>&time_period=month` (`volume` > 0), or the newest row of
   `GET /v2/activity?user=<wallet>&type=TRADE&limit=1`.
+  WHALE TRACKER uses the second (with `sort_direction=DESC` sent). An empty `data` array is a
+  wallet without a trade. A newest row its parser cannot read, such as a row with a field the
+  format of 2026-12-13 does not have, decides nothing: the row is recorded once as unreadable, a
+  wallet already on the list stays on it, and a first build does not track the wallet and says
+  why (run note, bots panel, `insiderdesk doctor`).
 * Whether `month` means the calendar month or a rolling 30 days was not established.
 * The ratio divides dollars by shares. It is a ranking heuristic, not a margin. The threshold 0.02
   is the cut used for the statistics in this document, not a calibrated value. Store the ratio and
@@ -812,6 +817,12 @@ GET https://data-api.polymarket.com/v2/activity
 * The 120-second overlap re-reads rows that are already stored. It costs little and protects
   against the CDN copy, the index lag and late-arriving rows. Drop the duplicates with the key of
   section 6.7.
+* WHALE TRACKER starts a warm poll at the earlier of 120 seconds before its last successful poll
+  (its own rule) and `hwm - 120`, with `hwm` taken over the fills it has read since its last cold
+  poll, but no further back than one window, except to re-read a row deferred for its 999
+  placeholder. A fill that the Data API serves more than 120 seconds after its block (a serving
+  lag, section 6.8) is therefore still read while it is younger than the window; a fill served more
+  than one window late is not read.
 * Keep `type=TRADE` without `side=BUY`: the rare SELL rows are needed for netting (section 6.6).
 * An empty result looks like `{"data":[],"pagination":{"limit":500,"offset":0,"has_more":false,"next_cursor":null}}`.
 
@@ -932,7 +943,10 @@ Rules for the Data API key:
   is not cut.
 * `GET https://data-api.polymarket.com/v2/status` is a cheap health probe: `data.serving.lag_seconds`
   was 3 today. If it grows large, or requests start failing, report "source degraded" instead of
-  "no clusters".
+  "no clusters". `insiderdesk doctor` reports a lag above 60 seconds as degraded and says what it
+  does to WHALE TRACKER: under the window, fills and clusters reach the desk that much later but
+  are still read (section 6.2); above the window, if the activity feed is that far behind, no poll
+  reaches its fills.
 * On `429` or `503` honour `Retry-After` (neither was ever seen). `http.py` already retries
   429/500/502/503/504.
 

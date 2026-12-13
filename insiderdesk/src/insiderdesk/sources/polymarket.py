@@ -891,10 +891,14 @@ class NewestTrade:
 
     ``traded_at`` is the block time of the wallet's newest TRADE row; ``None`` with ``failed`` empty
     means the wallet has no TRADE row at all; ``failed`` names why an answer could not be used.
+    ``unreadable`` is the newest row when the parser cannot read it (``failed`` says so too), under
+    the key that a poll of the same wallet gives the same row (:func:`wallet_fills`), so that a
+    caller can record it once whichever request sees it first.
     """
 
     traded_at: str | None = None
     failed: str | None = None
+    unreadable: Unreadable | None = None
 
 
 async def newest_trade(http: Http, wallet: str) -> NewestTrade:
@@ -923,8 +927,9 @@ async def newest_trade(http: Http, wallet: str) -> NewestTrade:
         return NewestTrade()
     fills, unreadable = read_fills(rows[:1], typed=True)
     if not fills:
-        reason = unreadable[0].reason if unreadable else "unreadable"
-        return NewestTrade(failed=f"the newest row could not be read ({reason})")
+        row = unreadable[0] if unreadable else None
+        reason = row.reason if row is not None else "unreadable"
+        return NewestTrade(failed=f"the newest row could not be read ({reason})", unreadable=row)
     return NewestTrade(traded_at=fills[0].traded_at)
 
 
