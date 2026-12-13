@@ -55,6 +55,18 @@ def transient(exc: BaseException) -> bool:
 class Brief(Bot):
     name = BOT_BRIEF
 
+    def enabled(self) -> tuple[bool, str]:
+        """Off while ``DISCORD_WEBHOOK_URL`` is set to something that is not a webhook address: no
+        brief is written or tried until it is corrected, so none is used up on an address that
+        cannot work. Not set at all is fine: briefs then print to the console."""
+        problem = self.settings.discord_webhook_problem
+        if problem:
+            return False, (
+                f"DISCORD_WEBHOOK_URL is not a Discord webhook URL: {problem}. No brief is sent until it "
+                "is corrected, or emptied to print briefs to the console"
+            )
+        return True, ""
+
     def interval(self) -> float:
         return 30.0
 
@@ -114,35 +126,58 @@ class Brief(Bot):
     def pending(self) -> int:
         return len(self._to_brief()) + len(self._due())
 
+    def local_checks(self) -> list[Check]:
+        """The webhook setting as written (nothing is sent) and the briefs given up lately."""
+        setting = self._webhook_setting() or Check(
+            "Discord webhook", None, "set to a webhook address; not asked without the network"
+        )
+        return [setting, *self._given_up_check()]
+
     async def doctor(self) -> list[Check]:
         """Check the webhook without posting (Discord serves a webhook's own name and channel), and
         name the briefs that were given up lately."""
-        checks = [await self._webhook_check()]
+        return [await self._webhook_check(), *self._given_up_check()]
+
+    def _given_up_check(self) -> list[Check]:
         since = iso(self.ctx.now() - timedelta(days=DOCTOR_LOOKBACK_DAYS))
         given_up = self.store.alert_counts(since=since)[ALERT_GIVEN_UP]
-        if given_up:
-            latest = self.store.query_one(
-                "SELECT status_reason FROM alerts WHERE status = ? ORDER BY id DESC LIMIT 1",
-                (ALERT_GIVEN_UP,),
+        if not given_up:
+            return []
+        latest = self.store.query_one(
+            "SELECT status_reason FROM alerts WHERE status = ? ORDER BY id DESC LIMIT 1",
+            (ALERT_GIVEN_UP,),
+        )
+        return [
+            Check(
+                "Undelivered briefs",
+                False,
+                f"{given_up} given up in the last {DOCTOR_LOOKBACK_DAYS} days; latest: "
+                f"{(latest or {}).get('status_reason') or 'no reason recorded'}",
             )
-            checks.append(
-                Check(
-                    "Undelivered briefs",
-                    False,
-                    f"{given_up} given up in the last {DOCTOR_LOOKBACK_DAYS} days; latest: "
-                    f"{(latest or {}).get('status_reason') or 'no reason recorded'}",
-                )
-            )
-        return checks
+        ]
 
-    async def _webhook_check(self) -> Check:
-        url = self.settings.discord_webhook_url
-        if not url:
+    def _webhook_setting(self) -> Check | None:
+        """The webhook setting judged as written: a Check when that settles it (not set, or not a
+        webhook address), None when the address has to be asked. Never shows the address."""
+        if not self.settings.discord_webhook_url:
             return Check(
                 "Discord webhook", None, "not set - briefs print to the console (DISCORD_WEBHOOK_URL)"
             )
-        if not discord.is_webhook_url(url):
-            return Check("Discord webhook", False, "DISCORD_WEBHOOK_URL is not a Discord webhook URL")
+        problem = self.settings.discord_webhook_problem
+        if problem:
+            return Check(
+                "Discord webhook",
+                False,
+                f"DISCORD_WEBHOOK_URL is not a Discord webhook URL: {problem}; BRIEF stays off until it is "
+                "corrected (or emptied: briefs then print to the console)",
+            )
+        return None
+
+    async def _webhook_check(self) -> Check:
+        settled = self._webhook_setting()
+        if settled is not None:
+            return settled
+        url = self.settings.discord_webhook_url
         try:
             meta = await discord.check(self.http, url)
         except Exception as exc:  # the HTTP layer redacts the webhook token from its messages

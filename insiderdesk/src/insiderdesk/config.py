@@ -12,8 +12,10 @@ operator's contact address, and is only ever sent to sec.gov hosts) and ``DISCOR
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import __version__
 
@@ -159,6 +161,37 @@ ENV_VARS: dict[str, tuple[str, str]] = {
     ),
     "INSIDERDESK_LOG_LEVEL": ("INFO", "Logging level."),
 }
+
+# A Discord webhook address, https://discord.com/api/webhooks/<id>/<token>: discordapp.com is
+# Discord's former name, ptb. and canary. its test builds. Anything else is refused before use.
+DISCORD_WEBHOOK_RE = re.compile(
+    r"^https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api(?:/v\d+)?/webhooks/\d+/[A-Za-z0-9_.\-]+/?$"
+)
+DISCORD_WEBHOOK_HOSTS = frozenset(
+    f"{build}discord{old}.com" for build in ("", "ptb.", "canary.") for old in ("", "app")
+)
+
+
+def webhook_problem(url: str) -> str | None:
+    """Why ``url`` is not a Discord webhook address, or None when it is one. The words never repeat
+    any part of the address: the address is the credential."""
+    text = url.strip()
+    if DISCORD_WEBHOOK_RE.match(text):
+        return None
+    if not text.startswith("https://"):
+        return "it does not start with https://"
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return "it is not a valid web address"
+    if parts.netloc not in DISCORD_WEBHOOK_HOSTS:
+        return "its host is not discord.com or discordapp.com (or their ptb. and canary. hosts)"
+    if parts.path.startswith("/channels/"):
+        return "it is the link of a channel, not of a webhook (a webhook is made in the channel's Integrations settings)"
+    if parts.query or parts.fragment or text.endswith(("?", "#")):
+        return "it has something after the token (a ? or # part)"
+    return "its path is not /api/webhooks/<id>/<token>"
+
 
 # Values that are credentials or personal: shown only as "(set)" / "(not set)".
 SENSITIVE = {"SEC_USER_AGENT", "DISCORD_WEBHOOK_URL", "POLYGON_RPC_URL"}
@@ -416,6 +449,13 @@ class Settings:
         """True when SEC_USER_AGENT looks like the 'Name contact@host' declaration SEC asks for."""
         ua = self.sec_user_agent
         return bool(ua) and "@" in ua and " " in ua.strip()
+
+    @property
+    def discord_webhook_problem(self) -> str | None:
+        """Why ``DISCORD_WEBHOOK_URL`` cannot be used, or None: also when it is not set (briefs then
+        print to the console)."""
+        url = self.discord_webhook_url.strip()
+        return webhook_problem(url) if url else None
 
     @property
     def polygon_rpc_mode(self) -> str:

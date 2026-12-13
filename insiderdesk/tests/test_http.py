@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import time
+import zlib
 
 import httpx
 import pytest
@@ -603,3 +606,307 @@ def test_count_requests_counts_its_block_and_the_tasks_started_in_it(settings: S
             await http.aclose()
 
     assert run(go()) == (4, 2, 0, 5)
+
+
+# --- a deadline for every request, and a limit on what it reads ----------------------------------------
+class Stream(httpx.AsyncByteStream):
+    """A response body served piece by piece, counting what the client pulled from it."""
+
+    def __init__(self, pieces, every: float = 0.0):
+        self.pieces = pieces
+        self.every = every
+        self.served = 0
+
+    async def __aiter__(self):
+        for piece in self.pieces:
+            await asyncio.sleep(self.every)  # a real network read gives the event loop a turn
+            self.served += len(piece)
+            yield piece
+
+
+class Server(httpx.AsyncBaseTransport):
+    """A fake server: each request gets ``answer()``, a status, headers and a body stream."""
+
+    def __init__(self, answer, headers_after: float = 0.0):
+        self.answer = answer
+        self.headers_after = headers_after
+        self.requests = 0
+        self.streams: list[Stream] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.requests += 1
+        if self.headers_after:
+            await asyncio.sleep(self.headers_after)
+        status, headers, stream = self.answer()
+        self.streams.append(stream)
+        return httpx.Response(status, headers=headers, stream=stream)
+
+
+def forever(piece: bytes, *, pieces: int = 2_000_000):
+    """``piece`` again and again: endless for any client that respects a limit."""
+    for _ in range(pieces):
+        yield piece
+
+
+def trickle() -> tuple[int, dict[str, str], Stream]:
+    """An answer that never ends, one byte every 50 ms: no single read ever waits long."""
+    return 200, {"Content-Type": "text/plain"}, Stream(forever(b"x"), every=0.05)
+
+
+def guarded(coro, seconds: float = 3.0):
+    """Run ``coro``, failing the test (asyncio.TimeoutError) if it is still running after ``seconds``."""
+    return run(asyncio.wait_for(coro, seconds))
+
+
+def test_a_trickling_server_cannot_hold_a_request_past_its_deadline(settings: Settings):
+    server = Server(trickle)
+    http = Http(settings, sleep=no_sleep, transport=server, retries=3)
+    http.deadline = 0.5
+
+    async def go():
+        try:
+            with pytest.raises(HTTPError) as err:
+                await http.get("https://disclosures-clerk.house.gov/slow")
+            return err.value
+        finally:
+            await http.aclose()
+
+    started = time.monotonic()
+    err = guarded(go())
+    assert time.monotonic() - started < 2.0
+    assert type(err).__name__ == "DeadlineExceeded" and err.status == 0
+    assert str(err).startswith("HTTP 0 for https://disclosures-clerk.house.gov/slow: 'DeadlineExceeded: ")
+    assert "within 0.5 s" in str(err)
+    assert server.requests == 1  # the deadline is spent: no retry
+
+
+def test_a_server_that_never_answers_is_abandoned_at_the_deadline(settings: Settings):
+    server = Server(lambda: (200, {}, Stream([b"late"])), headers_after=30.0)
+    http = Http(settings, sleep=no_sleep, transport=server)
+    http.deadline = 0.3
+
+    async def go():
+        try:
+            with pytest.raises(HTTPError) as err:
+                await http.get("https://efdsearch.senate.gov/search/home/")
+            return err.value
+        finally:
+            await http.aclose()
+
+    err = guarded(go())
+    assert type(err).__name__ == "DeadlineExceeded" and err.status == 0 and server.requests == 1
+
+
+def test_the_deadline_covers_every_attempt_together(settings: Settings):
+    server = Server(lambda: (503, {}, Stream([b"busy"])), headers_after=0.2)
+    http = Http(settings, sleep=no_sleep, transport=server, retries=10)
+    http.deadline = 0.5
+
+    async def go():
+        try:
+            with pytest.raises(HTTPError) as err:
+                await http.get("https://data-api.polymarket.com/v2/leaderboard")
+            return err.value
+        finally:
+            await http.aclose()
+
+    err = guarded(go())
+    assert type(err).__name__ == "DeadlineExceeded"
+    assert 2 <= server.requests <= 4  # not the eleven attempts the retries alone would allow
+
+
+def test_the_clients_own_pauses_do_not_count_against_the_deadline(settings: Settings):
+    answers = iter([(429, {"Retry-After": "1"}, Stream([b"slow down"])), (200, {}, Stream([b"{}"]))])
+    server = Server(lambda: next(answers))
+
+    async def pause(_seconds: float) -> None:
+        await asyncio.sleep(0.4)  # Discord's Retry-After, honoured; longer than the deadline below
+
+    http = Http(settings, sleep=pause, transport=server, deadline=0.3)
+
+    async def go():
+        try:
+            return await http.get("https://discord.com/api/webhooks/1/abc")
+        finally:
+            await http.aclose()
+
+    assert guarded(go()).status == 200 and server.requests == 2
+
+
+def test_a_trickling_server_cannot_hold_a_bot_past_the_deadline(settings: Settings, store: Store):
+    from insiderdesk.engine import Engine
+    from insiderdesk.models import BOT_CONGRESS
+
+    http = Http(settings, store, sleep=no_sleep, transport=Server(trickle))
+    http.deadline = 0.5
+
+    class Stub:
+        def enabled(self):
+            return True, ""
+
+        async def run_once(self):
+            await http.get("https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2026FD.zip")
+            raise AssertionError("the trickle never ends")
+
+    engine = Engine(settings, store=store, http=http, bots={BOT_CONGRESS: Stub()})
+
+    async def go():
+        try:
+            return await engine.run_bot(BOT_CONGRESS)
+        finally:
+            await http.aclose()
+
+    started = time.monotonic()
+    assert guarded(go()) is None
+    assert time.monotonic() - started < 2.0
+    (record,) = store.query("SELECT ok, error FROM bot_runs")
+    assert record["ok"] == 0 and "DeadlineExceeded" in record["error"]
+
+
+def test_a_body_longer_than_the_limit_is_not_read_to_the_end(settings: Settings):
+    piece = b"y" * 65536
+    server = Server(lambda: (200, {}, Stream([piece] * 160)))  # 10 MiB, sent without a length
+    http = Http(settings, sleep=no_sleep, transport=server)
+    http.max_bytes = 1 << 20
+
+    async def go():
+        try:
+            with pytest.raises(HTTPError) as err:
+                await http.get("https://unitedstates.github.io/congress-legislators/legislators-current.json")
+            return err.value
+        finally:
+            await http.aclose()
+
+    err = guarded(go())
+    assert type(err).__name__ == "BodyTooLarge" and err.status == 0
+    assert "longer than the 1,048,576 bytes accepted" in str(err)
+    assert server.streams[0].served <= (1 << 20) + len(piece)  # it stopped at the limit
+    assert server.requests == 1  # a body that is too long is not asked for again
+
+
+def test_a_declared_length_over_the_limit_is_refused_before_a_byte_is_read(settings: Settings):
+    body = b"z" * (2 << 20)
+    server = Server(lambda: (200, {"Content-Length": str(len(body))}, Stream([body])))
+    http = Http(settings, sleep=no_sleep, transport=server)
+    http.max_bytes = 1 << 20
+
+    async def go():
+        try:
+            with pytest.raises(HTTPError) as err:
+                await http.get("https://www.example.org/big.json")
+            return err.value
+        finally:
+            await http.aclose()
+
+    err = guarded(go())
+    assert type(err).__name__ == "BodyTooLarge"
+    assert "declares 2,097,152 bytes, more than the 1,048,576 accepted" in str(err)
+    assert server.streams[0].served == 0
+
+
+def gzip_of_zeros(size: int) -> bytes:
+    packer = zlib.compressobj(9, zlib.DEFLATED, 31)  # gzip framing
+    block = bytes(1 << 20)
+    packed = [packer.compress(block) for _ in range(size >> 20)]
+    return b"".join([*packed, packer.flush()])
+
+
+def test_a_compressed_body_is_measured_after_decompression(settings: Settings):
+    bomb = gzip_of_zeros(16 << 20)  # 16 MiB of zeros in about 16 KB
+    headers = {"Content-Encoding": "gzip", "Content-Length": str(len(bomb))}
+    server = Server(lambda: (200, headers, Stream([bomb[i : i + 4096] for i in range(0, len(bomb), 4096)])))
+    http = Http(settings, sleep=no_sleep, transport=server)
+    http.max_bytes = 4 << 20
+
+    async def go():
+        try:
+            with pytest.raises(HTTPError) as err:
+                await http.get("https://gamma-api.polymarket.com/events/1")
+            return err.value
+        finally:
+            await http.aclose()
+
+    err = guarded(go())
+    assert type(err).__name__ == "BodyTooLarge" and "4,194,304 bytes" in str(err)
+    assert server.streams[0].served < len(bomb)  # not inflated to the end either
+    # Inflated a piece at a time, never far past the limit: one 4 KB piece holds about 4 MB.
+    assert server.streams[0].served <= len(bomb) // 4 + 4096
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate", "raw deflate", "identity"])
+def test_compressed_answers_are_read_in_full_below_the_limit(settings: Settings, encoding: str):
+    text = json.dumps([{"row": n, "name": "Example Corp"} for n in range(20000)]).encode()
+    packer = {"gzip": lambda: zlib.compressobj(6, zlib.DEFLATED, 31),
+              "deflate": lambda: zlib.compressobj(6, zlib.DEFLATED, 15),
+              "raw deflate": lambda: zlib.compressobj(6, zlib.DEFLATED, -15)}  # fmt: skip
+    if encoding == "identity":
+        body, headers = text, {}
+    else:
+        z = packer[encoding]()
+        body = z.compress(text) + z.flush()
+        headers = {"Content-Encoding": encoding.split()[-1]}
+    pieces = [body[i : i + 1000] for i in range(0, len(body), 1000)]
+    server = Server(lambda: (200, headers, Stream(pieces)))
+
+    async def go():
+        async with Http(settings, sleep=no_sleep, transport=server, max_bytes=len(text)) as http:
+            return await http.get("https://gamma-api.polymarket.com/events")
+
+    assert guarded(go()).content == text
+
+
+def test_a_broken_compressed_answer_is_a_decoding_error(settings: Settings):
+    server = Server(lambda: (200, {"Content-Encoding": "gzip"}, Stream([b"\x1f\x8b not gzip at all"])))
+
+    async def go():
+        async with Http(settings, sleep=no_sleep, transport=server) as http:
+            with pytest.raises(httpx.DecodingError):
+                await http.get("https://gamma-api.polymarket.com/events")
+
+    guarded(go())
+
+
+def test_an_endless_error_page_is_cut_short_not_read_to_the_end(settings: Settings):
+    server = Server(lambda: (500, {}, Stream(forever(b"<p>error</p>"))))
+    http = Http(settings, sleep=no_sleep, transport=server, retries=0)
+
+    async def go():
+        try:
+            with pytest.raises(HTTPError) as err:
+                await http.get("https://data.sec.gov/submissions/CIK0000320193.json")
+            return err.value
+        finally:
+            await http.aclose()
+
+    err = guarded(go(), 5.0)
+    assert err.status == 500 and err.body.startswith("<p>error</p>") and len(err.body) <= 500
+
+
+def test_large_legitimate_downloads_fit_and_a_caller_can_raise_the_limit(settings: Settings):
+    from insiderdesk import http as http_module
+    from insiderdesk.sources import form4_xml, house, house_pdf
+
+    # The largest answer seen from any source is legislators-historical.json, about 13.5 MB; the
+    # House and Form 4 readers keep their own, lower limits and their own messages.
+    own_limits = (house.MAX_INDEX_ZIP_BYTES, house.MAX_SEARCH_BYTES, house_pdf.MAX_PDF_BYTES,
+                  form4_xml.MAX_DOCUMENT_BYTES)  # fmt: skip
+    assert http_module.DEFAULT_MAX_BYTES > max(own_limits) > 14_000_000
+    assert http_module.DEFAULT_DEADLINE >= 120.0
+
+    big = b"[" + b"0," * (7 << 20) + b"0]"  # about 14 MiB, sent in 64 KiB pieces, with its length
+    pieces = [big[i : i + 65536] for i in range(0, len(big), 65536)]
+    server = Server(lambda: (200, {"Content-Length": str(len(big))}, Stream(pieces)))
+
+    async def go():
+        async with Http(settings, sleep=no_sleep, transport=server) as http:
+            whole = await http.get(
+                "https://unitedstates.github.io/congress-legislators/legislators-historical.json"
+            )
+            http.max_bytes = 1 << 20
+            raised = await http.get("https://unitedstates.github.io/x.json", max_bytes=len(big))
+            with pytest.raises(HTTPError):
+                await http.get("https://unitedstates.github.io/y.json")
+            return whole, raised
+
+    whole, raised = guarded(go(), 10.0)
+    assert whole.content == big and raised.content == big

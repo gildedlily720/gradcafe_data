@@ -18,7 +18,7 @@ web terminal. It reads public records and never places a trade.
 | `config.py` | Every setting, from the environment or `.env`. `Settings.public_view()` is the only view that may be shown. |
 | `models.py` | Vocabulary: sources, dispositions, kill reasons, `Filing`, `Transaction`, `Signal`, `Score`, `RunStats`. |
 | `store.py` | SQLite (WAL). Filings and their rows, whale fills, signals, scores, alerts, bot runs, reference data, paper ledger. |
-| `http.py` | The only way out to the network: identity per host, pacing, conditional GETs, retries, cool-down after a refusal. |
+| `http.py` | The only way out to the network: identity per host, pacing, conditional GETs, retries, cool-down after a refusal, and for every request a deadline (120 s of network time) and a body limit (32 MiB once decompressed). |
 | `timeutil.py` | UTC/Eastern conversion, US federal holidays, business days, EDGAR operating hours, NYSE closing times (early closes). |
 | `sources/*.py` | One module per outside system. They fetch and parse; they do not decide anything. |
 | `bots/*.py` | The five bots. Source bots apply the hard filters and emit signals; CONVERGENCE scores; BRIEF delivers. |
@@ -67,7 +67,12 @@ class Bot(ABC):
     async def run_once(self) -> RunStats      # one pass; raise only when the whole pass failed
     def describe(self) -> dict                # static facts for the terminal (thresholds, cadence)
     async def doctor(self) -> list[Check]     # cheap live checks; never alerts, never submits a form
+    def local_checks(self) -> list[Check]     # no request: settings and what the desk recorded
 ```
+
+`doctor --offline` and the start-up banner use `local_checks` only; a failed local check shows the
+bot as `error` in the banner. `doctor` without `--offline` uses `doctor`, which repeats the local
+checks and adds what one plain request per source can tell.
 
 `run_once` counts each newly scanned filing with `RunStats.count(filing)`, sets `stats.signals` to
 the number of new signals, and puts a short human note in `stats.note`. A failure of one item is

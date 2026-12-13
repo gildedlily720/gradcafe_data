@@ -77,6 +77,12 @@ class Bot(ABC):
         """Static facts for the terminal: what this bot watches and with which thresholds."""
         return {}
 
+    def local_checks(self) -> list[Check]:
+        """Checks that need no network, from the settings and from what the desk recorded: what
+        `insiderdesk doctor --offline` shows, and a failing one marks a bot that is off as an error
+        in the run banner. Must not send a request."""
+        return []
+
     async def doctor(self) -> list[Check]:
         """Cheap live checks for `insiderdesk doctor` (reachability, credentials). Must not alert,
         must not write signals, and must never submit a form on the user's behalf."""

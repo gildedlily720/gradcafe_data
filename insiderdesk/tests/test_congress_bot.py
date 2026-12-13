@@ -3432,6 +3432,93 @@ def test_doctor_names_what_is_missing(
     )
 
 
+def test_doctor_says_a_chamber_is_failing_from_how_the_desk_recorded_its_polls(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store, senate=True)
+    d.house.discover_error = HTTPError(503, "https://disclosures-clerk.house.gov/FinancialDisclosure", "down")
+    d.senate.add(report(by_senator(), [row(raw="Stock", ticker="BOLT")]))
+    d.go()
+    d.later()
+    d.later()  # three House polls, each answered 503; the Senate's went through
+    # `insiderdesk doctor` runs in a process of its own: a new bot over the same database.
+    doctor = desk(settings, store, senate=True, now=d.clock.now + timedelta(minutes=5))
+    checks = {c.name: c for c in run(doctor.bot.doctor())}
+    house, senate = checks["House PTR"], checks["Senate PTR"]
+    assert house.ok is False
+    assert house.detail == (
+        "failing - 3 polls in a row failed since 2026-12-10T15:00:00Z; the latest, 5 min ago "
+        "(2026-12-10T15:30:00Z): HTTPError: HTTP 503 for "
+        "https://disclosures-clerk.house.gov/FinancialDisclosure: 'down'; none on record went through"
+    )
+    assert (senate.ok, senate.detail) == (
+        True,
+        "on - polled every 900 s; last poll 5 min ago (2026-12-10T15:30:00Z): nothing new",
+    )
+    # Without the network (`doctor --offline`) the same lines, and nothing is asked of anyone.
+    loads = len(doctor.loader.calls)
+    offline = {c.name: c for c in doctor.bot.local_checks()}
+    assert (offline["House PTR"], offline["Senate PTR"]) == (house, senate)
+    assert doctor.house.asked_since == [] and len(doctor.loader.calls) == loads
+
+    d.house.discover_error = None
+    d.house.add(report(ref("20039001"), [row()]))
+    d.later()  # the House answers again
+    house = next(c for c in run(d.bot.doctor()) if c.name == "House PTR")
+    assert (house.ok, house.detail) == (
+        True,
+        "on - polled every 600 s; last poll less than a minute ago (2026-12-10T15:45:00Z): "
+        "1 new report, 1 kept",
+    )
+    d.house.discover_error = RuntimeError("the index could not be read")
+    d.later()
+    house = next(c for c in d.bot.local_checks() if c.name == "House PTR")
+    assert (house.ok, house.detail) == (
+        False,
+        "failing - the last poll, less than a minute ago (2026-12-10T16:00:00Z), failed: RuntimeError: "
+        "the index could not be read; the last that went through was 15 min ago (2026-12-10T15:45:00Z)",
+    )
+
+
+def test_doctor_asks_each_chamber_that_is_on_for_one_plain_page_and_never_a_form_or_a_report(
+    settings: Settings, store: Store
+) -> None:
+    from insiderdesk.sources import house as house_module
+    from insiderdesk.sources import senate as senate_module
+
+    settings.senate_accept_agreement = True
+    clock = Clock()
+    http = Http(settings, store, sleep=no_sleep, retries=0)
+    bot = CongressRadar(
+        Context(settings=settings, store=store, http=http, now=clock),
+        roster_loader=FakeLoader(FakeRoster(), clock),
+        resolver=FakeResolver(),
+    )
+    with respx.mock(assert_all_called=False) as router:
+        index = router.get(house_module.index_url(2026)).mock(return_value=httpx.Response(503, text="down"))
+        home = router.get(senate_module.HOME_URL).mock(return_value=httpx.Response(200, text="eFD: Home"))
+        other = router.route().mock(return_value=httpx.Response(404))
+        checks = {c.name: c for c in run(bot.doctor())}
+        offline = bot.local_checks()
+    run(http.aclose())
+    assert (index.call_count, home.call_count, other.call_count) == (1, 1, 0)
+    assert all(call.request.method == "GET" for call in router.calls)  # the agreement form is never sent
+    assert checks["House PTR"].ok is False
+    assert checks["House PTR"].detail.startswith("on - polled every 600 s; the site did not answer properly ")
+    assert "HTTP 503 for https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2026FD.zip" in (
+        checks["House PTR"].detail
+    )
+    assert (checks["Senate PTR"].ok, checks["Senate PTR"].detail) == (
+        True,
+        "on - polled every 900 s; the site answered just now (HTTP 200)",
+    )
+    assert [(c.name, c.ok) for c in offline] == [
+        ("House PTR", True),
+        ("Senate PTR", True),
+        ("reference data", True),
+    ]
+
+
 def test_the_default_sources_are_the_two_chambers_clients_built_on_first_use(
     settings: Settings, store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -113,6 +113,10 @@ MAX_EXTRA_CHARS = 200  # longer strings of a source's ``extra`` are left out of 
 MAX_EXTRA_ITEMS = 12  # longer lists of a row's ``details`` are left out of the stored row
 
 LISTED_KEY = "congress:{source}:listed"  # {"at": UTC ISO, "ids": [...], "since": "YYYY-MM-DD"}
+# How a chamber's latest polls went, for `insiderdesk doctor` (a process of its own): {"at", "ok_at",
+# "failures" (in a row), "since" (the first of them), "error" (the latest), "result" (of a poll that
+# went through)}.
+POLLS_KEY = "congress:{source}:polls"
 
 # The order in which the row rules are applied; the first that fires decides. Also the tie-break
 # for the reason of a filing whose rows were killed for different reasons.
@@ -376,6 +380,41 @@ def _error_text(exc: BaseException) -> str:
 
 def _plural(n: int, noun: str) -> str:
     return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def _ago(now: datetime, stamp: str | None) -> str:
+    """How long before ``now`` the UTC stamp ``stamp`` was, in words."""
+    moment = parse_iso(stamp)
+    if moment is None:
+        return "at an unknown time"
+    seconds = (now - moment).total_seconds()
+    if seconds < 60:
+        return "less than a minute ago"
+    if seconds < 3600:
+        return f"{seconds // 60:.0f} min ago"
+    if seconds < 48 * 3600:
+        return f"{seconds / 3600:.1f} h ago"
+    return f"{seconds / 86400:.1f} days ago"
+
+
+def record_poll(
+    store: Any, source: str, now: datetime, *, error: str | None = None, result: str = ""
+) -> None:
+    """Keep how the latest poll of ``source`` went (:data:`POLLS_KEY`): when, what it found when it
+    went through, and otherwise its error and since when polls have failed in a row."""
+    key = POLLS_KEY.format(source=source)
+    if error is None:
+        store.kv_set(key, {"at": iso(now), "ok_at": iso(now), "failures": 0, "result": result})
+        return
+    before = store.kv_get(key)
+    before = before if isinstance(before, dict) else {}
+    failures = before.get("failures")
+    failures = failures + 1 if isinstance(failures, int) and failures > 0 else 1
+    since = before.get("since") if failures > 1 and isinstance(before.get("since"), str) else iso(now)
+    ok_at = before.get("ok_at") if isinstance(before.get("ok_at"), str) else None
+    store.kv_set(
+        key, {"at": iso(now), "ok_at": ok_at, "failures": failures, "since": since, "error": error[:300]}
+    )
 
 
 # --- records of one pass -----------------------------------------------------------------------------
@@ -790,21 +829,22 @@ class CongressRadar(Bot):
             )
         return out
 
+    def local_checks(self) -> list[Check]:
+        """Each chamber as the desk last saw it (from the store, so a separate process sees it too),
+        and the reference data. No request at all."""
+        return [*(self._chamber_check(source) for source in self._source_list()), self._reference_check()]
+
     async def doctor(self) -> list[Check]:
-        """Checks that send nothing to either chamber: no form is submitted and no report is
-        fetched. The only request this may cause is the roster refresh."""
+        """Each chamber as the desk last saw it, with the answer to one plain GET of its public page
+        when it is on (the House's yearly index, the Senate's home page), then the roster, the use
+        notice and the reference data. No form is submitted and no report is fetched; the only
+        other request this may cause is the roster refresh."""
         checks: list[Check] = []
         for source in self._source_list():
-            label = SOURCE_LABELS.get(source.source, source.source)
-            on, why = _is_on(source)
-            if isinstance(source, _Unavailable):
-                checks.append(Check(label, False, why))
-            elif on:
-                checks.append(
-                    Check(label, True, f"on - polled every {self._poll_seconds(source.source):g} s")
-                )
-            else:
-                checks.append(Check(label, None, f"off - {why}"))
+            check = self._chamber_check(source)
+            if _is_on(source)[0]:
+                check = await self._probed(source, check)
+            checks.append(check)
         checks.append(await self._roster_check())
         try:
             from ..sources.house import USE_NOTICE
@@ -814,6 +854,84 @@ class CongressRadar(Bot):
             checks.append(Check("House use notice", None, USE_NOTICE))
         checks.append(self._reference_check())
         return checks
+
+    def _chamber_check(self, source: PtrSource) -> Check:
+        """Off and why, or on with how its latest polls went (:func:`record_poll`): a chamber whose
+        polls fail is failing, with the error, not "on"."""
+        label = SOURCE_LABELS.get(source.source, source.source)
+        on, why = _is_on(source)
+        if isinstance(source, _Unavailable):
+            return Check(label, False, why)
+        if not on:
+            return Check(label, None, f"off - {why}")
+        every = f"on - polled every {self._poll_seconds(source.source):g} s"
+        record = self.store.kv_get(POLLS_KEY.format(source=source.source))
+        if not isinstance(record, dict) or not isinstance(record.get("at"), str):
+            return Check(label, True, every)
+        now, at = self.ctx.now(), record["at"]
+        failures = record.get("failures") if isinstance(record.get("failures"), int) else 0
+        if failures <= 0:
+            return Check(
+                label, True, f"{every}; last poll {_ago(now, at)} ({at}): {record.get('result') or 'done'}"
+            )
+        ok_at = record.get("ok_at")
+        went = (
+            f"the last that went through was {_ago(now, ok_at)} ({ok_at})"
+            if isinstance(ok_at, str)
+            else "none on record went through"
+        )
+        error = str(record.get("error") or "no error recorded")
+        if failures == 1:
+            return Check(
+                label, False, f"failing - the last poll, {_ago(now, at)} ({at}), failed: {error}; {went}"
+            )
+        return Check(
+            label,
+            False,
+            f"failing - {failures} polls in a row failed since {record.get('since') or at}; the latest, "
+            f"{_ago(now, at)} ({at}): {error}; {went}",
+        )
+
+    def _probe_url(self, source: PtrSource) -> str | None:
+        """The one page `doctor` asks of a chamber's own client: the House's yearly index (the feed
+        itself) or the Senate's home page (the page every visitor gets first). None for any other
+        source, such as a stand-in."""
+        try:
+            from ..sources import house
+
+            if isinstance(source, getattr(house, "HouseClerk", ())):
+                return house.index_url(to_eastern(self.ctx.now()).year)
+        except (ImportError, AttributeError):
+            pass
+        try:
+            from ..sources import senate
+
+            if isinstance(source, getattr(senate, "SenateEFD", ())):
+                return str(senate.HOME_URL)
+        except (ImportError, AttributeError):
+            pass
+        return None
+
+    async def _probed(self, source: PtrSource, check: Check) -> Check:
+        """``check`` with what one plain GET of the chamber's public page answered just now."""
+        url = self._probe_url(source)
+        if url is None:
+            return check
+        try:
+            resp = await self.http.get(url, retries=0, follow_redirects=False, ok_statuses=(404,))
+        except Exception as exc:  # the HTTP layer keeps credentials out of its messages
+            return Check(
+                check.name,
+                False,
+                f"{check.detail}; the site did not answer properly just now: {_error_text(exc)}",
+            )
+        if resp.status == 404 and url.endswith("FD.zip"):  # in January the new year's index is not out yet
+            year = to_eastern(self.ctx.now()).year
+            detail = f"{check.detail}; the site answered just now (no index for {year} yet, HTTP 404)"
+            return Check(check.name, check.ok, detail)
+        if resp.status != 200:
+            return Check(check.name, False, f"{check.detail}; the site answered HTTP {resp.status} just now")
+        return Check(check.name, check.ok, f"{check.detail}; the site answered just now (HTTP 200)")
 
     async def _roster_check(self) -> Check:
         """The roster as loaded for a pass. ``Roster.congress`` is always a number (the roster
@@ -887,6 +1005,7 @@ class CongressRadar(Bot):
                         failures.append(exc)
                         stats.errors += 1
                         self._last_error[source.source] = f"{iso(run.now)} {_error_text(exc)}"
+                        self._record_poll(source.source, run.now, error=_error_text(exc))
                         self.log.warning("%s poll failed: %s", label, _error_text(exc))
                         done = tally.sentence()
                         notes.append(
@@ -895,6 +1014,7 @@ class CongressRadar(Bot):
                         )
                     else:
                         self._last_error.pop(source.source, None)
+                        self._record_poll(source.source, run.now, result=tally.sentence())
                         notes.append(f"{label}: {tally.sentence()}")
             finally:
                 stats.requests = sent.requests
@@ -920,6 +1040,16 @@ class CongressRadar(Bot):
         if polled and len(failures) == polled and not run.saved:
             raise failures[-1]
         return stats
+
+    def _record_poll(self, source: str, now: datetime, **outcome: Any) -> None:
+        """:func:`record_poll`, as bookkeeping: a write the database refuses is logged and does not
+        change how the pass ends."""
+        try:
+            record_poll(self.store, source, now, **outcome)
+        except Exception as exc:
+            self.log.warning(
+                "%s: how the poll went was not recorded: %s", _SHORT_NAMES.get(source, source), exc
+            )
 
     def _seconds_until_due(self, source: str, now: datetime) -> float:
         last = self._polled_at.get(source)

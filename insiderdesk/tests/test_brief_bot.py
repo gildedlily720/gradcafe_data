@@ -156,6 +156,27 @@ def test_a_bad_webhook_url_fails_closed_without_any_request(settings, store):
     assert "not a Discord webhook URL" in store.recent_alerts()[0]["delivery_error"]
 
 
+def test_brief_is_off_and_tries_nothing_while_the_webhook_url_is_not_a_webhook(settings, store):
+    from insiderdesk.engine import Engine
+
+    settings.discord_webhook_url = "https://discord.com/channels/123456789012345678/876543210987654321"
+    http = Http(settings, store, sleep=no_sleep)
+    bot, _, _, _ = pipeline(settings, store, [insider_signal()])
+    engine = Engine(settings, store=store, http=http, bots={"brief": bot})
+    with respx.mock(assert_all_called=False) as router:
+        catch_all = router.route().mock(return_value=httpx.Response(200))
+        assert run(engine.run_bot("brief")) is None
+        assert catch_all.call_count == 0
+    run(http.aclose())
+    assert engine.state["brief"]["enabled"] is False
+    assert engine.state["brief"]["reason"].startswith(
+        "DISCORD_WEBHOOK_URL is not a Discord webhook URL: it is the link of a channel"
+    )
+    assert store.recent_alerts() == [] and store.signals(status="passed")  # the brief waits, unspent
+    settings.discord_webhook_url = ""  # not set: briefs go to the console
+    assert bot.enabled() == (True, "")
+
+
 def test_retry_wait_grows_and_is_capped():
     assert [retry_wait(n) for n in (1, 2, 3, 4)] == [30, 60, 120, 240]
     assert retry_wait(40) == 900

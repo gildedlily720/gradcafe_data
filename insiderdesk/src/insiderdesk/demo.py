@@ -98,6 +98,8 @@ from .timeutil import (
     edgar_is_open,
     is_business_day,
     iso,
+    nyse_close,
+    nyse_close_at,
     parse_iso,
     to_eastern,
     utcnow,
@@ -439,7 +441,10 @@ class PriceBook:
         if symbol != "SPY" and (symbol not in ISSUERS or ISSUERS[symbol].ticker is None):
             raise prices.PriceError(f"no price series for {symbol}")
         local = to_eastern(self._clock())
-        last_session = local.date() if local.time() >= time(16, 0) else local.date() - timedelta(days=1)
+        # A session's close is known from the moment the exchange closes: 13:00 in New York on an
+        # early-close day, 16:00 otherwise.
+        today = local.date()
+        last_session = today if local.time() >= nyse_close(today) else today - timedelta(days=1)
         bars = []
         day = start
         while day <= min(end, last_session):
@@ -447,7 +452,7 @@ class PriceBook:
                 bars.append(prices.Bar(day=day.isoformat(), close=self.close(symbol, day)))
             day += timedelta(days=1)
         latest = bars[-1] if bars else None
-        closed_at = iso(eastern(date.fromisoformat(latest.day), time(16, 0))) if latest else None
+        closed_at = iso(nyse_close_at(date.fromisoformat(latest.day))) if latest else None
         quote = prices.Quote(
             symbol=symbol,
             price=latest.close if latest else None,

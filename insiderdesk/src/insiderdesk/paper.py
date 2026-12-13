@@ -31,6 +31,12 @@ stock positions stay ``pending`` with that reason, and the give-up clock (``GIVE
 only while prices are on, so they still enter at their own first close once prices are switched
 on. Entry prices are re-read from the price series on every refresh, so a later stock split
 cannot distort the result.
+
+A pending position that cannot be priced keeps the reason and is recorded as ``skipped`` only
+after its lookups have failed for more than ``GIVE_UP_DAYS`` in a row, counted from the first
+failure of the run (kept in the store). A lookup that works ends the run, and so does a gap of
+more than ``GIVE_UP_DAYS`` without any lookup: one failure after the desk was off is not ten days
+of failures.
 """
 
 from __future__ import annotations
@@ -59,6 +65,7 @@ SETTLE_AFTER = time(16, 15)  # a daily bar counts as final from this time on
 GIVE_UP_DAYS = 10  # a position that still cannot be priced after this long is recorded as skipped
 NO_PRICE_SOURCE = "no price source (PRICE_PROVIDER=none)"
 PRICES_ON_KEY = "paper_prices_on_since"  # store kv: when stock prices were last switched on
+UNPRICED_KEY = "paper_unpriced:{id}"  # store kv: a pending position's run of failed lookups
 REFRESH_SECONDS = 900.0
 HISTORY_PAD_DAYS = 7
 
@@ -311,16 +318,34 @@ class Ledger:
     ) -> None:
         """A pending position that cannot be priced: note why, and skip it once it is hopeless.
 
-        The clock runs from the alert, or from ``clock_from`` when that is later (stock prices were
-        off until then, and a position cannot be priced without a source)."""
-        start = parse_iso(p.get("alerted_at")) or self.now()
-        if clock_from is not None and clock_from > start:
-            start = clock_from
-        if p["status"] == PENDING and self.now() - start > timedelta(days=GIVE_UP_DAYS):
+        The clock runs from the first failed lookup of the current run, kept in the store, or from
+        ``clock_from`` when that is later (stock prices were off until then, and a position cannot
+        be priced without a source). A gap of more than GIVE_UP_DAYS since the last failed lookup
+        (the desk was off) starts a new run, and so does a lookup that works (:meth:`_priced`)."""
+        if p["status"] != PENDING:
+            self._note(p, why)
+            return
+        now = self.now()
+        key = UNPRICED_KEY.format(id=p["id"])
+        seen = self.store.kv_get(key)
+        first = parse_iso(seen.get("first")) if isinstance(seen, dict) else None
+        last = parse_iso(seen.get("last")) if isinstance(seen, dict) else None
+        if first is None or last is None or now - last > timedelta(days=GIVE_UP_DAYS):
+            first = now
+        start = max(first, clock_from) if clock_from is not None else first
+        if now - start > timedelta(days=GIVE_UP_DAYS):
             self.store.update_paper_position(p["id"], status=SKIPPED, note=f"never priced: {why}"[:300])
+            self.store.kv_delete(key)
             out["skipped"] += 1
         else:
+            self.store.kv_set(key, {"first": iso(first), "last": iso(now)})
             self._note(p, why)
+
+    def _priced(self, p: dict[str, Any]) -> None:
+        """A lookup for ``p`` worked: a later failure starts the give-up clock again."""
+        key = UNPRICED_KEY.format(id=p["id"])
+        if self.store.kv_get(key) is not None:
+            self.store.kv_delete(key)
 
     async def _refresh_equities(
         self,
@@ -371,6 +396,7 @@ class Ledger:
                 continue
             final = [b for b in bars if is_final(b.day, now)]
             for p in group:
+                self._priced(p)
                 try:
                     self._update_equity(p, quote, final, bench_quote, bench_bars, out)
                 except Exception:
@@ -503,6 +529,7 @@ class Ledger:
                 self.store.update_paper_position(
                     p["id"], status=SKIPPED, note="the market resolved before the ledger could enter"
                 )
+                self._priced(p)
                 out["skipped"] += 1
                 return
             # Stamped when the market resolved, not when this refresh noticed (the desk may have
@@ -526,6 +553,7 @@ class Ledger:
             if ask is None or not 0 < ask < 1:
                 self._give_up(p, "no ask on the order book", out)
                 return
+            self._priced(p)
             fields.update(
                 status=OPEN,
                 entry_price=ask,

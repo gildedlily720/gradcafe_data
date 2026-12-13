@@ -311,7 +311,9 @@ def test_unknown_symbol_stays_pending_then_is_given_up(settings, store):
     run(book.refresh())
     (p,) = store.paper_positions()
     assert p["status"] == PENDING and "No data found" in p["note"]
-    clock.now = at("2026-12-12T15:00:00")  # eleven days later
+    clock.now = at("2026-12-06T15:00:00")
+    assert run(book.refresh())["skipped"] == 0
+    clock.now = at("2026-12-12T15:00:00")  # eleven days of failed lookups
     assert run(book.refresh())["skipped"] == 1
     (p,) = store.paper_positions()
     assert p["status"] == SKIPPED and p["note"].startswith("never priced:")
@@ -399,10 +401,74 @@ def test_the_give_up_clock_runs_only_while_prices_are_on(settings, store):
     assert run(book.refresh())["skipped"] == 0  # one failed lookup is not ten days of them
     (p,) = store.paper_positions()
     assert p["status"] == PENDING and "No data found" in p["note"]
+    clock.now = at("2026-12-26T15:00:00")
+    assert run(book.refresh())["skipped"] == 0
     clock.now = at("2026-12-31T15:00:00")  # eleven days with prices on
     assert run(book.refresh())["skipped"] == 1
     (p,) = store.paper_positions()
     assert p["status"] == SKIPPED and p["note"] == "never priced: No data found for ZZZZ"
+
+
+def test_one_failed_lookup_after_the_desk_was_off_does_not_give_a_position_up(settings, store):
+    alert_for(store, insider_signal(), "2026-11-30T15:00:00Z")  # Monday 10:00 ET
+    series = {"ACME": [("2026-11-30", 100.0), ("2026-12-14", 104.0)],
+              "SPY": [("2026-11-30", 600.0), ("2026-12-14", 606.0)]}  # fmt: skip
+    clock = Clock("2026-11-30T16:00:00")  # 11:00 ET: waiting for the day's close
+    run(ledger(settings, store, clock, history=fake_history(series)).refresh())
+    assert store.paper_positions()[0]["status"] == PENDING
+    clock.now = at("2026-12-14T22:00:00")  # the desk was off for two weeks; its first lookup fails
+    assert run(ledger(settings, store, clock, history=failing(fake_history(series), "ACME")).refresh()) == {
+        "opened": 0, "entered": 0, "marked": 0, "closed": 0, "benchmarked": 0, "skipped": 0, "errors": 0}  # fmt: skip
+    (p,) = store.paper_positions()
+    assert (p["status"], p["note"]) == (PENDING, "price lookup failed for ACME: HTTP 503")
+    clock.now = at("2026-12-15T22:00:00")  # the next round reads the series
+    assert run(ledger(settings, store, clock, history=fake_history(series)).refresh())["entered"] == 1
+    (p,) = store.paper_positions()
+    assert (p["status"], p["entry_price"], p["entry_at"]) == (OPEN, 100.0, "2026-11-30T21:00:00Z")
+
+
+def test_failed_lookups_with_the_desk_off_between_them_are_not_ten_days_of_failures(settings, store):
+    alert_for(store, insider_signal(), "2026-11-30T15:00:00Z")
+    clock = Clock("2026-11-30T15:30:00")
+    book = ledger(settings, store, clock, history=failing(fake_history({}), "ACME"))
+    run(book.refresh())  # a first failure, then the desk is off for two weeks
+    for day, skipped in (("2026-12-14", 0), ("2026-12-20", 0), ("2026-12-25", 1)):
+        clock.now = at(f"{day}T22:00:00")
+        assert run(book.refresh())["skipped"] == skipped, day
+    (p,) = store.paper_positions()  # eleven days of failures from 14 December, the desk running
+    assert (p["status"], p["note"]) == (SKIPPED, "never priced: price lookup failed for ACME: HTTP 503")
+
+
+def test_a_lookup_that_works_starts_the_give_up_count_again(settings, store):
+    alert_for(store, insider_signal(), "2026-12-01T15:00:00Z")  # Tuesday 10:00 ET
+    series = {"ACME": [("2026-12-01", 100.0)], "SPY": [("2026-12-01", 600.0)]}
+    clock = Clock("2026-12-01T15:30:00")
+    broken = ledger(settings, store, clock, history=failing(fake_history(series), "ACME"))
+    run(broken.refresh())
+    clock.now = at("2026-12-01T16:00:00")  # the source answers; the entry close is still ahead
+    run(ledger(settings, store, clock, history=fake_history(series)).refresh())
+    for day in ("2026-12-07", "2026-12-12"):  # failing again from 7 December
+        clock.now = at(f"{day}T22:00:00")
+        assert run(broken.refresh())["skipped"] == 0, day
+    assert store.paper_positions()[0]["status"] == PENDING
+
+
+def test_a_market_without_an_ask_is_given_up_after_ten_days_of_looking(settings, store):
+    alert_for(store, whale_signal(), "2026-11-30T15:05:00Z")
+
+    async def token_top(http, token_id):
+        return 0.5, None
+
+    async def settlement(http, condition_id, token_id):
+        return None
+
+    clock = Clock("2026-12-14T15:05:00")  # first seen two weeks after the alert
+    book = ledger(settings, store, clock, token_top=token_top, settlement=settlement)
+    for day, skipped in (("2026-12-14", 0), ("2026-12-20", 0), ("2026-12-25", 1)):
+        clock.now = at(f"{day}T15:05:00")
+        assert run(book.refresh())["skipped"] == skipped, day
+    (p,) = store.paper_positions()
+    assert (p["status"], p["note"]) == (SKIPPED, "never priced: no ask on the order book")
 
 
 def test_a_position_skipped_only_for_want_of_a_price_source_is_reopened_once_prices_are_on(settings, store):

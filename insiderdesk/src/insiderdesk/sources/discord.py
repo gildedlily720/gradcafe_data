@@ -12,16 +12,14 @@ later. Delivery is therefore at-least-once: rarely, a brief shows twice.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 import httpx
 
+from ..config import DISCORD_WEBHOOK_RE, webhook_problem
 from ..http import Http, HTTPError, Response
 
-WEBHOOK_RE = re.compile(
-    r"^https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api(?:/v\d+)?/webhooks/\d+/[A-Za-z0-9_.\-]+/?$"
-)
+WEBHOOK_RE = DISCORD_WEBHOOK_RE  # the one rule, kept with the settings (config.webhook_problem)
 MAX_CONTENT = 2000
 SUPPRESS_EMBEDS = 1 << 2
 SEND_TRIES = 3  # POSTs of one message in one go, when Discord cannot have received the earlier ones
@@ -36,7 +34,15 @@ class DiscordError(RuntimeError):
 
 
 def is_webhook_url(url: str | None) -> bool:
-    return bool(url) and WEBHOOK_RE.match(url.strip()) is not None
+    return bool(url) and webhook_problem(url) is None
+
+
+def _refuse(url: str) -> DiscordError:
+    """The error for an address that is not a webhook's, saying why without repeating it."""
+    why = webhook_problem(url) if url else "it is not set"
+    return DiscordError(
+        f"DISCORD_WEBHOOK_URL is not a Discord webhook URL: {why} (https://discord.com/api/webhooks/<id>/<token>)"
+    )
 
 
 def payload(content: str, *, username: str = "insiderdesk") -> dict[str, Any]:
@@ -73,9 +79,7 @@ async def send(http: Http, webhook_url: str, content: str) -> dict[str, Any]:
     """
     url = (webhook_url or "").strip()
     if not is_webhook_url(url):
-        raise DiscordError(
-            "DISCORD_WEBHOOK_URL is not a Discord webhook URL (https://discord.com/api/webhooks/<id>/<token>)"
-        )
+        raise _refuse(url)
     body = payload(content)
     attempt = 0
     while True:
@@ -108,6 +112,6 @@ async def check(http: Http, webhook_url: str) -> dict[str, Any]:
     """Read the webhook's own metadata (name, channel) without posting anything. For `doctor`."""
     url = (webhook_url or "").strip()
     if not is_webhook_url(url):
-        raise DiscordError("DISCORD_WEBHOOK_URL is not a Discord webhook URL")
+        raise _refuse(url)
     body = (await http.get(url.rstrip("/"))).json()
     return {"name": body.get("name"), "channel_id": body.get("channel_id"), "guild_id": body.get("guild_id")}

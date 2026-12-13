@@ -80,7 +80,9 @@ Open `.env` and set at least:
   not. insiderdesk sends it to sec.gov hosts only, never logs it, and keeps FORM 4 WATCH switched
   off until it is set.
 - `DISCORD_WEBHOOK_URL` if you want briefs in a Discord channel (Channel settings > Integrations >
-  Webhooks > New Webhook > Copy Webhook URL). Without it, briefs print to the console.
+  Webhooks > New Webhook > Copy Webhook URL). Without it, briefs print to the console. A value that
+  is not a webhook address (a channel link, for example) keeps BRIEF off: nothing is posted to it,
+  and `doctor` and the start-up banner say what is wrong with it, without showing it.
 
 Check the setup, then open the desk:
 
@@ -177,7 +179,7 @@ tested offline against the records captured then. How far the live checks went d
 | `insiderdesk once` | one pass of every bot, then exit; for cron or CI (`--strict`, `--json`) |
 | `insiderdesk serve` | the terminal only, as a read-only view of an existing desk's database (safe beside a running desk); a path with no database is refused, not created |
 | `insiderdesk demo` | the terminal on fictional sample records; no network, nothing is sent |
-| `insiderdesk doctor` | check settings, credentials and that every feed answers (`--offline`) |
+| `insiderdesk doctor` | check settings, credentials and that every feed answers; also how each bot's last run ended and how the recent House and Senate polls went, as the desk recorded them. A feed whose latest poll failed is reported as failing, not as on (`--offline`: settings and those records only, no request) |
 | `insiderdesk stats` | the funnel: scanned, killed and why, kept, briefed (`--window 24h`, `--json`) |
 | `insiderdesk signals` | every candidate CONVERGENCE scored, with its fate (`--status`, `--kind`) |
 | `insiderdesk explain <id>` | why one signal scored what it did, component by component |
@@ -215,11 +217,14 @@ once it has reached you.
   the same session and a close with the close of the same day, or not at all;
 - congressional sales, option trades and issuers without a ticker are recorded as skipped, with
   the reason;
+- a position that cannot be priced stays pending with the reason, and is recorded as skipped only
+  once its lookups have kept failing for more than ten days, counted from the first failure (one
+  failure after the desk was off is not ten days of them);
 - a prediction-market position enters at the best ask once the brief has been delivered, is marked
   at the best bid, and settles at the market's payout, stamped when the market resolved;
-- a brief that is still being retried gets its position when it is delivered; one given up after
-  failed deliveries is recorded as skipped with the reason; one withdrawn before it went out is not
-  recorded at all.
+- a brief that is still being retried gets its position when it is delivered; one given up (after
+  failed deliveries, or because it was no longer news before it could be sent) is recorded as
+  skipped with the reason; one withdrawn before it went out is not recorded at all.
 
 No fees, no slippage, no leverage, equal stakes. It is a measuring stick, not a track record of
 real trades, and it is the honest replacement for a screenshot of profits.

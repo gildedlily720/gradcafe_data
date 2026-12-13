@@ -205,6 +205,86 @@ def test_doctor_reports_a_dead_webhook_without_leaking_it(env, capsys, monkeypat
     assert "abcDEF_ghi-JKL.mno" not in out
 
 
+@pytest.mark.parametrize(
+    ("url", "why"),
+    [
+        ("https://discord.com/channels/123456789012345678/abcDEF_ghi-JKL.mno", "it is the link of a channel"),
+        (
+            "http://discord.com/api/webhooks/123456789012345678/abcDEF_ghi-JKL.mno",
+            "does not start with https://",
+        ),
+        ("https://discord.example.org/api/webhooks/123456789012345678/abcDEF_ghi-JKL.mno", "its host is not"),
+    ],
+    ids=["channel link", "plain http", "other host"],
+)
+def test_doctor_offline_fails_a_webhook_url_that_is_no_webhook_without_showing_or_using_it(
+    env, capsys, monkeypatch, url, why
+):
+    monkeypatch.setenv("INSIDERDESK_BOTS", "brief")
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", url)
+    with respx.mock(assert_all_called=False) as router:  # any request would raise
+        code, out = call(capsys, "doctor", "--offline")
+        assert not router.calls
+    line = next(line for line in out.splitlines() if line.split()[1:3] == ["Discord", "webhook"])
+    assert code == 1 and "FAIL" in line and "not a Discord webhook URL" in line and why in line, out
+    assert "BRIEF stays off" in line and "off - DISCORD_WEBHOOK_URL is not a Discord webhook URL" in out
+    assert "abcDEF" not in out and "123456789012345678" not in out
+
+
+def test_the_run_banner_shows_a_webhook_url_that_is_no_webhook_as_an_error(settings, store, capsys):
+    from insiderdesk.engine import Engine
+
+    settings.discord_webhook_url = "https://discord.com/channels/123456789012345678/876543210987654321"
+    engine = Engine(settings, store=store, bot_names=["convergence", "brief"])
+    try:
+        cli._desk_banner(engine, settings, None)
+    finally:
+        run(engine.aclose())
+    lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()[1:] if line.strip()}
+    assert lines["CONVERGENCE"].split()[1] == "on" and lines["BRIEF"].split()[1] == "error"
+    assert "DISCORD_WEBHOOK_URL is not a Discord webhook URL: it is the link of a channel" in lines["BRIEF"]
+    assert "876543210987654321" not in lines["BRIEF"]
+    settings.discord_webhook_url = ""  # not set: briefs go to the console, and nothing is wrong
+    engine = Engine(settings, store=store, bot_names=["brief"])
+    try:
+        cli._desk_banner(engine, settings, None)
+    finally:
+        run(engine.aclose())
+    assert any(line.split()[:2] == ["BRIEF", "on"] for line in capsys.readouterr().out.splitlines())
+
+
+def test_doctor_offline_reports_what_the_desk_recorded_of_failing_runs_and_polls(env, capsys, monkeypatch):
+    from insiderdesk.bots import congress
+    from insiderdesk.models import RunStats
+    from insiderdesk.timeutil import utcnow
+
+    store = Store(env)
+    try:
+        good = store.start_run("convergence")
+        store.finish_run(good, RunStats(note="scored 2"), ok=True)
+        bad = store.start_run("convergence")
+        store.finish_run(bad, RunStats(), ok=False, error="OperationalError: database is locked")
+        for _ in range(3):  # three House polls refused, as a pass records them
+            congress.record_poll(
+                store,
+                "house_ptr",
+                utcnow(),
+                error="HTTPError: HTTP 503 for https://disclosures-clerk.house.gov/x: 'down'",
+            )
+    finally:
+        store.close()
+    monkeypatch.setenv("INSIDERDESK_BOTS", "congress,convergence")
+    with respx.mock(assert_all_called=False) as router:  # any request would raise
+        code, out = call(capsys, "doctor", "--offline")
+        assert not router.calls
+    assert code == 1, out
+    house = next(line for line in out.splitlines() if line.split()[1:3] == ["House", "PTR"])
+    assert "FAIL" in house and "failing - 3 polls in a row failed since " in house and "HTTP 503" in house
+    runs = [line for line in out.splitlines() if line.split()[1:3] == ["last", "run"]]
+    assert any("FAIL" in line and "failed: OperationalError: database is locked" in line for line in runs)
+    assert any("the last that went through ended " in line for line in runs)
+
+
 def test_test_brief_prints_three_fictional_examples(env, capsys):
     code, out = call(capsys, "test-brief")
     assert code == 0

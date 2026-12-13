@@ -187,11 +187,20 @@ def _desk_banner(engine: Any, settings: Settings, url: str | None) -> None:
             enabled, why = bot.enabled()
         except Exception as exc:
             enabled, why = False, f"{type(exc).__name__}: {exc}"
-        out(f"  {BOT_TITLES[name]:<15} {'on ' if enabled else 'off'}  {flat(why)}".rstrip())
+        state = "on " if enabled else "error" if _local_failure(bot) else "off"
+        out(f"  {BOT_TITLES[name]:<15} {state}  {flat(why)}".rstrip())
     out(f"  database        {settings.db_path}")
     if url:
         out(f"  terminal        {url}")
     out("")
+
+
+def _local_failure(bot: Any) -> bool:
+    """Whether a check the bot can make without the network fails (a setting that cannot work)."""
+    try:
+        return any(check.ok is False for check in bot.local_checks())
+    except Exception:
+        return False
 
 
 def _desk_busy(exc: Exception) -> int:
@@ -521,6 +530,31 @@ def _mark(ok: bool | None) -> str:
     return INFO if ok is None else (OK if ok else FAIL)
 
 
+def _last_run(runs: dict[str, Any] | None) -> Any:
+    """A bot's latest run as the desk recorded it (``bot_runs``): one that failed is a failure."""
+    from .bots import Check
+
+    last, good = (runs or {}).get("last_run"), (runs or {}).get("last_ok")
+    if not last:
+        return Check("last run", None, "none on record yet")
+    if not last.get("finished_at"):
+        return Check(
+            "last run", None, f"started {last['started_at']}, not finished (running, or the desk stopped)"
+        )
+    went = (
+        f"the last that went through ended {good['finished_at']}" if good else "none on record went through"
+    )
+    if last.get("ok"):
+        note = flat(last.get("note") or "")
+        return Check("last run", True, f"ended {last['finished_at']}" + (f": {note[:200]}" if note else ""))
+    if last.get("error") == "cancelled":
+        return Check(
+            "last run", None, f"ended {last['finished_at']}, cancelled when the desk stopped; {went}"
+        )
+    error = flat(last.get("error") or "no error recorded")[:300]
+    return Check("last run", False, f"ended {last['finished_at']}, failed: {error}; {went}")
+
+
 async def _doctor(settings: Settings, *, offline: bool) -> int:
     from .bots import Check
     from .engine import Engine
@@ -556,6 +590,11 @@ async def _doctor(settings: Settings, *, offline: bool) -> int:
         add("setup", "bind address", None if settings.host in {"127.0.0.1", "localhost", "::1"} else False,
             f"{settings.host}:{settings.port}" + ("" if settings.host in {"127.0.0.1", "localhost", "::1"}
                                                  else " - the terminal has no login; bind to 127.0.0.1 unless a reverse proxy protects it"))  # fmt: skip
+        try:
+            runs = store.bot_status()
+        except Exception as exc:
+            runs = {}
+            add("setup", "run records", False, f"{type(exc).__name__}: {exc}")
         for name in BOTS:
             title = BOT_TITLES[name]
             bot = engine.bots.get(name)
@@ -570,13 +609,13 @@ async def _doctor(settings: Settings, *, offline: bool) -> int:
             except Exception as exc:
                 enabled, why = False, f"{type(exc).__name__}: {exc}"
             add(title, "status", True if enabled else None, "on" if enabled else f"off - {why}")
-            if offline:
-                continue
-            try:
-                for check in await bot.doctor():
+            if enabled:
+                checks.append((title, _last_run(runs.get(name))))
+            try:  # offline: only what needs no network (the settings, what the desk recorded)
+                for check in bot.local_checks() if offline else await bot.doctor():
                     checks.append((title, check))
             except Exception as exc:
-                add(title, "live check", False, f"{type(exc).__name__}: {exc}")
+                add(title, "check" if offline else "live check", False, f"{type(exc).__name__}: {exc}")
     finally:
         await engine.aclose()
     _print_checks(checks)

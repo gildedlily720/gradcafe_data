@@ -14,6 +14,13 @@ Every network call a bot makes goes through :class:`Http`, which guarantees:
   requests/second; the default here stays well under it).
 * **Conditional requests.** ``conditional=True`` replays stored ``ETag`` / ``Last-Modified``
   validators, so an unchanged index costs one small 304.
+* **Bounded.** One request spends at most ``deadline`` seconds (default 120) waiting on the
+  network, every attempt, redirect hop and body read together, so a server that trickles its
+  answer a byte at a time cannot hold a bot; the client's own pauses (pacing, back-off, an
+  honoured ``Retry-After``) do not count. A body is read to at most ``max_bytes`` (default 32 MiB,
+  counted after decompression, so a small gzip bomb is caught as well); a longer one is not read
+  to the end and raises :class:`BodyTooLarge`. A caller with a larger legitimate download passes a
+  higher ``max_bytes`` (or ``deadline``) for that request.
 * **Backing off.** 5xx and transport errors are retried with jittered exponential backoff and
   ``Retry-After``. A refusal (403 or 429) puts the host in a cool-down at once instead of being
   asked again: SEC, for one, blocks an address for ten minutes when it is pushed, and a 429's
@@ -41,9 +48,10 @@ import logging
 import random
 import re
 import time
-from collections.abc import Iterable, Iterator
+import zlib
+from collections.abc import Awaitable, Iterable, Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import unquote_plus, urlsplit
 
 import httpx
@@ -52,6 +60,7 @@ from .config import Settings
 from .store import Store
 
 log = logging.getLogger("insiderdesk.http")
+T = TypeVar("T")
 
 # httpx logs every request URL at INFO. A Discord webhook URL *is* the credential, so those
 # loggers are held at WARNING no matter how the application configures logging.
@@ -90,6 +99,16 @@ DEFAULT_COOLDOWN = 120.0
 
 SEC_SUFFIX = "sec.gov"
 
+# Seconds one request may spend waiting on the network, every attempt, redirect hop and body read
+# together (the client's own pauses do not count). Generous for the largest answer any source gives
+# (legislators-historical.json, about 13.5 MB) on a slow line; a trickling server is cut off here.
+DEFAULT_DEADLINE = 120.0
+# Longest body read, counted after decompression. Above every source's own limit (House documents
+# 20 MiB, Form 4 16 MiB), so their messages still come first, and above the largest answer seen.
+DEFAULT_MAX_BYTES = 32 * 1024 * 1024
+# Of an error page only the start is quoted, so only that much is read.
+ERROR_BODY_BYTES = 64 * 1024
+
 # Redirects are followed by Http.request itself, hop by hop, within one site (same_site).
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 MAX_REDIRECTS = 5
@@ -120,6 +139,34 @@ class HostBlocked(HTTPError):
     def __init__(self, status: int, url: str, retry_in: float, body: str = ""):
         super().__init__(status, url, body)
         self.retry_in = retry_in
+
+
+class DeadlineExceeded(HTTPError):
+    """No complete answer within the request's deadline (the network time of every attempt and
+    redirect hop together). Status 0, like any request that got no usable answer; not retried."""
+
+    def __init__(self, url: str, deadline: float):
+        super().__init__(
+            0,
+            url,
+            f"DeadlineExceeded: no complete answer within {deadline:g} s, retries and redirects included",
+        )
+        self.deadline = deadline
+
+
+class BodyTooLarge(HTTPError):
+    """The answer is longer than the request's ``max_bytes`` (counted after decompression), so it
+    was not read to the end. Status 0: there is no usable answer; not retried."""
+
+    def __init__(self, url: str, limit: int, declared: int | None = None):
+        if declared is None:
+            text = (
+                f"BodyTooLarge: the answer is longer than the {limit:,} bytes accepted; the rest was not read"
+            )
+        else:
+            text = f"BodyTooLarge: the answer declares {declared:,} bytes, more than the {limit:,} accepted; not read"
+        super().__init__(0, url, text)
+        self.limit = limit
 
 
 class ConfigurationError(RuntimeError):
@@ -340,6 +387,87 @@ def _counted() -> None:
         counter.requests += 1
 
 
+class _Budget:
+    """The network time one call of :meth:`Http.request` may still spend: each step that waits on
+    the server (sending, the answer's headers, reading its body) runs against what is left."""
+
+    def __init__(self, seconds: float, url: str):
+        self.seconds = seconds
+        self.url = url
+        self.spent = 0.0
+
+    def left(self) -> float:
+        return self.seconds - self.spent
+
+    async def run(self, step: Awaitable[T]) -> T:
+        left = self.left()
+        if left <= 0:
+            if asyncio.iscoroutine(step):
+                step.close()
+            raise DeadlineExceeded(self.url, self.seconds)
+        started = time.monotonic()
+        try:
+            return await asyncio.wait_for(step, timeout=left)
+        except asyncio.TimeoutError:
+            raise DeadlineExceeded(self.url, self.seconds) from None
+        finally:
+            self.spent += time.monotonic() - started
+
+
+async def _read(resp: httpx.Response, limit: int, url: str, *, cut: bool = False) -> bytes:
+    """The body of a streamed ``resp``, decompressed, with no more than ``limit`` bytes read: past
+    it :class:`BodyTooLarge` is raised, or with ``cut=True`` the start is kept and the rest dropped.
+    A declared ``Content-Length`` over the limit is refused before a byte is read (when the body
+    is not compressed, so that the length is the size after decoding)."""
+    encoding = resp.headers.get("Content-Encoding", "").strip().lower()
+    if not cut and resp.request.method != "HEAD":
+        declared = resp.headers.get("Content-Length", "").strip()
+        encoded = encoding not in ("", "identity")
+        if declared.isascii() and declared.isdigit() and int(declared) > limit and not encoded:
+            raise BodyTooLarge(url, limit, declared=int(declared))
+    chunks: list[bytes] = []
+    size = 0
+
+    def keep(piece: bytes) -> bool:
+        """Add ``piece``; False once the limit is reached and the rest is to be dropped."""
+        nonlocal size
+        if size + len(piece) > limit:
+            if not cut:
+                raise BodyTooLarge(url, limit)
+            chunks.append(piece[: limit - size])
+            return False
+        chunks.append(piece)
+        size += len(piece)
+        return True
+
+    if encoding not in ("gzip", "deflate"):
+        async for chunk in resp.aiter_bytes():
+            if not keep(chunk):
+                break
+        return b"".join(chunks)
+    # The two encodings this client asks for are inflated here, never more than one byte past the
+    # limit at a time: httpx would inflate each piece read in full, and 64 KiB of gzip can hold
+    # 64 MB of zeros.
+    inflater = zlib.decompressobj(zlib.MAX_WBITS | 16 if encoding == "gzip" else zlib.MAX_WBITS)
+    first = True
+    async for raw in resp.aiter_raw():
+        pending = raw
+        while pending and not inflater.eof:  # bytes after the end of the stream are ignored, as by httpx
+            try:
+                piece = inflater.decompress(pending, limit - size + 1)
+            except zlib.error as exc:
+                if first and encoding == "deflate":  # some servers send deflate without its zlib header
+                    inflater, first = zlib.decompressobj(-zlib.MAX_WBITS), False
+                    continue
+                raise httpx.DecodingError(str(exc), request=resp.request) from exc
+            first = False
+            pending = inflater.unconsumed_tail
+            if not keep(piece):
+                return b"".join(chunks)
+    keep(inflater.flush())
+    return b"".join(chunks)
+
+
 @dataclass
 class HostStats:
     requests: int = 0
@@ -398,11 +526,15 @@ class Http:
         retries: int = 3,
         backoff: float = 1.6,
         sleep=asyncio.sleep,
+        deadline: float = DEFAULT_DEADLINE,
+        max_bytes: int = DEFAULT_MAX_BYTES,
     ):
         self.settings = settings
         self.store = store
         self.retries = retries
         self.backoff = backoff
+        self.deadline = deadline  # seconds of network time per request (see request())
+        self.max_bytes = max_bytes  # longest body read, after decompression
         self._sleep = sleep
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(timeout, connect=15.0),
@@ -508,6 +640,8 @@ class Http:
         retries: int | None = None,
         ok_statuses: tuple[int, ...] = (),
         follow_redirects: bool | None = None,
+        max_bytes: int | None = None,
+        deadline: float | None = None,
     ) -> Response:
         """Send one request with identity, pacing, retries and cool-downs applied.
 
@@ -519,6 +653,12 @@ class Http:
         never when the method would change (a POST answered with 301, 302 or 303); such a redirect,
         or a sixth one, raises :class:`HTTPError`. ``follow_redirects=False`` returns the redirect
         itself.
+
+        Every attempt, redirect hop and body read of the call share one ``deadline`` (seconds of
+        waiting on the network, default :attr:`deadline`); when it runs out the request is abandoned
+        with :class:`DeadlineExceeded`. A body longer than ``max_bytes`` (default :attr:`max_bytes`)
+        once decompressed raises :class:`BodyTooLarge` without being read to the end. Neither is
+        retried; both are :class:`HTTPError` with status 0.
         """
         host = host_of(url)
         stats = self._stats(host)
@@ -539,6 +679,8 @@ class Http:
                     send_headers["If-Modified-Since"] = cached["last_modified"]
 
         max_retries = self.retries if retries is None else retries
+        limit = self.max_bytes if max_bytes is None else max_bytes
+        budget = _Budget(self.deadline if deadline is None else deadline, url)
         attempt = 0
         while True:
             attempt += 1
@@ -547,8 +689,9 @@ class Http:
             self.total_requests += 1
             _counted()
             stats.last_at = time.time()
+            resp: httpx.Response | None = None
             try:
-                resp = await self._client.request(
+                request = self._client.build_request(
                     method,
                     url,
                     params=params,
@@ -557,6 +700,7 @@ class Http:
                     json=json_body,
                     cookies=cookies,
                 )
+                resp = await budget.run(self._client.send(request, stream=True))
                 hops = 0
                 while follow_redirects is not False and resp.next_request is not None:
                     hop = resp.next_request
@@ -577,55 +721,71 @@ class Http:
                             url,
                             f"a redirect to {redact_url(str(hop.url))} is not followed: {refusal}",
                         )
+                    await resp.aclose()
                     hops += 1
                     await self._wait_turn(to_host)
                     stats.requests += 1
                     self.total_requests += 1
                     _counted()
-                    resp = await self._client.send(hop)
+                    resp = await budget.run(self._client.send(hop, stream=True))
+
+                status = resp.status_code
+                stats.last_status = status
+                if status == 304 and conditional:
+                    stats.not_modified += 1
+                    if self.store is not None:
+                        self.store.cache_store(cache_key, None, None, changed=False)
+                    return Response(status, str(resp.url), resp.headers, b"", not_modified=True)
+
+                retry_after = resp.headers.get("Retry-After", "").strip()
+                waits_out_429 = status == 429 and host.endswith(RETRY_429_SUFFIXES)
+                if (status in RETRY_STATUSES or waits_out_429) and attempt <= max_retries:
+                    stats.errors += 1
+                    await resp.aclose()
+                    delay = self.backoff**attempt + random.random()
+                    if retry_after.isdigit():
+                        delay = min(float(retry_after), 120.0)
+                    log.debug("retry %s %s in %.1fs (status %s)", method, redact_url(url), delay, status)
+                    await self._sleep(delay)
+                    continue
+
+                if status >= 400 and status not in ok_statuses:
+                    stats.errors += 1
+                    head = await budget.run(_read(resp, ERROR_BODY_BYTES, url, cut=True))
+                    text = head.decode(resp.encoding or "utf-8", errors="replace")
+                    body = clip(text, 500, also=_cookie_values(resp))
+                    if status in (403, 429) and not host.endswith(("discord.com", "discordapp.com")):
+                        asked = float(retry_after) if status == 429 and retry_after.isdigit() else 0.0
+                        cooldown = self._block(host, at_least=min(asked, MAX_RETRY_AFTER_COOLDOWN))
+                        log.warning(
+                            "%s refused the request (HTTP %s); pausing that host for %.0fs",
+                            host,
+                            status,
+                            cooldown,
+                        )
+                        raise HostBlocked(status, url, cooldown, body)
+                    raise HTTPError(status, url, body)
+
+                content = await budget.run(_read(resp, limit, url))
             except (httpx.TransportError, httpx.TimeoutException) as exc:
                 stats.errors += 1
                 stats.last_status = 0
-                if attempt > max_retries:
+                if attempt > max_retries or budget.left() <= 0:
                     raise HTTPError(0, url, f"{type(exc).__name__}: {exc}") from exc
+                if resp is not None:
+                    await resp.aclose()
                 await self._sleep(self.backoff**attempt + random.random())
                 continue
-
-            status = resp.status_code
-            stats.last_status = status
-            if status == 304 and conditional:
-                stats.not_modified += 1
-                if self.store is not None:
-                    self.store.cache_store(cache_key, None, None, changed=False)
-                return Response(status, str(resp.url), resp.headers, b"", not_modified=True)
-
-            retry_after = resp.headers.get("Retry-After", "").strip()
-            waits_out_429 = status == 429 and host.endswith(RETRY_429_SUFFIXES)
-            if (status in RETRY_STATUSES or waits_out_429) and attempt <= max_retries:
+            except (DeadlineExceeded, BodyTooLarge) as exc:
                 stats.errors += 1
-                delay = self.backoff**attempt + random.random()
-                if retry_after.isdigit():
-                    delay = min(float(retry_after), 120.0)
-                log.debug("retry %s %s in %.1fs (status %s)", method, redact_url(url), delay, status)
-                await self._sleep(delay)
-                continue
+                if isinstance(exc, DeadlineExceeded):
+                    stats.last_status = 0
+                log.debug("%s %s abandoned: %s", method, redact_url(url), exc.body)
+                raise
+            finally:
+                if resp is not None:
+                    await resp.aclose()
 
-            if status >= 400 and status not in ok_statuses:
-                stats.errors += 1
-                body = clip(resp.text, 500, also=_cookie_values(resp))
-                if status in (403, 429) and not host.endswith(("discord.com", "discordapp.com")):
-                    asked = float(retry_after) if status == 429 and retry_after.isdigit() else 0.0
-                    cooldown = self._block(host, at_least=min(asked, MAX_RETRY_AFTER_COOLDOWN))
-                    log.warning(
-                        "%s refused the request (HTTP %s); pausing that host for %.0fs",
-                        host,
-                        status,
-                        cooldown,
-                    )
-                    raise HostBlocked(status, url, cooldown, body)
-                raise HTTPError(status, url, body)
-
-            content = resp.content
             stats.bytes += len(content)
             if conditional and method.upper() == "GET" and self.store is not None and status == 200:
                 self.store.cache_store(

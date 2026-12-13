@@ -3,6 +3,7 @@ machinery, complete enough to show every state of the terminal, and consistent w
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import os
@@ -48,7 +49,7 @@ from insiderdesk.paper import BENCHMARK
 from insiderdesk.scoring import load_rubric
 from insiderdesk.scoring import score as scorer
 from insiderdesk.store import SIGNAL_STATUSES, Store
-from insiderdesk.timeutil import UTC, iso, parse_iso
+from insiderdesk.timeutil import UTC, iso, nyse_close_at, parse_iso, to_eastern
 from insiderdesk.web import app as web
 from insiderdesk.web import create_app
 
@@ -470,6 +471,41 @@ def test_paper_ledger_in_every_state(sample):
     assert settled and all(p["exit_price"] in (0.0, 1.0) for p in settled), "a settled market position"
     notes = " | ".join(p["note"] for p in positions if p["status"] == "skipped")
     assert "sale disclosure" in notes and "no exchange ticker" in notes
+
+
+@pytest.mark.parametrize(
+    ("now", "last_day", "closed_at"),
+    [
+        # Christmas Eve 2026: the NYSE closes at 13:00 in New York.
+        (datetime(2026, 12, 24, 19, 0, tzinfo=UTC), "2026-12-24", "2026-12-24T18:00:00Z"),
+        (datetime(2026, 12, 24, 17, 30, tzinfo=UTC), "2026-12-23", "2026-12-23T21:00:00Z"),
+        (datetime(2026, 12, 25, 18, 0, tzinfo=UTC), "2026-12-24", "2026-12-24T18:00:00Z"),
+        # An ordinary session ends at 16:00.
+        (datetime(2026, 12, 23, 21, 30, tzinfo=UTC), "2026-12-23", "2026-12-23T21:00:00Z"),
+        (datetime(2026, 12, 23, 20, 30, tzinfo=UTC), "2026-12-22", "2026-12-22T21:00:00Z"),
+    ],
+)
+def test_sample_prices_close_when_the_exchange_does(now, last_day, closed_at):
+    book = demo.PriceBook(demo.Clock(now), now.date() - timedelta(days=30))
+    start = (now - timedelta(days=10)).date()
+    quote, bars = asyncio.run(book.history(None, "SPY", start, now.date()))
+    assert bars[-1].day == last_day
+    assert quote.at == closed_at and quote.price == bars[-1].close
+
+
+def test_the_sample_ledger_marks_an_early_close_at_its_real_time(tmp_path):
+    now = datetime(2026, 12, 24, 19, 0, tzinfo=UTC)  # 14:00 in New York, an hour after the close
+    _, store, _ = build(tmp_path / "sample.db", now)
+    try:
+        marked = column(
+            store, "SELECT last_at FROM paper_positions WHERE venue = 'equity' AND status = 'open'"
+        )
+        assert marked, "open stock positions"
+        assert "2026-12-24T18:00:00Z" in marked, "the early close of 24 December is on the ledger"
+        for stamp in marked:
+            assert stamp == iso(nyse_close_at(to_eastern(at(stamp)).date())), stamp
+    finally:
+        store.close()
 
 
 def test_bot_runs_add_up_and_one_of_them_failed(sample):
