@@ -17,16 +17,22 @@ import sys
 import textwrap
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import __version__
 from .briefing import number, plain, usd
 from .config import ENV_VARS, SENSITIVE, Settings, env_example
 from .models import BOT_TITLES, BOTS, KIND_CONGRESS_TRADE, SIGNAL_KINDS
 
+if TYPE_CHECKING:
+    from .engine import DeskLock
+
 log = logging.getLogger("insiderdesk")
 
 OK, FAIL, INFO = "ok  ", "FAIL", "--  "
+# How long a closing terminal waits for requests in flight: well under the unit's TimeoutStopSec=25,
+# which must also cover the bots closing.
+TERMINAL_GRACE_SECONDS = 10
 
 
 # --- small text helpers -----------------------------------------------------------------------------
@@ -188,7 +194,28 @@ def _desk_banner(engine: Any, settings: Settings, url: str | None) -> None:
     out("")
 
 
+def _desk_busy(exc: Exception) -> int:
+    out(f"{exc}.")
+    out(
+        "Stop that desk first. To look at it meanwhile, `insiderdesk serve` opens a read-only view on another port."
+    )
+    return 2
+
+
 async def _run(settings: Settings, bot_names: list[str] | None, *, web: bool) -> int:
+    from .engine import DeskBusy, DeskLock
+
+    lock = DeskLock(settings.db_path)
+    try:
+        lock.acquire()  # before the port or the database: a second desk changes nothing
+        return await _open_desk(settings, bot_names, web=web, lock=lock)
+    except DeskBusy as exc:
+        return _desk_busy(exc)
+    finally:
+        lock.release()
+
+
+async def _open_desk(settings: Settings, bot_names: list[str] | None, *, web: bool, lock: DeskLock) -> int:
     from .engine import Engine
 
     sock = None
@@ -197,9 +224,17 @@ async def _run(settings: Settings, bot_names: list[str] | None, *, web: bool) ->
             sock = _bind(settings.host, settings.port)
         except OSError as exc:
             out(f"cannot open the terminal on {settings.host}:{settings.port}: {exc}")
-            out("another copy may be running; pick another port with --port or INSIDERDESK_PORT.")
+            # Not a desk on this database: the lock above would have said so.
+            out("Another program is using that port; pick another one with --port or INSIDERDESK_PORT.")
             return 2
     engine = Engine(settings, bot_names=bot_names)
+    try:
+        lock.acquire()  # a new database: its folder exists now
+    except BaseException:
+        await engine.aclose()
+        if sock is not None:
+            sock.close()
+        raise
     url = f"http://{settings.host}:{settings.port}/" if web else None
     _desk_banner(engine, settings, url)
 
@@ -223,6 +258,7 @@ async def _run(settings: Settings, bot_names: list[str] | None, *, web: bool) ->
             log_level="warning",
             access_log=False,
             lifespan="off",
+            timeout_graceful_shutdown=TERMINAL_GRACE_SECONDS,
         )
         server = uvicorn.Server(config)
         tasks.append(asyncio.create_task(server.serve(sockets=[sock]), name="terminal"))
@@ -275,14 +311,22 @@ def _stats_line(name: str, stats: Any, state: dict[str, Any]) -> list[Any]:
 
 
 async def _once(settings: Settings, bot_names: list[str] | None, *, strict: bool, as_json: bool) -> int:
-    from .engine import Engine
+    from .engine import DeskBusy, DeskLock, Engine
 
-    engine = Engine(settings, bot_names=bot_names)
+    lock = DeskLock(settings.db_path)  # a pass beside a running desk would poll and brief twice
     try:
-        results = await engine.run_cycle()
-        ledger = engine.ledger_state.get("last")
+        lock.acquire()
+        engine = Engine(settings, bot_names=bot_names)
+        try:
+            lock.acquire()  # a new database: its folder exists now
+            results = await engine.run_cycle()
+            ledger = engine.ledger_state.get("last")
+        finally:
+            await engine.aclose()
+    except DeskBusy as exc:
+        return _desk_busy(exc)
     finally:
-        await engine.aclose()
+        lock.release()
     rows = [_stats_line(name, stats, engine.state.get(name, {})) for name, stats in results.items()]
     failed = [n for n, s in results.items() if s is None and engine.state.get(n, {}).get("enabled", True)]
     ran = [n for n, s in results.items() if s is not None]
@@ -344,18 +388,51 @@ def cmd_once(args: argparse.Namespace) -> int:
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
+    """The terminal over an existing desk's database, opened read-only: beside a running desk, on a
+    copy, or on a file this user may only read. A path with no database is refused, not created."""
+    import sqlite3
+
     import uvicorn
 
+    from .store import Store
     from .web import create_app
 
     settings = load_settings(args)
     setup_logging(settings.log_level)
-    out(
-        f"insiderdesk terminal (read-only view of {settings.db_path}): http://{settings.host}:{settings.port}/"
-    )
-    uvicorn.run(
-        create_app(settings), host=settings.host, port=settings.port, log_level="warning", access_log=False
-    )
+    try:
+        store = Store(settings.db_path, readonly=True)
+    except FileNotFoundError:
+        out(f"no database at {settings.db_path}: serve only shows the database of an existing desk.")
+        out("Point --db or INSIDERDESK_DB at it, or start a desk with `insiderdesk run`.")
+        return 2
+    except sqlite3.Error as exc:
+        out(f"cannot read {settings.db_path}: {exc}")
+        return 2
+    try:
+        sock = _bind(settings.host, settings.port)
+    except OSError as exc:
+        store.close()
+        out(f"cannot open the terminal on {settings.host}:{settings.port}: {exc}")
+        out("Another program is using that port; pick another one with --port or INSIDERDESK_PORT.")
+        return 2
+    try:
+        out(
+            f"insiderdesk terminal (read-only view of {settings.db_path}): http://{settings.host}:{settings.port}/"
+        )
+        config = uvicorn.Config(
+            create_app(settings, store),
+            log_level="warning",
+            access_log=False,
+            lifespan="off",
+            timeout_graceful_shutdown=TERMINAL_GRACE_SECONDS,
+        )
+        try:
+            asyncio.run(_serve_until_stopped(uvicorn.Server(config), sock))
+        except KeyboardInterrupt:
+            pass
+    finally:
+        store.close()
+        sock.close()
     return 0
 
 

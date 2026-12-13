@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +18,7 @@ from helpers import no_sleep, run
 from insiderdesk.config import Settings
 from insiderdesk.engine import Engine
 from insiderdesk.http import Http
+from insiderdesk.models import RunStats
 from insiderdesk.web import app as web
 from insiderdesk.web import create_app
 from seeding import seed
@@ -260,3 +267,155 @@ def test_overview_with_a_live_engine_reports_bot_state(settings, store):
 def test_unknown_window_is_rejected_by_the_view(store):
     with pytest.raises(ValueError):
         web.window_since(store, "1y")
+
+
+def _db_fds(path) -> int:
+    count = 0
+    for fd in Path("/proc/self/fd").iterdir():
+        try:
+            if os.readlink(fd).startswith(str(path)):
+                count += 1
+        except OSError:
+            continue
+    return count
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="counts open files through /proc")
+def test_requests_on_fresh_worker_threads_do_not_pile_up_open_files(client, settings):
+    """Every request below runs on a worker thread that ends with it, as the server's idle workers
+    do. The open files on the database must stay level: each left-behind connection holds some."""
+    assert client.get("/api/overview?window=all").status_code == 200
+    before = _db_fds(settings.db_path)
+    for _ in range(40):
+        assert client.get("/api/overview").status_code == 200
+        assert client.get("/api/state").status_code == 200
+    assert _db_fds(settings.db_path) <= before + 4
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="counts open files through /proc")
+def test_bursts_after_the_idle_workers_retire_do_not_pile_up_open_files(settings, store, monkeypatch, capsys):
+    """The server retires a worker thread after 10 s idle, so each burst of requests after a pause
+    runs on new threads (here the idle time is cut to 50 ms, and the bursts come 0.2 s apart)."""
+    from anyio._backends import _asyncio as anyio_backend
+
+    monkeypatch.setattr(anyio_backend.WorkerThread, "MAX_IDLE_TIME", 0.05)
+    settings.discord_webhook_url = ""
+    seed(settings, store)
+    with TestClient(create_app(settings, store), base_url=LOCAL) as client:
+
+        def burst() -> None:
+            paths = ["/api/overview?window=24h", "/api/state"] * 4
+            with ThreadPoolExecutor(8) as pool:
+                assert set(pool.map(lambda path: client.get(path).status_code, paths)) == {200}
+
+        counts = []
+        for _ in range(10):
+            burst()
+            counts.append(_db_fds(settings.db_path))
+            time.sleep(0.2)
+    # Level, not growing: the threads of a burst that have not ended yet still hold theirs.
+    assert max(counts[-3:]) <= max(counts[:3]) + 4, counts
+
+
+# --- the overview's cost follows the window, not the history kept -------------------------------------
+BIG_TABLES = {"filings", "transactions", "bot_runs", "whale_trades", "unreadable_rows", "signals"}
+SMALL_INDEXES = {"bot_runs_open"}  # partial: holds only the runs in progress
+
+
+def _whole_table_reads(store, statements: list[str]) -> list[str]:
+    """Plan steps that read a growing table whole: a table scan, or an index walked end to end
+    (an index walked in order under a LIMIT stops after the rows it needs)."""
+    found = set()
+    for sql in statements:
+        if not sql.lstrip().upper().startswith(("SELECT", "WITH")):
+            continue
+        aliases = {a: t for t, a in re.findall(r"(?:FROM|JOIN)\s+(\w+)\s+(?:AS\s+)?(\w+)", sql, re.I)}
+        for row in store.conn.execute(f"EXPLAIN QUERY PLAN {sql}"):
+            scan = re.match(r"SCAN (\w+)", row[3])
+            index = re.search(r"USING (?:COVERING )?INDEX (\w+)", row[3])
+            if (
+                scan
+                and aliases.get(scan[1], scan[1]) in BIG_TABLES
+                and not (index and index[1] in SMALL_INDEXES)
+            ):
+                if index is None or " LIMIT " not in sql.upper():
+                    found.add(f"{row[3]}  <-  {sql[:100]}")
+    return sorted(found)
+
+
+def test_the_terminal_reads_no_whole_table_once_the_all_time_figures_are_known(client, store, monkeypatch):
+    """The terminal polls these every few seconds. Once the all-time lag and visibility figures are
+    computed, a request reads indexes and the window's rows only: a whole-table read per request
+    makes every poll slower as months of records pile up, until the terminal times out."""
+    assert client.get("/api/overview?window=24h").status_code == 200  # computes the all-time figures
+    statements: list[str] = []
+    connect = store._connect
+
+    def traced():
+        conn = connect()
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(store, "_connect", traced)  # every request here runs on a fresh worker thread
+    for path in ("/api/overview?window=24h", "/api/state", "/api/tape?limit=80"):
+        assert client.get(path).status_code == 200
+    assert any("FROM bot_runs" in sql for sql in statements), "nothing was traced"
+    assert _whole_table_reads(store, statements) == []
+
+
+def test_the_all_time_figures_are_computed_once_and_again_after_a_filing_is_stored(
+    client, store, monkeypatch
+):
+    calls: list[str] = []
+    lag_stats = store.lag_stats
+
+    def counted(source, *args, **kwargs):
+        calls.append(source)
+        return lag_stats(source, *args, **kwargs)
+
+    monkeypatch.setattr(store, "lag_stats", counted)
+    for window in ("24h", "all", "24h"):
+        first = client.get(f"/api/overview?window={window}").json()
+    assert sorted(calls) == ["form4", "house_ptr", "senate_ptr"]  # once per dated source, not per request
+    lag = {s["key"]: s for s in first["sources"]}["form4"]["lag_days"]
+    store.save_filing(
+        form4_filing(accession="0000999001-26-000124", owner_cik="0001700009", tx_date="2026-11-30")
+    )
+    later = client.get("/api/overview?window=24h").json()
+    assert len(calls) == 6  # a new filing (stored, or replacing a placeholder) has a new id: computed again
+    assert {s["key"]: s for s in later["sources"]}["form4"]["lag_days"]["n"] == lag["n"] + 1
+
+
+def test_requests_during_a_recomputation_get_the_figures_already_computed(
+    settings, store, monkeypatch, capsys
+):
+    seed(settings, store)
+    cache = web.AllTimeStats(store)
+    before = cache.get()
+    store.save_filing(form4_filing(accession="0000999001-26-000125", owner_cik="0001700010"))
+    entered, release = threading.Event(), threading.Event()
+    lag_stats = store.lag_stats
+
+    def slow(source, *args, **kwargs):
+        entered.set()
+        release.wait(10)
+        return lag_stats(source, *args, **kwargs)
+
+    monkeypatch.setattr(store, "lag_stats", slow)
+    worker = threading.Thread(target=cache.get)
+    worker.start()
+    try:
+        assert entered.wait(10)
+        assert cache.get() is before  # no second pass over the history while one is running
+    finally:
+        release.set()
+        worker.join(10)
+    assert cache.get()["form4"]["lag_days"]["n"] == before["form4"]["lag_days"]["n"] + 1
+
+
+def test_state_token_changes_when_a_run_starts_and_when_it_ends(client, store):
+    before = client.get("/api/state").json()["token"]
+    run_id = store.start_run("form4")
+    started = client.get("/api/state").json()["token"]
+    store.finish_run(run_id, RunStats(scanned=1), ok=True)
+    assert len({before, started, client.get("/api/state").json()["token"]}) == 3

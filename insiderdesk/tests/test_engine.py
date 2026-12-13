@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
+import sqlite3
+from pathlib import Path
 
 import httpx
+import pytest
 
 from helpers import no_sleep, run
+from insiderdesk import engine as engine_module
 from insiderdesk.bots.base import Bot
 from insiderdesk.config import Settings
 from insiderdesk.engine import Engine
@@ -244,3 +250,166 @@ def test_each_run_records_only_the_requests_it_sent(settings, store):
     assert {name: results[name].requests for name in plan} == {BOT_FORM4: 3, BOT_WHALES: 5}
     status = store.bot_status()
     assert {name: status[name]["last_run"]["requests"] for name in plan} == {BOT_FORM4: 3, BOT_WHALES: 5}
+
+
+# --- a database that refuses writes for a while -----------------------------------------------------
+DB_ERRORS = ["database is locked", "database or disk is full"]
+
+
+@pytest.mark.parametrize("message", DB_ERRORS)
+def test_a_database_error_never_ends_a_bot_loop(settings, store, monkeypatch, caplog, message):
+    """A write the database refuses for a while (a lock held past the busy timeout, a full disk), in
+    a bot's own pass or in the loop's bookkeeping of it, is logged with its reason and the loop goes
+    on: once the database takes writes again, every bot runs again."""
+    broken = {"on": False}
+
+    def flaky(method):
+        def call(*args, **kwargs):
+            if broken["on"]:
+                raise sqlite3.OperationalError(message)
+            return method(*args, **kwargs)
+
+        return call
+
+    for name in ("start_run", "finish_run"):
+        monkeypatch.setattr(store, name, flaky(getattr(store, name)))
+
+    def source(_n):
+        if broken["on"]:
+            raise sqlite3.OperationalError(message)  # the pass's own write fails too
+        return RunStats(scanned=1, signals=1)
+
+    specs = {
+        BOT_FORM4: make_bot(BOT_FORM4, source),
+        BOT_CONVERGENCE: make_bot(BOT_CONVERGENCE, lambda n: RunStats(), pending=lambda: 1),
+        BOT_BRIEF: make_bot(BOT_BRIEF, lambda n: RunStats(), pending=lambda: 1),
+    }
+    engine, http, calls = engine_with(settings, store, specs)
+    engine.next_delay = lambda name, stats: 0.01  # the back-off has its own test: here the loops must live
+    monkeypatch.setattr(engine_module, "PIPELINE_TICK_SECONDS", 0.01)
+    seen: dict[str, int] = {}
+
+    async def go():
+        task = asyncio.create_task(engine.run_forever())
+        try:
+            await asyncio.sleep(0.15)
+            broken["on"] = True
+            await asyncio.sleep(0.25)
+            broken["on"] = False
+            seen.update({name: len(c) for name, c in calls.items()})
+            await asyncio.sleep(0.4)
+            assert not task.done(), task
+        finally:
+            engine.stop()
+            await asyncio.wait_for(task, 5)
+            await http.aclose()
+
+    with caplog.at_level(logging.WARNING, logger="insiderdesk"):
+        run(go())
+    for name, c in calls.items():
+        assert len(c) > seen[name], f"{name} never ran again after the database recovered"
+    logged = [r for r in caplog.records if message in r.getMessage()]
+    assert logged, caplog.text
+    assert any("FORM 4 WATCH" in r.getMessage() for r in logged)
+    assert store.scalar("SELECT COUNT(*) FROM bot_runs WHERE ok = 1") > 0
+
+
+def test_a_failing_pipeline_pass_backs_off_until_woken(settings, store, monkeypatch):
+    """A failed CONVERGENCE or BRIEF pass waits longer before the next timed pass (a locked
+    database costs a busy wait per write), but new signals still wake it at once."""
+    monkeypatch.setattr(engine_module, "PIPELINE_TICK_SECONDS", 30.0)
+    specs = {BOT_CONVERGENCE: make_bot(BOT_CONVERGENCE, lambda n: RunStats())}
+    engine, http, _ = engine_with(settings, store, specs)
+    state = engine.state[BOT_CONVERGENCE]
+    assert engine.pipeline_delay() == 30.0
+    state["failures"] = 1
+    assert engine.pipeline_delay() == 60.0
+    state["failures"] = 9
+    assert engine.pipeline_delay() == engine_module.PIPELINE_MAX_BACKOFF_SECONDS
+    run(http.aclose())
+
+
+def test_a_loop_that_ends_anyway_closes_the_desk_with_an_error(settings, store, caplog):
+    """Should a loop still end (a bug outside every guard), the desk does not stay up without it:
+    run_forever raises, so `insiderdesk run` exits non-zero and systemd (Restart=on-failure)
+    starts it again."""
+    specs = {
+        BOT_WHALES: make_bot(BOT_WHALES, lambda n: RunStats(), interval=0.01),
+        BOT_FORM4: make_bot(BOT_FORM4, lambda n: RunStats(), interval=0.01),
+    }
+    engine, http, calls = engine_with(settings, store, specs)
+    real_loop = engine._source_loop
+
+    async def loop(name):
+        if name == BOT_FORM4:
+            raise RuntimeError("a bug in the loop itself")
+        await real_loop(name)
+
+    engine._source_loop = loop
+
+    async def go():
+        try:
+            with pytest.raises(RuntimeError, match="bot:form4"):
+                await asyncio.wait_for(engine.run_forever(), 5)
+        finally:
+            await http.aclose()
+
+    with caplog.at_level(logging.ERROR, logger="insiderdesk"):
+        run(go())
+    assert any(
+        r.levelno >= logging.ERROR and "a bug in the loop itself" in (r.getMessage() + str(r.exc_info))
+        for r in caplog.records
+    ), caplog.text
+    assert calls[BOT_WHALES], "the other loops ran until the desk closed"
+
+
+# --- one desk per database -----------------------------------------------------------------------------
+@pytest.mark.skipif(engine_module.fcntl is None, reason="no flock on this platform")
+def test_the_desk_lock_lets_one_desk_hold_a_database(tmp_path):
+    db = tmp_path / "desk.db"
+    first = engine_module.DeskLock(db)
+    assert first.acquire() is True and first.held
+    assert first.acquire() is True  # holding it already: nothing changes
+    assert Path(f"{db}.lock").read_text().strip() == str(os.getpid())
+    second = engine_module.DeskLock(db)
+    with pytest.raises(
+        engine_module.DeskBusy,
+        match=rf"another desk is already running on .*desk\.db \(process {os.getpid()}\)",
+    ):
+        second.acquire()
+    assert not second.held
+    other = engine_module.DeskLock(tmp_path / "other.db")  # another database is another desk
+    assert other.acquire() is True and other.held
+    other.release()
+    first.release()
+    assert not first.held and Path(f"{db}.lock").read_text() == ""
+    assert second.acquire() is True and second.held  # free again once the first desk let go
+    second.release()
+    second.release()  # twice is harmless
+
+
+def test_the_desk_lock_waits_for_the_store_to_create_a_new_folder(tmp_path):
+    lock = engine_module.DeskLock(tmp_path / "new" / "desk.db")
+    assert lock.acquire() is False and not lock.held  # no folder, so no desk can be using it
+    assert not (tmp_path / "new").exists()  # creating the folder (and its mode) is the store's job
+    lock.release()
+
+
+def test_a_pass_whose_record_the_database_refuses_counts_as_failed(settings, store, monkeypatch, caplog):
+    """The pass worked but its record was refused: the database is refusing writes, which `once
+    --strict` must report and the loop must back off from."""
+    engine = Engine(settings, store=store, bot_names=[BOT_CONVERGENCE])
+
+    def refuse(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(store, "finish_run", refuse)
+    try:
+        assert run(engine.run_bot(BOT_CONVERGENCE)) is None
+        assert engine.state[BOT_CONVERGENCE]["failures"] == 1
+        assert (
+            "the database refused the record of a run (OperationalError: database or disk is full)"
+            in caplog.text
+        )
+    finally:
+        run(engine.aclose())

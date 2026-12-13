@@ -1,8 +1,10 @@
 """SQLite store: every scanned record, every kill reason, every signal, score and alert.
 
 One writer (the engine's event loop) and any number of readers (the web UI's worker threads): the
-database runs in WAL mode and each thread gets its own connection. All timestamps are UTC ISO
-strings (``YYYY-MM-DDTHH:MM:SSZ``); JSON columns are decoded on read.
+database runs in WAL mode and each thread gets its own connection, closed once its thread has ended.
+A read-only store (``Store(path, readonly=True)``, for ``insiderdesk serve``) opens an existing
+database without changing it. All timestamps are UTC ISO strings (``YYYY-MM-DDTHH:MM:SSZ``); JSON
+columns are decoded on read.
 
 Bots should use the typed methods. ``query`` / ``execute`` exist for one-off reads in a bot or the
 web layer; schema changes belong here, behind ``SCHEMA_VERSION``.
@@ -17,6 +19,7 @@ import sqlite3
 import stat
 import threading
 import uuid
+import weakref
 from collections.abc import Iterable, Sequence
 from contextlib import contextmanager
 from datetime import date
@@ -73,6 +76,11 @@ CREATE TABLE IF NOT EXISTS filings (
 CREATE INDEX IF NOT EXISTS filings_observed ON filings(observed_at);
 CREATE INDEX IF NOT EXISTS filings_source_pub ON filings(source, published_at);
 CREATE INDEX IF NOT EXISTS filings_subject ON filings(subject);
+-- The overview reads these instead of whole tables: the funnel and history counts, and the tape's
+-- newest filings (its ORDER BY), so their cost follows the window, not all the history kept.
+CREATE INDEX IF NOT EXISTS filings_funnel ON filings(is_backfill, observed_at, source, disposition, kill_reason);
+CREATE INDEX IF NOT EXISTS filings_tape ON filings(COALESCE(published_at, observed_at));
+CREATE INDEX IF NOT EXISTS filings_source_tape ON filings(source, COALESCE(published_at, observed_at));
 
 CREATE TABLE IF NOT EXISTS transactions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -142,6 +150,7 @@ CREATE TABLE IF NOT EXISTS whale_trades (
 CREATE INDEX IF NOT EXISTS wt_market_time ON whale_trades(condition_id, outcome_index, traded_at);
 CREATE INDEX IF NOT EXISTS wt_observed ON whale_trades(observed_at);
 CREATE INDEX IF NOT EXISTS wt_address ON whale_trades(address, traded_at);
+CREATE INDEX IF NOT EXISTS wt_funnel ON whale_trades(is_backfill, observed_at, disposition, kill_reason);
 
 CREATE TABLE IF NOT EXISTS unreadable_rows (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -154,6 +163,7 @@ CREATE TABLE IF NOT EXISTS unreadable_rows (
   UNIQUE(source, key)
 );
 CREATE INDEX IF NOT EXISTS ur_observed ON unreadable_rows(observed_at);
+CREATE INDEX IF NOT EXISTS ur_funnel ON unreadable_rows(is_backfill, observed_at, source, kill_reason);
 
 CREATE TABLE IF NOT EXISTS signals (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -189,6 +199,8 @@ CREATE TABLE IF NOT EXISTS signals (
 CREATE INDEX IF NOT EXISTS signals_status ON signals(status);
 CREATE INDEX IF NOT EXISTS signals_subject ON signals(kind, subject, event_time);
 CREATE INDEX IF NOT EXISTS signals_created ON signals(created_at);
+CREATE INDEX IF NOT EXISTS signals_funnel ON signals(is_backfill, created_at, kind, status);
+CREATE INDEX IF NOT EXISTS signals_changed ON signals(COALESCE(scored_at, updated_at));  -- the state token
 
 CREATE TABLE IF NOT EXISTS alerts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -226,6 +238,9 @@ CREATE TABLE IF NOT EXISTS bot_runs (
   error TEXT
 );
 CREATE INDEX IF NOT EXISTS bot_runs_bot ON bot_runs(bot, id);
+CREATE INDEX IF NOT EXISTS bot_runs_started ON bot_runs(started_at);
+CREATE INDEX IF NOT EXISTS bot_runs_last_ok ON bot_runs(bot, id) WHERE ok = 1;
+CREATE INDEX IF NOT EXISTS bot_runs_open ON bot_runs(id) WHERE finished_at IS NULL;  -- the state token
 
 CREATE TABLE IF NOT EXISTS entities (
   ticker TEXT PRIMARY KEY,
@@ -392,8 +407,27 @@ def _make_private(path: Path) -> None:
             continue
 
 
+def _alive(thread: threading.Thread | None) -> bool:
+    return thread is not None and thread.is_alive()
+
+
+def _check_desk(conn: sqlite3.Connection) -> None:
+    """Refuse a database that is not a desk's (a mistyped path to some other SQLite file)."""
+    found = conn.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('filings', 'signals', 'bot_runs')"
+    ).fetchone()[0]
+    if found != 3:
+        raise sqlite3.DatabaseError(
+            "not an insiderdesk database (it has no filings, signals or bot_runs table)"
+        )
+
+
 class Store:
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, readonly: bool = False):
+        self.readonly = readonly
+        if readonly:
+            self._open_readonly(Path(path))
+            return
         self._memory = str(path) == ":memory:"
         if self._memory:
             # A private shared-cache database so every thread's connection sees the same data.
@@ -409,6 +443,7 @@ class Store:
         self._local = threading.local()
         self._all: list[sqlite3.Connection] = []
         self._all_lock = threading.Lock()
+        self._owners: dict[sqlite3.Connection, weakref.ref[threading.Thread]] = {}
         self._anchor = self._connect()  # keeps an in-memory database alive
         with self._anchor:
             self._anchor.executescript(SCHEMA)
@@ -428,9 +463,48 @@ class Store:
             conn.execute("ALTER TABLE alerts ADD COLUMN status_reason TEXT")
             conn.execute("UPDATE alerts SET status = ? WHERE delivered_at IS NOT NULL", (ALERT_DELIVERED,))
 
+    def _open_readonly(self, path: Path) -> None:
+        """Open an existing desk's database for reading only (``insiderdesk serve``): no folder, no
+        file, no schema, no meta row and no journal change, and every write is refused.
+
+        A missing file raises :class:`FileNotFoundError` instead of becoming a new empty desk. SQLite
+        reads a WAL database through a shared-memory file (``-shm``) beside it; in a folder this
+        process cannot write, with no such file there, the open fails with a plain reason. It is not
+        read as immutable instead: a desk may start writing meanwhile, and those reads would be wrong.
+        """
+        if str(path) == ":memory:":
+            raise ValueError("a read-only store needs a database file")
+        if not path.is_file():
+            raise FileNotFoundError(f"no database at {path}")
+        self._memory = False
+        self.path = path
+        self._local = threading.local()
+        self._all = []
+        self._all_lock = threading.Lock()
+        self._owners = {}
+        try:
+            self._anchor = self._open_checked(f"{path.resolve().as_uri()}?mode=ro")
+        except sqlite3.OperationalError as exc:
+            if Path(f"{path}-shm").exists() or os.access(path.parent, os.W_OK):
+                raise
+            raise sqlite3.OperationalError(
+                f"{exc}: its folder is read-only here, and SQLite must create {path.name}-shm beside it to "
+                "read a desk's database safely. Serve a copy of the file, or let this user write to the folder."
+            ) from exc
+
+    def _open_checked(self, uri: str) -> sqlite3.Connection:
+        self._uri = uri
+        try:
+            conn = self._connect()
+            _check_desk(conn)  # the first read: SQLite opens the file lazily
+        except BaseException:
+            self.close()
+            raise
+        return conn
+
     # -- connections -----------------------------------------------------------------------------
     def _connect(self) -> sqlite3.Connection:
-        if self._memory:
+        if self._uri:  # an in-memory database, or a file opened read-only
             conn = sqlite3.connect(self._uri, uri=True, check_same_thread=False, timeout=10)
         else:
             conn = sqlite3.connect(self.path, check_same_thread=False, timeout=10)
@@ -447,12 +521,32 @@ class Store:
     def conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
         if conn is None:
+            self._close_orphans()
             conn = self._local.conn = self._connect()
+            with self._all_lock:
+                self._owners[conn] = weakref.ref(threading.current_thread())
         return conn
+
+    def _close_orphans(self) -> None:
+        """Close the connections of threads that have ended. Server worker threads come and go all
+        day; each would otherwise leave its connection, and its file descriptors, open until
+        :meth:`close`. So the store holds at most one connection per live thread, plus the ones of
+        threads that ended since a thread last opened one."""
+        with self._all_lock:
+            gone = [c for c, owner in self._owners.items() if not _alive(owner())]
+            for conn in gone:
+                del self._owners[conn]
+                self._all.remove(conn)
+        for conn in gone:  # no live thread uses these any more
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
 
     def close(self) -> None:
         with self._all_lock:
             conns, self._all = self._all, []
+            self._owners.clear()
         for conn in conns:
             try:
                 conn.close()
@@ -1214,17 +1308,27 @@ class Store:
         )
 
     def bot_status(self, since: str | None = None) -> dict[str, dict[str, Any]]:
-        """Per bot: the latest run, the latest successful run, and totals since ``since``."""
+        """Per bot: the latest run, the latest successful run, and totals since ``since``.
+
+        The bots and their latest runs are index lookups, and a window's totals read only that
+        window's runs, so the cost does not grow with the months of runs kept (all-time totals still
+        read every run)."""
         out: dict[str, dict[str, Any]] = {}
-        for row in self.query(
-            "SELECT r.* FROM bot_runs r JOIN (SELECT bot, MAX(id) AS id FROM bot_runs GROUP BY bot) m ON m.id = r.id"
-        ):
-            out[row["bot"]] = {"last_run": row, "last_ok": None, "totals": {}}
-        for row in self.query(
-            "SELECT r.* FROM bot_runs r JOIN (SELECT bot, MAX(id) AS id FROM bot_runs WHERE ok = 1 GROUP BY bot) m "
-            "ON m.id = r.id"
-        ):
-            out.setdefault(row["bot"], {"last_run": None, "last_ok": None, "totals": {}})["last_ok"] = row
+        bots = self.query(  # each distinct bot by one index step, not a scan of every run
+            "WITH RECURSIVE b(bot) AS (SELECT MIN(bot) FROM bot_runs UNION ALL "
+            "SELECT (SELECT MIN(bot) FROM bot_runs WHERE bot > b.bot) FROM b WHERE b.bot IS NOT NULL) "
+            "SELECT bot FROM b WHERE bot IS NOT NULL"
+        )
+        for bot in (r["bot"] for r in bots):
+            out[bot] = {
+                "last_run": self.query_one(
+                    "SELECT * FROM bot_runs WHERE bot = ? ORDER BY id DESC LIMIT 1", (bot,)
+                ),
+                "last_ok": self.query_one(
+                    "SELECT * FROM bot_runs WHERE bot = ? AND ok = 1 ORDER BY id DESC LIMIT 1", (bot,)
+                ),
+                "totals": {},
+            }
         where, params = "finished_at IS NOT NULL", []
         if since:
             where += " AND started_at >= ?"
@@ -1232,7 +1336,9 @@ class Store:
         for row in self.query(
             "SELECT bot, COUNT(*) AS runs, SUM(ok = 0) AS failed, SUM(scanned) AS scanned, SUM(kept) AS kept, "
             "SUM(killed) AS killed, SUM(unparsed) AS unparsed, SUM(errors) AS errors, SUM(signals) AS signals, "
-            f"SUM(requests) AS requests FROM bot_runs WHERE {where} GROUP BY bot",
+            # "+bot": grouping by the bare column would walk bot_runs_bot through every run kept
+            # instead of reading the window's runs through bot_runs_started.
+            f"SUM(requests) AS requests FROM bot_runs WHERE {where} GROUP BY +bot",
             params,
         ):
             bot = row.pop("bot")

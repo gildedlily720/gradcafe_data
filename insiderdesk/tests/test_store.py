@@ -649,3 +649,141 @@ def test_an_existing_database_readable_by_others_is_made_private(tmp_path: Path,
         assert _mode(tmp_path) == 0o755 and store.kv_get("k") == 1
     finally:
         store.close()
+
+
+def _db_fds(path) -> int:
+    """Open file descriptors of this process on the database, its -wal and its -shm."""
+    fd_dir = Path("/proc/self/fd")
+    count = 0
+    for fd in fd_dir.iterdir():
+        try:
+            if os.readlink(fd).startswith(str(path)):
+                count += 1
+        except OSError:
+            continue
+    return count
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="counts open files through /proc")
+def test_connections_of_finished_threads_are_closed(store: Store, settings):
+    """Each thread gets its own connection; a thread that ends must not leave it open. The terminal's
+    worker threads come and go all day, and every connection left behind holds file descriptors."""
+    store.save_filing(form4())
+    before = _db_fds(settings.db_path)
+
+    def read():
+        assert store.scalar("SELECT COUNT(*) FROM filings") == 1
+
+    for _ in range(60):
+        t = threading.Thread(target=read)
+        t.start()
+        t.join()
+    read()  # the main thread keeps its own connection
+    assert _db_fds(settings.db_path) <= before + 4
+    assert len(store._all) <= 4
+
+
+def test_a_live_thread_keeps_its_connection(store: Store):
+    store.kv_set("a", 1)
+    ready, done = threading.Event(), threading.Event()
+    seen: list[int] = []
+
+    def reader():
+        conn = store.conn
+        seen.append(store.kv_get("a"))
+        ready.set()
+        done.wait(5)
+        assert store.conn is conn  # still the same connection, still open
+        seen.append(store.kv_get("a"))
+
+    t = threading.Thread(target=reader)
+    t.start()
+    ready.wait(5)
+    for _ in range(5):  # other threads come and go meanwhile
+        other = threading.Thread(target=lambda: store.kv_get("a"))
+        other.start()
+        other.join()
+    done.set()
+    t.join()
+    assert seen == [1, 1]
+
+
+# --- read-only opening (insiderdesk serve) -----------------------------------------------------------
+def test_a_read_only_store_reads_the_desk_and_changes_nothing(tmp_path):
+    path = tmp_path / "desk.db"
+    writer = Store(path)
+    writer.save_filing(form4())
+    writer.close()
+    # An older desk's file: rollback journal, no meta row, one index missing. Opening it read-only must
+    # leave all three as they are (a writable open would add them, and switch the journal to WAL).
+    raw = sqlite3.connect(path)
+    raw.execute("PRAGMA journal_mode=DELETE")
+    raw.execute("DROP INDEX filings_subject")
+    raw.execute("DELETE FROM meta")
+    raw.commit()
+    raw.close()
+    before = path.read_bytes()
+
+    reader = Store(path, readonly=True)
+    try:
+        assert reader.readonly is True
+        assert reader.scalar("SELECT COUNT(*) FROM filings") == 1
+        assert reader.funnel()["scanned"] == 1
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            reader.kv_set("x", 1)
+        seen: list[int] = []
+        t = threading.Thread(target=lambda: seen.append(reader.scalar("SELECT COUNT(*) FROM transactions")))
+        t.start()
+        t.join()
+        assert seen == [2]
+    finally:
+        reader.close()
+    assert path.read_bytes() == before
+    raw = sqlite3.connect(path)
+    try:
+        assert raw.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+        assert raw.execute("SELECT COUNT(*) FROM meta").fetchone()[0] == 0
+        assert raw.execute("SELECT name FROM sqlite_master WHERE name = 'filings_subject'").fetchone() is None
+    finally:
+        raw.close()
+
+
+def test_a_read_only_store_refuses_a_missing_database_and_creates_nothing(tmp_path):
+    missing = tmp_path / "typo" / "desk.db"
+    with pytest.raises(FileNotFoundError, match="no database"):
+        Store(missing, readonly=True)
+    assert not missing.parent.exists()
+
+
+def test_a_read_only_store_refuses_a_file_that_is_not_a_desk_database(tmp_path):
+    other = tmp_path / "other.db"
+    raw = sqlite3.connect(other)
+    raw.execute("CREATE TABLE notes (body TEXT)")
+    raw.commit()
+    raw.close()
+    with pytest.raises(sqlite3.DatabaseError, match="not an insiderdesk database"):
+        Store(other, readonly=True)
+    text = tmp_path / "notes.txt"
+    text.write_text("hello\n" * 200)
+    with pytest.raises(sqlite3.DatabaseError):
+        Store(text, readonly=True)
+    assert text.read_text() == "hello\n" * 200
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root may write a read-only folder"
+)
+def test_a_read_only_store_in_a_folder_it_cannot_write_says_why(tmp_path):
+    """SQLite reads a WAL database through a -shm file it must create beside it. Where it cannot,
+    the store says so; it does not read the file as immutable, as a desk may start writing to it."""
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    db = folder / "desk.db"
+    Store(db).close()  # closed cleanly: SQLite removes the -wal and -shm files
+    folder.chmod(0o555)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match=r"folder is read-only here.*desk\.db-shm"):
+            Store(db, readonly=True)
+        assert [p.name for p in folder.iterdir()] == ["desk.db"]
+    finally:
+        folder.chmod(0o755)

@@ -173,9 +173,9 @@ tested offline against the records captured then. How far the live checks went d
 
 | Command | What it does |
 |---|---|
-| `insiderdesk run` | open the desk: all bots plus the terminal (`--no-web`, `--bots form4,congress`, `--port`) |
+| `insiderdesk run` | open the desk: all bots plus the terminal (`--no-web`, `--bots form4,congress`, `--port`). One desk per database: a second `run` or `once` on the same file refuses to start. A loop that fails is retried after a back-off; if one stops for good the process exits non-zero so systemd or Docker restarts it |
 | `insiderdesk once` | one pass of every bot, then exit; for cron or CI (`--strict`, `--json`) |
-| `insiderdesk serve` | the terminal only, as a read-only view of the database |
+| `insiderdesk serve` | the terminal only, as a read-only view of an existing desk's database (safe beside a running desk); a path with no database is refused, not created |
 | `insiderdesk demo` | the terminal on fictional sample records; no network, nothing is sent |
 | `insiderdesk doctor` | check settings, credentials and that every feed answers (`--offline`) |
 | `insiderdesk stats` | the funnel: scanned, killed and why, kept, briefed (`--window 24h`, `--json`) |

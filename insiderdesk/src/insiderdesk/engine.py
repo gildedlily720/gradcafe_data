@@ -6,16 +6,32 @@ ticks on a timer so delivery retries and re-scores are never stranded.
 
 ``run_cycle`` does one ordered pass of everything and returns - that is what ``insiderdesk once``
 (cron, GitHub Actions) uses, and what the tests drive.
+
+No error ends a loop: a pass that fails, or whose record the database refuses (a write lock held
+past the busy timeout, a full disk), is logged with its reason and tried again after a back-off.
+Should a loop end all the same, ``run_forever`` raises, so the process exits non-zero and its
+supervisor (systemd's ``Restart=on-failure``, Docker's restart policy) starts a fresh desk.
+
+One desk per database: ``insiderdesk run`` and ``once`` hold a :class:`DeskLock` while they work, so
+a second desk on the same file refuses to start instead of polling every source again and posting
+briefs twice.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Callable, Iterable
 from datetime import datetime
+from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # Windows: no flock, so no one-desk check
+    fcntl = None  # type: ignore[assignment]
 
 from .bots import Bot, Context, get_bot_class
 from .config import Settings
@@ -40,8 +56,88 @@ log = logging.getLogger("insiderdesk.engine")
 SOURCE_BOTS = (BOT_FORM4, BOT_CONGRESS, BOT_WHALES)
 PIPELINE_BOTS = (BOT_CONVERGENCE, BOT_BRIEF)
 PIPELINE_TICK_SECONDS = 30.0
+PIPELINE_MAX_BACKOFF_SECONDS = 300.0  # a failing pipeline still retries deliveries every 5 minutes
 DISABLED_RECHECK_SECONDS = 300.0
 MAX_BACKOFF_SECONDS = 900.0
+LOOP_ERROR_SECONDS = 60.0  # the pause after an error outside a bot's own pass
+
+
+def _why(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
+class DeskBusy(RuntimeError):
+    """Another desk already holds this database."""
+
+    def __init__(self, db: Path, pid: int | None):
+        self.db, self.pid = db, pid
+        super().__init__(f"another desk is already running on {db}" + (f" (process {pid})" if pid else ""))
+
+
+class DeskLock:
+    """One desk per database: an exclusive ``flock`` on ``<database>.lock``, held while a desk runs.
+
+    The kernel drops the lock when the process ends, however it ends, so a desk that crashed or was
+    killed never keeps the next one out; the file it leaves behind is harmless. The holder writes its
+    process id into the file for the refusal message. Read-only views (``serve``, ``stats``) never
+    take the lock.
+    """
+
+    def __init__(self, db_path: str | Path):
+        self.db = Path(db_path)
+        self.path = Path(f"{self.db}.lock")
+        self._fd: int | None = None
+
+    @property
+    def held(self) -> bool:
+        return self._fd is not None
+
+    def acquire(self) -> bool:
+        """Take the lock or raise :class:`DeskBusy`. Returns False, holding nothing, while the
+        database's folder does not exist: no desk can have that database open yet, and creating the
+        folder is the store's job. Calling it again once the lock is held does nothing."""
+        if self._fd is not None or fcntl is None or str(self.db) == ":memory:":
+            return True
+        if not self.path.parent.is_dir():
+            return False
+        try:
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)  # never truncated before it is held
+        except OSError as exc:
+            return self._unchecked(exc)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pid = _read_pid(fd)
+            os.close(fd)
+            raise DeskBusy(self.db, pid) from None
+        except OSError as exc:  # a file system without flock
+            os.close(fd)
+            return self._unchecked(exc)
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())
+        self._fd = fd
+        return True
+
+    def _unchecked(self, exc: OSError) -> bool:
+        log.warning("cannot lock %s (%s): nothing stops a second desk on this database", self.path, exc)
+        return True
+
+    def release(self) -> None:
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        try:
+            os.ftruncate(fd, 0)  # still held here, so no other desk is reading the old process id
+        except OSError:
+            pass
+        os.close(fd)  # closing the file drops the lock
+
+
+def _read_pid(fd: int) -> int | None:
+    try:
+        return int(os.pread(fd, 32, 0).decode().strip())
+    except (OSError, ValueError):
+        return None  # the holder has not written it yet
 
 
 class Engine:
@@ -104,71 +200,98 @@ class Engine:
 
     # -- one guarded run ---------------------------------------------------------------------------
     async def run_bot(self, name: str) -> RunStats | None:
-        """Run one bot once. Never raises: failures are recorded and returned as None."""
+        """Run one bot once. Never raises: failures are recorded and returned as None.
+
+        The run's record in ``bot_runs`` is bookkeeping. When the database refuses it (a write lock
+        held past the busy timeout, a full disk), the error is logged and the loop goes on: without
+        a start record the pass is skipped, as nothing it read could be stored either.
+        """
         bot = self.bots[name]
         state = self.state[name]
         try:
             enabled, why = bot.enabled()
         except Exception as exc:
-            enabled, why = False, f"{type(exc).__name__}: {exc}"
+            enabled, why = False, _why(exc)
         state["enabled"], state["reason"] = enabled, why
         if not enabled:
             return None
 
-        run_id = self.store.start_run(name)
+        try:
+            run_id = self.store.start_run(name)
+        except Exception as exc:
+            state["failures"] += 1
+            log.error(
+                "%s: pass skipped, the database refused its record (%s)",
+                BOT_TITLES.get(name, name),
+                _why(exc),
+            )
+            return None
         state["running"] = True
         started = time.monotonic()
         with count_requests() as sent:  # this run's own requests: other bots run at the same time
             try:
                 stats = await bot.run_once()
             except asyncio.CancelledError:
-                self.store.finish_run(run_id, RunStats(note="cancelled"), ok=False, error="cancelled")
+                self._finish(name, run_id, RunStats(note="cancelled"), ok=False, error="cancelled")
                 raise
             except HostBlocked as exc:
                 state["failures"] += 1
                 note = f"host cooling down for {exc.retry_in:.0f}s after a refusal"
                 stats = RunStats(note=note, requests=sent.requests)
-                self.store.finish_run(run_id, stats, ok=False, error=str(exc))
+                self._finish(name, run_id, stats, ok=False, error=str(exc))
                 log.warning("%s: %s", BOT_TITLES.get(name, name), note)
                 return None
             except ConfigurationError as exc:
                 state["failures"] += 1
                 state["enabled"], state["reason"] = False, str(exc)
-                self.store.finish_run(run_id, RunStats(note="not configured"), ok=False, error=str(exc))
+                self._finish(name, run_id, RunStats(note="not configured"), ok=False, error=str(exc))
                 log.warning("%s: %s", BOT_TITLES.get(name, name), exc)
                 return None
             except Exception as exc:
                 state["failures"] += 1
                 stats = RunStats(requests=sent.requests)
-                self.store.finish_run(run_id, stats, ok=False, error=f"{type(exc).__name__}: {exc}")
-                log.exception("%s failed", BOT_TITLES.get(name, name))
+                self._finish(name, run_id, stats, ok=False, error=_why(exc))
+                log.exception("%s failed: %s", BOT_TITLES.get(name, name), _why(exc))
                 return None
             finally:
                 state["running"] = False
                 state["last_duration"] = round(time.monotonic() - started, 2)
-        state["failures"] = 0
         stats.requests = sent.requests
-        self.store.finish_run(run_id, stats, ok=True)
+        if not self._finish(name, run_id, stats, ok=True):
+            state["failures"] += 1  # its records may be stored, but the database is refusing writes
+            return None
+        state["failures"] = 0
         if stats.signals and name in SOURCE_BOTS:
             self.ctx.notify()
         if name == BOT_BRIEF and stats.scanned:
             self._ledger_wake.set()  # new alerts: let the paper ledger pick them up straight away
         return stats
 
+    def _finish(self, name: str, run_id: int, stats: RunStats, *, ok: bool, error: str | None = None) -> bool:
+        """Record the end of a run. A database that refuses the write is logged, never raised."""
+        try:
+            self.store.finish_run(run_id, stats, ok=ok, error=error)
+        except Exception as exc:
+            log.error(
+                "%s: the database refused the record of a run (%s)", BOT_TITLES.get(name, name), _why(exc)
+            )
+            return False
+        return True
+
     async def run_ledger(self) -> dict[str, int] | None:
         """Refresh the paper ledger. Never raises: it is bookkeeping, not part of the pipeline."""
         self._ledger_wake.clear()
-        enabled, why = self.ledger.enabled()
-        if not enabled:
-            self.ledger_state.update(error=why, last=None)
-            return None
         try:
+            enabled, why = self.ledger.enabled()
+            if not enabled:
+                self.ledger_state.update(error=why, last=None)
+                return None
             result = await self.ledger.refresh()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.exception("paper ledger refresh failed")
-            self.ledger_state.update(last_run_at=iso(self.ctx.now()), error=f"{type(exc).__name__}: {exc}")
+            log.exception("paper ledger refresh failed: %s", _why(exc))
+            self.ledger_state.update(last_run_at=iso(self.ctx.now()), error=_why(exc))
             return None
         self.ledger_state.update(last_run_at=iso(self.ctx.now()), last=result, error=None)
         return result
@@ -225,45 +348,77 @@ class Engine:
                 delay = max(delay, blocked + 5.0)
         return delay
 
+    def pipeline_delay(self) -> float:
+        """Seconds until the next timed pipeline pass: the tick, doubled per consecutive failed pass
+        of CONVERGENCE or BRIEF (up to :data:`PIPELINE_MAX_BACKOFF_SECONDS`). A locked database
+        costs every write a busy wait on the event loop, so a failing pipeline must not retry at full
+        speed. New signals still wake it at once."""
+        failures = max((self.state[n]["failures"] for n in PIPELINE_BOTS if n in self.bots), default=0)
+        if not failures:
+            return PIPELINE_TICK_SECONDS
+        return min(PIPELINE_MAX_BACKOFF_SECONDS, PIPELINE_TICK_SECONDS * 2 ** min(failures, 5))
+
     async def _source_loop(self, name: str) -> None:
         state = self.state[name]
         while not self._stop.is_set():
-            stats = await self.run_bot(name)
-            delay = self.next_delay(name, stats)
+            try:
+                stats = await self.run_bot(name)
+                delay = self.next_delay(name, stats)
+            except Exception as exc:  # run_bot never raises; this keeps the loop alive whatever happens
+                state["failures"] += 1
+                delay = LOOP_ERROR_SECONDS
+                log.exception(
+                    "%s: loop error (%s); next pass in %.0f s", BOT_TITLES.get(name, name), _why(exc), delay
+                )
             state["next_run_at"] = iso(datetime.fromtimestamp(time.time() + delay, tz=utcnow().tzinfo))
             await self._sleep(delay)
 
     async def _pipeline_loop(self) -> None:
         while not self._stop.is_set():
             try:
-                await asyncio.wait_for(self.ctx.wake.wait(), timeout=PIPELINE_TICK_SECONDS)
+                await asyncio.wait_for(self.ctx.wake.wait(), timeout=self.pipeline_delay())
             except asyncio.TimeoutError:
                 pass
             if self._stop.is_set():
                 break
             self.ctx.wake.clear()
-            for name in PIPELINE_BOTS:
-                bot = self.bots.get(name)
-                if bot is None:
-                    continue
-                pending = getattr(bot, "pending", None)
-                try:
-                    if callable(pending) and not pending():
-                        continue  # nothing to do: do not record an empty run
-                except Exception:
-                    pass
-                await self.run_bot(name)
+            try:
+                await self._pipeline_pass()
+            except Exception as exc:  # run_bot never raises; this keeps the loop alive whatever happens
+                log.exception("pipeline: loop error (%s); next pass in %.0f s", _why(exc), LOOP_ERROR_SECONDS)
+                await self._sleep(LOOP_ERROR_SECONDS)
+
+    async def _pipeline_pass(self) -> None:
+        for name in PIPELINE_BOTS:
+            bot = self.bots.get(name)
+            if bot is None:
+                continue
+            pending = getattr(bot, "pending", None)
+            try:
+                if callable(pending) and not pending():
+                    continue  # nothing to do: do not record an empty run
+            except Exception:
+                pass
+            await self.run_bot(name)
 
     async def _ledger_loop(self) -> None:
         while not self._stop.is_set():
-            await self.run_ledger()
+            try:
+                await self.run_ledger()
+            except Exception as exc:  # run_ledger never raises; this keeps the loop alive whatever happens
+                log.exception("paper ledger: loop error (%s)", _why(exc))
             try:
                 await asyncio.wait_for(self._ledger_wake.wait(), timeout=LEDGER_SECONDS)
             except asyncio.TimeoutError:
                 pass
 
     async def run_forever(self) -> None:
-        """Run until :meth:`stop` is called (or the task is cancelled)."""
+        """Run until :meth:`stop` is called (or the task is cancelled).
+
+        Raises :class:`RuntimeError` when a loop ends while the desk is open. The loops catch every
+        error, so only a bug can do that; the desk then closes rather than stay up without the loop,
+        and the process exits non-zero for its supervisor to start a fresh one.
+        """
         self._mark_session()
         tasks = [
             asyncio.create_task(self._source_loop(n), name=f"bot:{n}") for n in SOURCE_BOTS if n in self.bots
@@ -276,12 +431,25 @@ class Engine:
         if self.ledger.enabled()[0]:
             tasks.append(asyncio.create_task(self._ledger_loop(), name="ledger"))
         log.info("desk open: %s", ", ".join(BOT_TITLES.get(n, n) for n in self.bots))
+        stopped = asyncio.create_task(self._stop.wait(), name="stop")
         try:
-            await self._stop.wait()
+            done, _ = await asyncio.wait([*tasks, stopped], return_when=asyncio.FIRST_COMPLETED)
+            ended = next((t for t in tasks if t in done), None)
+            if ended is not None and not self._stop.is_set():
+                exc = None if ended.cancelled() else ended.exception()
+                why = (
+                    _why(exc)
+                    if exc is not None
+                    else ("it was cancelled" if ended.cancelled() else "it returned")
+                )
+                log.critical("%s stopped while the desk was open (%s); closing the desk", ended.get_name(), why,
+                             exc_info=exc)  # fmt: skip
+                raise RuntimeError(f"{ended.get_name()} stopped while the desk was open ({why})") from exc
         finally:
+            stopped.cancel()
             for t in tasks:
                 t.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(stopped, *tasks, return_exceptions=True)
 
     def stop(self) -> None:
         self._stop.set()

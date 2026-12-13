@@ -236,11 +236,13 @@ export function hours(v) {
   return `${nf1.format(v / 24)} days`;
 }
 
-/** A bot's next run as a countdown: "next run in 2m 10s", "next run in 45s", "next run due now". */
+/** A bot's next run as a countdown: "next run in 2m 10s", "next run in 45s", "next run due now".
+ * A run more than two minutes late is called overdue: a working desk starts its runs on time. */
 export function nextRun(value, nowMs) {
   const d = value instanceof Date ? value : parseTs(value);
   if (!d || !isNum(nowMs)) return DASH;
   const s = Math.round((d.getTime() - nowMs) / 1000);
+  if (s < -120) return `next run overdue by ${duration(-s)}: check the desk's log`;
   if (s <= 0) return "next run due now";
   if (s < 60) return `next run in ${s}s`;
   const m = Math.floor(s / 60);

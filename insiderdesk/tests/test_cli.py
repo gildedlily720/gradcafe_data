@@ -516,3 +516,148 @@ def test_a_broken_number_never_prints_as_inf(env, capsys):
     explained = call(capsys, "explain", str(signal_id))[1]
     assert "Whale cluster" in listed and "size n/a" in explained
     assert not re.search(r"\b(?:inf|nan)\b", listed + explained, re.IGNORECASE), listed + explained
+
+
+# --- serve: a read-only view of an existing desk -----------------------------------------------------
+def _cli_env(tmp_path: Path, db: Path) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in config.ENV_VARS}
+    env.update(INSIDERDESK_DB=str(db), INSIDERDESK_HOME=str(tmp_path), PRICE_PROVIDER="none")
+    return env
+
+
+def _start(tmp_path: Path, db: Path, *argv: str) -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, "-m", "insiderdesk.cli", *argv],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=_cli_env(tmp_path, db), cwd=tmp_path,
+    )  # fmt: skip
+
+
+def _get_json(port: int, path: str, proc: subprocess.Popen | None = None) -> dict | None:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for _ in range(150):
+        if proc is not None and proc.poll() is not None:
+            return None
+        try:
+            return json.loads(opener.open(f"http://127.0.0.1:{port}{path}", timeout=2).read())
+        except OSError:
+            time.sleep(0.1)
+    return None
+
+
+def _stop(proc: subprocess.Popen, sig: int = signal.SIGTERM) -> str:
+    try:
+        if proc.poll() is None:
+            proc.send_signal(sig)
+        output, _ = proc.communicate(timeout=15)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            output, _ = proc.communicate()
+    return output
+
+
+def test_serve_refuses_a_database_that_does_not_exist(tmp_path):
+    """A mistyped path must not turn into a new, empty desk that looks as if nothing happened."""
+    missing = tmp_path / "typo" / "desk.db"
+    done = subprocess.run(
+        [sys.executable, "-m", "insiderdesk.cli", "serve", "--port", str(_free_port())],
+        capture_output=True, text=True, env=_cli_env(tmp_path, missing), cwd=tmp_path, timeout=30,
+    )  # fmt: skip
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert f"no database at {missing}" in done.stdout and "Traceback" not in done.stdout + done.stderr
+    assert not missing.parent.exists()
+
+
+def test_serve_shows_a_desk_without_changing_its_database(tmp_path, settings, capsys):
+    db = tmp_path / "desk.db"
+    settings.db_path = db
+    store = Store(db)
+    seed(settings, store)
+    store.close()
+    capsys.readouterr()
+    # An older desk's file (rollback journal, an index it did not have yet): a read-only view opens it
+    # as it is, where a writable open would switch the journal to WAL and add the index.
+    raw = __import__("sqlite3").connect(db)
+    raw.execute("PRAGMA journal_mode=DELETE")
+    raw.execute("DROP INDEX filings_subject")
+    raw.commit()
+    raw.close()
+    before = db.read_bytes()
+    port = _free_port()
+    proc = _start(tmp_path, db, "serve", "--port", str(port))
+    try:
+        body = _get_json(port, "/api/overview?window=all", proc)
+        assert body is not None, "the terminal never came up"
+        assert body["engine_attached"] is False and body["funnel"]["scanned"] == 3
+    finally:
+        output = _stop(proc)
+    assert db.read_bytes() == before, "serve changed the database"
+    assert proc.returncode == 0, output
+    assert "read-only view" in output and "Traceback" not in output
+
+
+# --- one desk per database ---------------------------------------------------------------------------
+def test_a_second_desk_on_the_same_database_refuses_to_start(tmp_path):
+    """Two desks on one file poll every source twice and post every brief twice. The second one must
+    refuse, whatever port it is given, and say how to look at the running desk instead. The read-only
+    view still opens beside it."""
+    db = tmp_path / "var" / "desk.db"
+    port = _free_port()
+    desk = _start(tmp_path, db, "run", "--port", str(port), "--bots", "convergence,brief")
+    try:
+        assert _get_json(port, "/api/overview", desk) is not None, "the first desk never came up"
+        for argv in (
+            ["run", "--port", str(_free_port()), "--bots", "convergence,brief"],
+            ["run", "--no-web", "--bots", "convergence,brief"],
+            ["run", "--port", str(port), "--bots", "convergence,brief"],  # its port too: the desk is the news
+            ["once", "--bots", "convergence,brief"],
+        ):
+            second = subprocess.run(
+                [sys.executable, "-m", "insiderdesk.cli", *argv],
+                capture_output=True, text=True, env=_cli_env(tmp_path, db), cwd=tmp_path, timeout=30,
+            )  # fmt: skip
+            assert second.returncode == 2, (argv, second.stdout, second.stderr)
+            assert f"another desk is already running on {db} (process {desk.pid})" in second.stdout, argv
+            assert "insiderdesk serve" in second.stdout and "Traceback" not in second.stdout + second.stderr
+        stats = subprocess.run(
+            [sys.executable, "-m", "insiderdesk.cli", "stats", "--json"],
+            capture_output=True, text=True, env=_cli_env(tmp_path, db), cwd=tmp_path, timeout=30,
+        )  # fmt: skip
+        assert (
+            stats.returncode == 0 and json.loads(stats.stdout)["funnel"]["scanned"] == 0
+        )  # reports still read
+        view_port = _free_port()
+        view = _start(tmp_path, db, "serve", "--port", str(view_port))
+        try:
+            body = _get_json(view_port, "/api/overview", view)
+            assert body is not None and body["engine_attached"] is False
+        finally:
+            assert "Traceback" not in _stop(view)
+        assert _get_json(port, "/api/overview", desk)["engine_attached"] is True  # the first desk runs on
+    finally:
+        output = _stop(desk)
+    assert desk.returncode == 0, output
+    after = subprocess.run(
+        [sys.executable, "-m", "insiderdesk.cli", "once", "--bots", "convergence,brief", "--log-level", "ERROR"],
+        capture_output=True, text=True, env=_cli_env(tmp_path, db), cwd=tmp_path, timeout=60,
+    )  # fmt: skip
+    assert after.returncode == 0, after.stdout + after.stderr  # the lock went with the desk
+
+
+def test_a_desk_that_was_killed_leaves_no_lock_behind(tmp_path):
+    """The kernel drops the lock with the process, so a desk killed outright (SIGKILL, power loss)
+    never keeps the next one from starting, and the lock file it leaves is harmless."""
+    db = tmp_path / "desk.db"
+    port = _free_port()
+    desk = _start(tmp_path, db, "run", "--port", str(port), "--bots", "convergence,brief")
+    try:
+        assert _get_json(port, "/api/overview", desk) is not None, "the desk never came up"
+    finally:
+        desk.kill()
+        desk.communicate(timeout=15)
+    assert Path(f"{db}.lock").exists()
+    after = subprocess.run(
+        [sys.executable, "-m", "insiderdesk.cli", "once", "--bots", "convergence,brief", "--log-level", "ERROR"],
+        capture_output=True, text=True, env=_cli_env(tmp_path, db), cwd=tmp_path, timeout=60,
+    )  # fmt: skip
+    assert after.returncode == 0, after.stdout + after.stderr

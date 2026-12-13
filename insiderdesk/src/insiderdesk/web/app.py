@@ -11,6 +11,7 @@ an HTTP server.
 
 from __future__ import annotations
 
+import threading
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -146,6 +147,53 @@ def _signal_view(row: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
 
 
 # --- views ----------------------------------------------------------------------------------------
+def all_time_stats(store: Store) -> dict[str, dict[str, Any]]:
+    """Disclosure lag and visibility for each dated source, over every stored filing."""
+    return {
+        key: {
+            "lag_days": store.lag_stats(key, limit_days=LAG_LIMIT_DAYS.get(key)),
+            # Filing stamp -> first sighting by this desk, for reports seen to appear between polls.
+            "visibility": store.visibility_stats(key),
+        }
+        for key in LAG_SOURCES
+    }
+
+
+class AllTimeStats:
+    """:func:`all_time_stats` for the terminal, computed again only when filings changed.
+
+    Those figures cover every stored filing, so computing them reads all of that history: seconds
+    once months of Form 4 volume are stored. Storing or replacing a filing gives it a new id, so the
+    figures are kept until the newest filing id changes, and computed by one request at a time:
+    requests arriving meanwhile get the figures already computed instead of repeating the work.
+    """
+
+    def __init__(self, store: Store):
+        self.store = store
+        self._lock = threading.Lock()
+        self._cached: tuple[int, dict[str, dict[str, Any]]] | None = None  # (newest filing id, figures)
+
+    def get(self) -> dict[str, dict[str, Any]]:
+        cached = self._cached
+        if cached is not None:
+            if cached[0] == self._newest_filing():
+                return cached[1]
+            if not self._lock.acquire(blocking=False):
+                return cached[1]  # another request is computing them
+        else:
+            self._lock.acquire()  # the first figures: wait for whoever computes them
+        try:
+            newest = self._newest_filing()
+            if self._cached is None or self._cached[0] != newest:
+                self._cached = (newest, all_time_stats(self.store))
+            return self._cached[1]
+        finally:
+            self._lock.release()
+
+    def _newest_filing(self) -> int:
+        return int(self.store.scalar("SELECT COALESCE(MAX(id), 0) FROM filings"))
+
+
 def overview(
     store: Store,
     settings: Settings,
@@ -153,12 +201,14 @@ def overview(
     window: str = "session",
     *,
     demo: bool = False,
+    all_time: AllTimeStats | None = None,
 ) -> dict[str, Any]:
     since, label = window_since(store, window)
     funnel = store.funnel(since)
     history = store.history_counts()
     runs = store.bot_status(since)
     live = engine.status() if engine is not None else {}
+    dated = all_time.get() if all_time is not None else all_time_stats(store)
 
     sources = []
     for key in SOURCES:
@@ -178,11 +228,8 @@ def overview(
                 "noise_killed_pct": _pct(killed, scanned),
                 "reasons": _reasons(b.get("reasons", {}), 6),
                 "history": int(history["by_source"].get(key, 0)),
-                "lag_days": store.lag_stats(key, limit_days=LAG_LIMIT_DAYS.get(key))
-                if key in LAG_SOURCES
-                else None,
-                # Filing stamp -> first sighting by this desk, for reports seen to appear between polls.
-                "visibility": store.visibility_stats(key) if key in LAG_SOURCES else None,
+                "lag_days": dated[key]["lag_days"] if key in dated else None,
+                "visibility": dated[key]["visibility"] if key in dated else None,
             }
         )
 
@@ -432,7 +479,7 @@ def state_token(store: Store) -> dict[str, Any]:
         store.scalar("SELECT COALESCE(MAX(id), 0) FROM filings"),
         store.scalar("SELECT COALESCE(MAX(id), 0) FROM whale_trades"),
         store.scalar("SELECT COALESCE(MAX(id), 0) FROM bot_runs"),
-        store.scalar("SELECT COUNT(*) FROM bot_runs WHERE finished_at IS NOT NULL"),
+        store.scalar("SELECT COUNT(*) FROM bot_runs WHERE finished_at IS NULL"),  # a run ending changes it
         store.scalar("SELECT COALESCE(MAX(COALESCE(scored_at, updated_at)), '') FROM signals"),
         store.scalar("SELECT COALESCE(MAX(id), 0) || ':' || COUNT(delivered_at) FROM alerts"),
         store.scalar("SELECT COALESCE(MAX(COALESCE(last_at, created_at)), '') FROM paper_positions"),
@@ -493,7 +540,8 @@ def create_app(
     app still serves everything recorded in the database (``insiderdesk serve``). ``demo`` marks a
     database of fictional sample records (``insiderdesk demo``) so the page can say so. A request
     under a host name outside :func:`allowed_hosts` gets 400."""
-    store = store or (engine.store if engine is not None else Store(settings.db_path))
+    store = store or (engine.store if engine is not None else Store(settings.db_path, readonly=True))
+    all_time = AllTimeStats(store)
     app = FastAPI(title="insiderdesk", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(_Headers, allowed=allowed_hosts(settings))
 
@@ -509,7 +557,7 @@ def create_app(
     def api_overview(window: str = Query("session")) -> dict[str, Any]:
         if window not in WINDOWS:
             raise HTTPException(400, f"window must be one of: {', '.join(WINDOWS)}")
-        return overview(store, settings, engine, window, demo=demo)
+        return overview(store, settings, engine, window, demo=demo, all_time=all_time)
 
     @app.get("/api/tape")
     def api_tape(limit: int = Query(80, ge=1, le=500), source: str | None = None) -> dict[str, Any]:
