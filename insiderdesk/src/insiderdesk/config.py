@@ -1,0 +1,367 @@
+"""Settings: thresholds, cadences, paths and credentials.
+
+Every value comes from the environment or an optional ``.env`` file; nothing is hard-wired to a person.
+Lookup order for each variable: real environment > ``$INSIDERDESK_HOME/.env`` > ``./.env`` >
+``<project>/.env`` > ``~/.config/insiderdesk/.env``. No third-party dotenv dependency.
+
+Two values are sensitive and are never logged or rendered: ``SEC_USER_AGENT`` (it carries the
+operator's contact address, and is only ever sent to sec.gov hosts) and ``DISCORD_WEBHOOK_URL``
+(anyone holding it can post to the channel).
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import __version__
+
+PACKAGE_DIR = Path(__file__).resolve().parent
+DATA_DIR = PACKAGE_DIR / "data"
+STATIC_DIR = PACKAGE_DIR / "web" / "static"
+# Project dir = the folder that holds pyproject.toml when running from a checkout.
+PROJECT_DIR = (
+    PACKAGE_DIR.parent.parent if (PACKAGE_DIR.parent.parent / "pyproject.toml").exists() else Path.cwd()
+)
+
+GENERIC_USER_AGENT = f"insiderdesk/{__version__} (public filings monitor)"
+
+# name -> (default, description). Keep in sync with .env.example and README.md.
+ENV_VARS: dict[str, tuple[str, str]] = {
+    # --- identity / credentials -------------------------------------------------------------
+    "SEC_USER_AGENT": (
+        "",
+        "REQUIRED for Form 4 Watch. SEC fair-access policy: 'Name contact@email' declared as the "
+        "User-Agent. Sent to sec.gov hosts only. Example: 'Jane Doe jane@example.com'.",
+    ),
+    "INSIDERDESK_USER_AGENT": (
+        GENERIC_USER_AGENT,
+        "User-Agent for every non-SEC host (no personal details).",
+    ),
+    "DISCORD_WEBHOOK_URL": ("", "Discord webhook for briefs. Empty = briefs print to the console only."),
+    "SENATE_EFD_ACCEPT_AGREEMENT": (
+        "false",
+        "Set to 'true' to enable the Senate feed. By doing so YOU accept the eFD site's agreement on the "
+        "statutory limits on obtaining and using the reports (shown by `insiderdesk doctor`).",
+    ),
+    "SENATE_EFD_AGREEMENT_SHA256": (
+        "a28497d13861e886c61c800339d2956bc3cdcab9e3610e973f0c74952ba5a9d8",
+        "Fingerprint of the agreement text your acceptance covers (default: the text as of 2026-12-13, "
+        "printed in docs/SENATE_AGREEMENT.md). If the site changes its text the Senate feed switches itself "
+        "off until you read the new text (`insiderdesk senate-agreement`) and set this to its fingerprint.",
+    ),
+    # --- bot 1: FORM 4 WATCH ----------------------------------------------------------------
+    "FORM4_MIN_USD": (
+        "250000",
+        "Keep only open-market purchases (code P) totalling at least this many dollars.",
+    ),
+    "FORM4_POLL_SECONDS": ("300", "How often to pull the EDGAR current-filings feed while EDGAR is open."),
+    "FORM4_CLUSTER_DAYS": ("14", "Look-back window for counting distinct insiders buying the same issuer."),
+    # --- bot 2: CONGRESS RADAR --------------------------------------------------------------
+    "HOUSE_POLL_SECONDS": ("600", "How often to re-check the House Clerk disclosure index."),
+    "SENATE_POLL_SECONDS": ("900", "How often to re-check the Senate eFD search."),
+    "CONGRESS_MIN_USD": (
+        "15001",
+        "Ignore PTR rows whose amount range tops out below this (lowest bracket is $1,001-$15,000).",
+    ),
+    "CONGRESS_CLUSTER_DAYS": (
+        "30",
+        "Look-back window for counting distinct members trading the same ticker.",
+    ),
+    "CONGRESS_BACKFILL_DAYS": (
+        "45",
+        "On first start, load PTRs filed within this many days as context (no alerts).",
+    ),
+    # --- bot 3: WHALE TRACKER ---------------------------------------------------------------
+    "WHALE_TOP_N": ("50", "Track this many wallets from the top of the Polymarket profit leaderboard."),
+    "WHALE_POLL_SECONDS": ("60", "How often to pull recent trades for the tracked wallets."),
+    "WHALE_WINDOW_SECONDS": (
+        "900",
+        "Cluster window: wallets must buy the same outcome within this many seconds.",
+    ),
+    "WHALE_MIN_WALLETS": (
+        "3",
+        "Fire when at least this many distinct tracked wallets buy the same outcome in the window.",
+    ),
+    "WHALE_MIN_TRADE_USD": ("100", "Ignore fills smaller than this when counting a wallet into a cluster."),
+    "WHALE_LEADERBOARD_REFRESH_SECONDS": ("3600", "How often to refresh the top-N wallet list."),
+    # --- bot 4: CONVERGENCE -----------------------------------------------------------------
+    "CONVERGENCE_THRESHOLD": ("80", "Signals scoring below this (0-100) die and are never briefed."),
+    "INSIDERDESK_SCORING": ("", "Path to a scoring.yaml overriding the packaged rubric."),
+    # --- bot 5: BRIEF -----------------------------------------------------------------------
+    "ALERT_MAX_AGE_HOURS": (
+        "48",
+        "Never brief a signal whose official publication is older than this (startup backlog protection).",
+    ),
+    # --- optional helpers -------------------------------------------------------------------
+    "PRICE_PROVIDER": (
+        "yahoo",
+        "'yahoo' (keyless, unofficial quote API used only for context lines and the paper ledger) or 'none'.",
+    ),
+    "POLYGON_RPC_URL": (
+        "",
+        "Optional Polygon JSON-RPC endpoint used to verify whale fills on-chain. Empty = packaged default.",
+    ),
+    "PAPER_STAKE_USD": (
+        "100",
+        "Notional stake per alert in the paper ledger (it never places a real order). 0 = ledger off.",
+    ),
+    "PAPER_HOLD_DAYS": (
+        "90",
+        "The paper ledger closes a stock position this many calendar days after entry. 0 = never close.",
+    ),
+    # --- runtime ----------------------------------------------------------------------------
+    "INSIDERDESK_DB": ("", "Path of the SQLite database (default: <project>/var/insiderdesk.db)."),
+    "INSIDERDESK_HOME": ("", "Folder holding a .env file with the variables above."),
+    "INSIDERDESK_HOST": ("127.0.0.1", "Bind address of the terminal web UI."),
+    "INSIDERDESK_PORT": ("8765", "Port of the terminal web UI."),
+    "INSIDERDESK_BOTS": (
+        "",
+        "Comma-separated subset of bots to run (form4,congress,whales,convergence,brief). Empty = all.",
+    ),
+    "INSIDERDESK_LOG_LEVEL": ("INFO", "Logging level."),
+}
+
+SENSITIVE = {"SEC_USER_AGENT", "DISCORD_WEBHOOK_URL"}
+_TRUE = {"1", "true", "yes", "on", "y"}
+
+# Placeholder values shown in .env.example for variables whose default is empty.
+_EXAMPLE_VALUES = {
+    "SEC_USER_AGENT": "Your Name you@example.com",
+    "DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/<id>/<token>",
+}
+_SECTIONS = {
+    "SEC_USER_AGENT": "Identity and credentials",
+    "FORM4_MIN_USD": "Bot 1 - FORM 4 WATCH",
+    "HOUSE_POLL_SECONDS": "Bot 2 - CONGRESS RADAR",
+    "WHALE_TOP_N": "Bot 3 - WHALE TRACKER",
+    "CONVERGENCE_THRESHOLD": "Bot 4 - CONVERGENCE",
+    "ALERT_MAX_AGE_HOURS": "Bot 5 - BRIEF",
+    "PRICE_PROVIDER": "Optional helpers",
+    "INSIDERDESK_DB": "Runtime",
+}
+
+
+def _wrap(text: str, width: int = 96) -> list[str]:
+    lines, line = [], ""
+    for word in text.split():
+        if line and len(line) + 1 + len(word) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = f"{line} {word}".strip()
+    if line:
+        lines.append(line)
+    return lines
+
+
+def env_example() -> str:
+    """The text of ``.env.example``, generated from :data:`ENV_VARS` so the two cannot drift."""
+    out = [
+        "# insiderdesk settings. Copy this file to .env and uncomment what you want to change.",
+        "# Every line is optional: the value shown is the default. Real environment variables win over .env.",
+        "# Never commit your .env: SEC_USER_AGENT carries your contact address and the Discord webhook",
+        "# URL lets anyone who holds it post to your channel.",
+    ]
+    for name, (default, description) in ENV_VARS.items():
+        if name in _SECTIONS:
+            out += ["", f"# --- {_SECTIONS[name]} " + "-" * max(4, 72 - len(_SECTIONS[name]))]
+        out.append("")
+        out += [f"# {line}" for line in _wrap(description)]
+        out.append(f"# {name}={_EXAMPLE_VALUES.get(name, default)}")
+    return "\n".join(out) + "\n"
+
+
+def _parse_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return values
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :]
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        values[key] = value
+    return values
+
+
+def _env_files() -> list[Path]:
+    files: list[Path] = []
+    home = os.environ.get("INSIDERDESK_HOME")
+    if home:
+        files.append(Path(home).expanduser() / ".env")
+    files.append(Path.cwd() / ".env")
+    files.append(PROJECT_DIR / ".env")
+    files.append(Path.home() / ".config" / "insiderdesk" / ".env")
+    seen: set[Path] = set()
+    out: list[Path] = []
+    for f in files:
+        r = f.resolve() if f.exists() else f
+        if r not in seen:
+            seen.add(r)
+            out.append(f)
+    return out
+
+
+def load_env(environ: dict[str, str] | None = None, *, use_files: bool = True) -> dict[str, str]:
+    """Merged view of env files (lowest priority first) overlaid with the real environment."""
+    environ = dict(os.environ) if environ is None else environ
+    merged: dict[str, str] = {}
+    if use_files:
+        for f in reversed(_env_files()):
+            merged.update(_parse_env_file(f))
+    merged.update({k: v for k, v in environ.items() if k in ENV_VARS})
+    return {k: v for k, v in merged.items() if v != "" and k in ENV_VARS}
+
+
+def _num(env: dict[str, str], key: str, cast=float, minimum: float | None = None):
+    raw = env.get(key, ENV_VARS[key][0])
+    try:
+        value = cast(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{key}={raw!r} is not a valid {cast.__name__}") from exc
+    if minimum is not None and value < minimum:
+        raise ValueError(f"{key}={raw!r} must be >= {minimum}")
+    return value
+
+
+@dataclass
+class Settings:
+    """Resolved configuration. Build with :meth:`Settings.load`; tests may construct it directly."""
+
+    # identity / credentials
+    sec_user_agent: str = ""
+    user_agent: str = GENERIC_USER_AGENT
+    discord_webhook_url: str = ""
+    senate_accept_agreement: bool = False
+    senate_agreement_sha256: str = "a28497d13861e886c61c800339d2956bc3cdcab9e3610e973f0c74952ba5a9d8"
+    # bot 1
+    form4_min_usd: float = 250_000.0
+    form4_poll_seconds: float = 300.0
+    form4_cluster_days: int = 14
+    # bot 2
+    house_poll_seconds: float = 600.0
+    senate_poll_seconds: float = 900.0
+    congress_min_usd: float = 15_001.0
+    congress_cluster_days: int = 30
+    congress_backfill_days: int = 45
+    # bot 3
+    whale_top_n: int = 50
+    whale_poll_seconds: float = 60.0
+    whale_window_seconds: float = 900.0
+    whale_min_wallets: int = 3
+    whale_min_trade_usd: float = 100.0
+    whale_leaderboard_refresh_seconds: float = 3600.0
+    # bot 4
+    convergence_threshold: float = 80.0
+    scoring_path: Path | None = None
+    # bot 5
+    alert_max_age_hours: float = 48.0
+    # helpers
+    price_provider: str = "yahoo"
+    polygon_rpc_url: str = ""
+    paper_stake_usd: float = 100.0
+    paper_hold_days: int = 90
+    # runtime
+    db_path: Path = field(default_factory=lambda: PROJECT_DIR / "var" / "insiderdesk.db")
+    host: str = "127.0.0.1"
+    port: int = 8765
+    bots: tuple[str, ...] = ()
+    log_level: str = "INFO"
+
+    @classmethod
+    def load(cls, environ: dict[str, str] | None = None, *, use_files: bool = True) -> Settings:
+        env = load_env(environ, use_files=use_files)
+
+        def text(key: str) -> str:
+            return env.get(key, ENV_VARS[key][0]).strip()
+
+        db = text("INSIDERDESK_DB")
+        scoring = text("INSIDERDESK_SCORING")
+        bots = tuple(b.strip().lower() for b in text("INSIDERDESK_BOTS").split(",") if b.strip())
+        provider = text("PRICE_PROVIDER").lower() or "none"
+        if provider not in {"yahoo", "none"}:
+            raise ValueError(f"PRICE_PROVIDER={provider!r} must be 'yahoo' or 'none'")
+        threshold = _num(env, "CONVERGENCE_THRESHOLD", float, 0)
+        if threshold > 100:
+            raise ValueError("CONVERGENCE_THRESHOLD must be between 0 and 100")
+        return cls(
+            sec_user_agent=text("SEC_USER_AGENT"),
+            user_agent=text("INSIDERDESK_USER_AGENT") or GENERIC_USER_AGENT,
+            discord_webhook_url=text("DISCORD_WEBHOOK_URL"),
+            senate_accept_agreement=text("SENATE_EFD_ACCEPT_AGREEMENT").lower() in _TRUE,
+            senate_agreement_sha256=text("SENATE_EFD_AGREEMENT_SHA256").lower(),
+            form4_min_usd=_num(env, "FORM4_MIN_USD", float, 0),
+            form4_poll_seconds=_num(env, "FORM4_POLL_SECONDS", float, 30),
+            form4_cluster_days=_num(env, "FORM4_CLUSTER_DAYS", int, 1),
+            house_poll_seconds=_num(env, "HOUSE_POLL_SECONDS", float, 60),
+            senate_poll_seconds=_num(env, "SENATE_POLL_SECONDS", float, 120),
+            congress_min_usd=_num(env, "CONGRESS_MIN_USD", float, 0),
+            congress_cluster_days=_num(env, "CONGRESS_CLUSTER_DAYS", int, 1),
+            congress_backfill_days=_num(env, "CONGRESS_BACKFILL_DAYS", int, 0),
+            whale_top_n=_num(env, "WHALE_TOP_N", int, 1),
+            whale_poll_seconds=_num(env, "WHALE_POLL_SECONDS", float, 10),
+            whale_window_seconds=_num(env, "WHALE_WINDOW_SECONDS", float, 60),
+            whale_min_wallets=_num(env, "WHALE_MIN_WALLETS", int, 2),
+            whale_min_trade_usd=_num(env, "WHALE_MIN_TRADE_USD", float, 0),
+            whale_leaderboard_refresh_seconds=_num(env, "WHALE_LEADERBOARD_REFRESH_SECONDS", float, 300),
+            convergence_threshold=threshold,
+            scoring_path=Path(scoring).expanduser() if scoring else None,
+            alert_max_age_hours=_num(env, "ALERT_MAX_AGE_HOURS", float, 0),
+            price_provider=provider,
+            polygon_rpc_url=text("POLYGON_RPC_URL"),
+            paper_stake_usd=_num(env, "PAPER_STAKE_USD", float, 0),
+            paper_hold_days=_num(env, "PAPER_HOLD_DAYS", int, 0),
+            db_path=Path(db).expanduser() if db else PROJECT_DIR / "var" / "insiderdesk.db",
+            host=text("INSIDERDESK_HOST") or "127.0.0.1",
+            port=_num(env, "INSIDERDESK_PORT", int, 1),
+            bots=bots,
+            log_level=text("INSIDERDESK_LOG_LEVEL").upper() or "INFO",
+        )
+
+    # -- safe views ------------------------------------------------------------------------------
+    @property
+    def sec_contact_declared(self) -> bool:
+        """True when SEC_USER_AGENT looks like the 'Name contact@host' declaration SEC asks for."""
+        ua = self.sec_user_agent
+        return bool(ua) and "@" in ua and " " in ua.strip()
+
+    def public_view(self) -> dict[str, object]:
+        """Configuration safe to show in logs, the CLI and the web UI: secrets are reduced to booleans."""
+        return {
+            "sec_user_agent_set": self.sec_contact_declared,
+            "discord_webhook_set": bool(self.discord_webhook_url),
+            "senate_agreement_accepted": self.senate_accept_agreement,
+            "form4_min_usd": self.form4_min_usd,
+            "form4_poll_seconds": self.form4_poll_seconds,
+            "form4_cluster_days": self.form4_cluster_days,
+            "house_poll_seconds": self.house_poll_seconds,
+            "senate_poll_seconds": self.senate_poll_seconds,
+            "congress_min_usd": self.congress_min_usd,
+            "congress_cluster_days": self.congress_cluster_days,
+            "congress_backfill_days": self.congress_backfill_days,
+            "whale_top_n": self.whale_top_n,
+            "whale_poll_seconds": self.whale_poll_seconds,
+            "whale_window_seconds": self.whale_window_seconds,
+            "whale_min_wallets": self.whale_min_wallets,
+            "whale_min_trade_usd": self.whale_min_trade_usd,
+            "convergence_threshold": self.convergence_threshold,
+            "alert_max_age_hours": self.alert_max_age_hours,
+            "price_provider": self.price_provider,
+            "paper_stake_usd": self.paper_stake_usd,
+            "paper_hold_days": self.paper_hold_days,
+            "bots": list(self.bots),
+        }
+
+    def __repr__(self) -> str:  # never leak the contact address or the webhook into logs
+        return f"Settings({self.public_view()!r})"

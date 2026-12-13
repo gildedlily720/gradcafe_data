@@ -1,0 +1,231 @@
+from __future__ import annotations
+
+import httpx
+import pytest
+import respx
+
+from helpers import no_sleep, run
+from insiderdesk.config import Settings
+from insiderdesk.http import ConfigurationError, HostBlocked, Http, HTTPError, redact_url
+from insiderdesk.store import Store
+
+SEC_CONTACT = "Test Operator ops@example.org"
+
+
+def make(settings: Settings, store: Store | None = None) -> Http:
+    return Http(settings, store, sleep=no_sleep)
+
+
+@respx.mock
+def test_sec_contact_goes_to_sec_hosts_only(settings: Settings):
+    sec = respx.get("https://www.sec.gov/files/company_tickers.json").mock(
+        return_value=httpx.Response(200, json={})
+    )
+    data = respx.get("https://data.sec.gov/submissions/CIK0000320193.json").mock(
+        return_value=httpx.Response(200, json={})
+    )
+    house = respx.get("https://disclosures-clerk.house.gov/x").mock(
+        return_value=httpx.Response(200, text="ok")
+    )
+    poly = respx.get("https://data-api.polymarket.com/v2/leaderboard").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    lookalike = respx.get("https://notsec.gov/x").mock(return_value=httpx.Response(200, text="ok"))
+    spoof = respx.get("https://www.sec.gov.example.com/x").mock(return_value=httpx.Response(200, text="ok"))
+
+    async def go():
+        async with make(settings) as http:
+            for url in (
+                "https://www.sec.gov/files/company_tickers.json",
+                "https://data.sec.gov/submissions/CIK0000320193.json",
+                "https://disclosures-clerk.house.gov/x",
+                "https://data-api.polymarket.com/v2/leaderboard",
+                "https://notsec.gov/x",
+                "https://www.sec.gov.example.com/x",
+            ):
+                await http.get(url)
+
+    run(go())
+    assert sec.calls[0].request.headers["User-Agent"] == SEC_CONTACT
+    assert data.calls[0].request.headers["User-Agent"] == SEC_CONTACT
+    for route in (house, poly, lookalike, spoof):
+        ua = route.calls[0].request.headers["User-Agent"]
+        assert ua == settings.user_agent
+        assert "@" not in ua and "ops" not in ua
+
+
+@respx.mock
+def test_no_sec_host_is_contacted_without_a_declared_contact(tmp_path):
+    settings = Settings(sec_user_agent="", db_path=tmp_path / "x.db")
+    routes = [
+        respx.get(f"https://{host}/x").mock(return_value=httpx.Response(200, json={}))
+        for host in ("www.sec.gov", "data.sec.gov", "efts.sec.gov")
+    ]
+    elsewhere = respx.get("https://example.org/x").mock(return_value=httpx.Response(200, json={}))
+
+    async def go():
+        async with make(settings) as http:
+            for host in ("www.sec.gov", "data.sec.gov", "efts.sec.gov"):
+                with pytest.raises(ConfigurationError, match="SEC_USER_AGENT is not set"):
+                    await http.get(f"https://{host}/x")
+            await http.get("https://example.org/x")
+
+    run(go())
+    assert [r.call_count for r in routes] == [0, 0, 0]
+    assert elsewhere.calls[0].request.headers["User-Agent"] == settings.user_agent
+
+
+def test_a_contact_without_an_address_is_not_a_declaration(tmp_path):
+    assert not Settings(sec_user_agent="justaname", db_path=tmp_path / "x.db").sec_contact_declared
+    assert not Settings(sec_user_agent="ops@example.org", db_path=tmp_path / "x.db").sec_contact_declared
+    assert Settings(sec_user_agent="Ops Desk ops@example.org", db_path=tmp_path / "x.db").sec_contact_declared
+
+
+@respx.mock
+def test_conditional_get_replays_validators_and_reports_304(settings: Settings, store: Store):
+    url = "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2026FD.zip"
+    route = respx.get(url).mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                content=b"zipbytes",
+                headers={"ETag": '"abc"', "Last-Modified": "Fri, 11 Dec 2026 21:00:00 GMT"},
+            ),
+            httpx.Response(304),
+        ]
+    )
+
+    async def go():
+        async with make(settings, store) as http:
+            first = await http.get(url, conditional=True)
+            second = await http.get(url, conditional=True)
+            return first, second, http.snapshot()
+
+    first, second, snap = run(go())
+    assert first.content == b"zipbytes" and not first.not_modified
+    assert second.not_modified and second.content == b""
+    sent = route.calls[1].request.headers
+    assert sent["If-None-Match"] == '"abc"' and sent["If-Modified-Since"] == "Fri, 11 Dec 2026 21:00:00 GMT"
+    assert "If-None-Match" not in route.calls[0].request.headers
+    assert snap["hosts"]["disclosures-clerk.house.gov"]["not_modified"] == 1
+
+
+@respx.mock
+def test_retries_then_succeeds_and_honours_retry_after(settings: Settings):
+    url = "https://data-api.polymarket.com/v2/trades"
+    slept: list[float] = []
+
+    async def record(seconds: float) -> None:
+        slept.append(seconds)
+
+    respx.get(url).mock(
+        side_effect=[
+            httpx.Response(503),
+            httpx.Response(429, headers={"Retry-After": "7"}),
+            httpx.Response(200, json={"ok": 1}),
+        ]
+    )
+
+    async def go():
+        async with Http(settings, sleep=record) as http:
+            return await http.get_json(url)
+
+    assert run(go()) == {"ok": 1}
+    assert 7.0 in slept
+
+
+@respx.mock
+def test_refusal_puts_the_host_in_cooldown_instead_of_hammering(settings: Settings):
+    route = respx.get("https://www.sec.gov/Archives/x").mock(
+        return_value=httpx.Response(403, text="Request Rate Threshold Exceeded")
+    )
+    other = respx.get("https://data.sec.gov/y").mock(return_value=httpx.Response(200, json={}))
+
+    async def go():
+        async with make(settings) as http:
+            with pytest.raises(HostBlocked) as first:
+                await http.get("https://www.sec.gov/Archives/x")
+            with pytest.raises(HostBlocked) as second:
+                await http.get("https://www.sec.gov/Archives/x")
+            # SEC counts per address: a refusal on www also pauses data.sec.gov.
+            with pytest.raises(HostBlocked):
+                await http.get("https://data.sec.gov/y")
+            return first.value, second.value, http.blocked_for("https://www.sec.gov/z")
+
+    first, second, blocked = run(go())
+    assert first.status == 403 and first.retry_in >= 600
+    assert second.status == 0  # refused locally; no second request went out
+    assert route.call_count == 1 and other.call_count == 0
+    assert blocked > 600
+
+
+@respx.mock
+def test_plain_http_errors_raise_without_cooldown(settings: Settings):
+    route = respx.get("https://gamma-api.polymarket.com/markets/999").mock(
+        return_value=httpx.Response(404, text="nope")
+    )
+
+    async def go():
+        async with make(settings) as http:
+            with pytest.raises(HTTPError) as err:
+                await http.get("https://gamma-api.polymarket.com/markets/999")
+            allowed = await http.get("https://gamma-api.polymarket.com/markets/999", ok_statuses=(404,))
+            return err.value, allowed, http.blocked_for("gamma-api.polymarket.com")
+
+    err, allowed, blocked = run(go())
+    assert err.status == 404 and not isinstance(err, HostBlocked)
+    assert allowed.status == 404 and blocked == 0
+    assert route.call_count == 2
+
+
+@respx.mock
+def test_transport_errors_are_retried_then_reported(settings: Settings):
+    route = respx.get("https://efdsearch.senate.gov/search/home/").mock(
+        side_effect=httpx.ConnectError("down")
+    )
+
+    async def go():
+        async with Http(settings, sleep=no_sleep, retries=2) as http:
+            with pytest.raises(HTTPError) as err:
+                await http.get("https://efdsearch.senate.gov/search/home/")
+            return err.value
+
+    err = run(go())
+    assert err.status == 0 and "ConnectError" in str(err)
+    assert route.call_count == 3
+
+
+@respx.mock
+def test_requests_to_one_host_are_spaced(settings: Settings):
+    respx.get("https://efdsearch.senate.gov/a").mock(return_value=httpx.Response(200, text="a"))
+    slept: list[float] = []
+
+    async def record(seconds: float) -> None:
+        slept.append(seconds)
+
+    async def go():
+        async with Http(settings, sleep=record) as http:
+            for _ in range(3):
+                await http.get("https://efdsearch.senate.gov/a")
+
+    run(go())
+    # The first request goes immediately; the next two wait for their slot (2s spacing for this host).
+    assert len(slept) == 2 and all(1.5 < s <= 4.1 for s in slept)
+
+
+def test_webhook_urls_are_redacted_in_errors():
+    url = "https://discord.com/api/webhooks/123456/SECRET-TOKEN"
+    assert redact_url(url) == "https://discord.com/api/webhooks/<redacted>"
+    assert "SECRET-TOKEN" not in str(HTTPError(400, url, "bad"))
+    assert redact_url("https://www.sec.gov/x?a=1") == "https://www.sec.gov/x?a=1"
+
+
+def test_settings_repr_never_leaks_secrets(tmp_path):
+    s = Settings(
+        sec_user_agent=SEC_CONTACT,
+        discord_webhook_url="https://discord.com/api/webhooks/1/SECRET",
+        db_path=tmp_path / "x.db",
+    )
+    text = repr(s) + str(s.public_view())
+    assert "ops@example.org" not in text and "SECRET" not in text
+    assert s.public_view()["sec_user_agent_set"] is True and s.public_view()["discord_webhook_set"] is True

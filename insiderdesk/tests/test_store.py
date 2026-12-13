@@ -1,0 +1,323 @@
+from __future__ import annotations
+
+import threading
+
+import pytest
+
+from insiderdesk.models import (
+    DIR_BUY,
+    DIR_OTHER,
+    ERROR,
+    KEPT,
+    KILLED,
+    KIND_INSIDER_BUY,
+    SRC_FORM4,
+    SRC_HOUSE,
+    SRC_POLYMARKET,
+    UNPARSED,
+    Filing,
+    RunStats,
+    Score,
+    ScoreComponent,
+    Signal,
+    Transaction,
+)
+from insiderdesk.store import SIG_BRIEFED, SIG_KILLED, SIG_NEW, SIG_PASSED, Store
+
+
+def form4(
+    ext_id="0001-26-000001", *, disposition=KEPT, kill_reason=None, ticker="ACME", cik="0000001", rows=None
+):
+    if rows is None:
+        rows = [
+            Transaction(
+                seq=0, tx_code="P", direction=DIR_BUY, disposition=KEPT, actor="Doe Jane", actor_id="0009",
+                actor_role="CEO", ticker=ticker, tx_date="2026-12-10", shares=10_000, price=30.0, value=300_000.0,
+                owner="D", details={"issuer_cik": cik},
+            ),
+            Transaction(
+                seq=1, tx_code="A", direction=DIR_OTHER, disposition=KILLED, kill_reason="f4_grant_award",
+                actor="Doe Jane", actor_id="0009", ticker=ticker, tx_date="2026-12-10", shares=500, price=0.0,
+                details={"issuer_cik": cik},
+            ),
+        ]  # fmt: skip
+    return Filing(
+        source=SRC_FORM4, ext_id=ext_id, url=f"https://www.sec.gov/x/{ext_id}", actor="Doe Jane", actor_id="0009",
+        disposition=disposition, kill_reason=kill_reason, subject=ticker, subject_name="Acme Corp", form_type="4",
+        published_at="2026-12-11T21:32:05Z", transactions=rows, payload={"issuer_cik": cik},
+    )  # fmt: skip
+
+
+def signal(key="k1", subject="ACME"):
+    return Signal(
+        kind=KIND_INSIDER_BUY, key=key, bot="form4", subject=subject, subject_name="Acme Corp", actor="Doe Jane",
+        direction=DIR_BUY, official_url="https://www.sec.gov/x", actor_role="CEO", amount_usd=300_000.0,
+        quantity=10_000, entry_price=30.0, event_time="2026-12-10", published_at="2026-12-11T21:32:05Z",
+        filing_ids=[1], details={"cluster": 1},
+    )  # fmt: skip
+
+
+def test_save_filing_is_idempotent_and_stores_rows(store: Store):
+    fid, created = store.save_filing(form4())
+    assert created
+    again, created_again = store.save_filing(form4())
+    assert (again, created_again) == (fid, False)
+    stored = store.get_filing(fid)
+    assert stored["n_rows"] == 2 and stored["n_kept"] == 1
+    assert stored["payload"] == {"issuer_cik": "0000001"}
+    rows = store.filing_rows(fid)
+    assert [r["tx_code"] for r in rows] == ["P", "A"]
+    assert rows[0]["issuer_cik"] == "0000001" and rows[0]["ticker"] == "ACME"
+    assert rows[1]["kill_reason"] == "f4_grant_award"
+
+
+def test_error_filings_are_retried_and_replaced(store: Store):
+    err = form4(disposition=ERROR, rows=[])
+    fid, created = store.save_filing(err)
+    assert created
+    assert store.known_filing_ids(SRC_FORM4, ["0001-26-000001"]) == set()  # an ERROR counts as unknown
+    assert store.known_filing_ids(SRC_FORM4, ["0001-26-000001"], include_errors=True) == {"0001-26-000001"}
+    # A second failure does not duplicate the placeholder.
+    assert store.save_filing(form4(disposition=ERROR, rows=[])) == (fid, False)
+    new_id, created = store.save_filing(form4())
+    assert created and new_id != fid
+    assert store.known_filing_ids(SRC_FORM4, ["0001-26-000001", "nope"]) == {"0001-26-000001"}
+    assert store.scalar("SELECT COUNT(*) FROM filings") == 1
+    assert store.scalar("SELECT COUNT(*) FROM transactions") == 2
+
+
+def test_save_filing_rejects_whale_source(store: Store):
+    bad = form4()
+    bad.source = SRC_POLYMARKET
+    with pytest.raises(ValueError):
+        store.save_filing(bad)
+
+
+def test_kept_rows_filters(store: Store):
+    store.save_filing(form4("a"))
+    store.save_filing(form4("b", ticker="OTHR", cik="0000002"))
+    rows = store.kept_rows(source=SRC_FORM4, ticker="acme")
+    assert (
+        len(rows) == 1
+        and rows[0]["filing_ext_id"] == "a"
+        and rows[0]["published_at"] == "2026-12-11T21:32:05Z"
+    )
+    assert len(store.kept_rows(issuer_cik="0000002")) == 1
+    assert len(store.kept_rows(ticker="ZZZ", issuer_cik="0000001")) == 1  # either identifier matches
+    assert store.kept_rows(ticker="ACME", since_date="2026-12-11") == []
+    assert len(store.kept_rows(ticker="ACME", since_date="2026-12-10", until_date="2026-12-10")) == 1
+    assert store.kept_rows(ticker="ACME", direction="sell") == []
+    assert len(store.kept_rows(source=[SRC_FORM4, SRC_HOUSE])) == 2
+
+
+def test_funnel_counts_every_disposition(store: Store):
+    store.save_filing(form4("kept"))
+    store.save_filing(form4("grant", disposition=KILLED, kill_reason="f4_grant_award", rows=[]))
+    store.save_filing(form4("sale", disposition=KILLED, kill_reason="f4_sale", rows=[]))
+    store.save_filing(form4("sale2", disposition=KILLED, kill_reason="f4_sale", rows=[]))
+    paper = Filing(source=SRC_HOUSE, ext_id="8220001", url="u", actor="Rep X", disposition=UNPARSED,
+                   kill_reason="ptr_paper_unparsed", form_type="PTR-paper")  # fmt: skip
+    store.save_filing(paper)
+    backfill = form4("old", disposition=KILLED, kill_reason="f4_sale", rows=[])
+    backfill.is_backfill = True
+    store.save_filing(backfill)
+    store.save_whale_trades(
+        [
+            {"ext_id": "t1", "address": "0xAB", "condition_id": "c", "side": "buy", "traded_at": "2026-12-11T00:00:00Z",
+             "disposition": KEPT},
+            {"ext_id": "t2", "address": "0xAB", "condition_id": "c", "side": "SELL", "traded_at": "2026-12-11T00:00:01Z",
+             "disposition": KILLED, "kill_reason": "pm_not_buy"},
+        ]
+    )  # fmt: skip
+    f = store.funnel()
+    assert f["scanned"] == 7  # 5 filings + 2 fills; the backfill row is excluded
+    assert f["kept"] == 2 and f["killed"] == 4 and f["unparsed"] == 1
+    assert f["noise_killed_pct"] == round(100 * 4 / 7, 1)
+    assert f["by_source"][SRC_FORM4]["reasons"] == {"f4_sale": 2, "f4_grant_award": 1}
+    assert f["by_source"][SRC_HOUSE]["reasons"] == {"ptr_paper_unparsed": 1}
+    assert f["by_source"][SRC_POLYMARKET]["scanned"] == 2
+    assert list(f["kill_reasons"])[0] == "f4_sale"
+    assert store.funnel(include_backfill=True)["scanned"] == 8
+    assert store.funnel("2999-01-01T00:00:00Z")["scanned"] == 0
+    assert store.funnel("2999-01-01T00:00:00Z")["noise_killed_pct"] is None
+
+
+def test_whale_trades_dedupe_and_window(store: Store):
+    trade = {"ext_id": "t1", "address": "0xABC", "condition_id": "c1", "outcome_index": 0, "side": "BUY",
+             "usd": 500.0, "price": 0.4, "size": 1250.0, "traded_at": "2026-12-11T10:00:00Z", "disposition": KEPT}  # fmt: skip
+    assert len(store.save_whale_trades([trade])) == 1
+    assert store.save_whale_trades([trade]) == []
+    assert (
+        store.whale_trades(since="2026-12-11T09:59:00Z", condition_id="c1", side="buy")[0]["address"]
+        == "0xabc"
+    )
+    assert store.whale_trades(since="2026-12-11T10:00:01Z") == []
+    tid = store.whale_trades()[0]["id"]
+    store.set_whale_trade_disposition([tid], KILLED, "pm_no_cluster")
+    assert store.whale_trades()[0]["kill_reason"] == "pm_no_cluster"
+
+
+def test_tracked_whales_replace(store: Store):
+    store.replace_tracked_whales(
+        [{"address": "0xA", "rank": 1, "name": "a", "pnl": 10.0}, {"address": "0xB", "rank": 2}]
+    )
+    store.replace_tracked_whales([{"address": "0xB", "rank": 1, "pnl": 5.0}, {"address": "0xC", "rank": 2}])
+    assert [w["address"] for w in store.tracked_whales()] == ["0xb", "0xc"]
+    assert store.whale("0xA")["tracked"] == 0  # history kept, no longer tracked
+
+
+def test_signal_lifecycle(store: Store):
+    sid, created = store.upsert_signal(signal())
+    assert created and store.get_signal(sid)["status"] == SIG_NEW
+    assert [s["id"] for s in store.signals_to_score()] == [sid]
+
+    score = Score(
+        total=62.0, threshold=80.0, rubric_version="t", components=[ScoreComponent("size", 10, "x")]
+    )
+    store.save_score(sid, score, status=SIG_KILLED, kill_reason="score_below_threshold")
+    assert store.signals_to_score() == []
+    stored = store.get_signal(sid)
+    assert stored["score"] == 62.0 and stored["score_detail"]["components"][0]["code"] == "size"
+    assert stored["score_detail"]["passed"] is False
+
+    # New evidence refreshes the facts and queues a re-score without resetting the status.
+    refreshed = signal()
+    refreshed.details = {"cluster": 3}
+    sid2, created2 = store.upsert_signal(refreshed)
+    assert (sid2, created2) == (sid, False)
+    assert store.get_signal(sid)["details"] == {"cluster": 3}
+    assert [s["id"] for s in store.signals_to_score()] == [sid]
+    assert store.get_signal(sid)["status"] == SIG_KILLED
+
+    passed = Score(total=85.0, threshold=80.0, rubric_version="t", components=[])
+    store.save_score(sid, passed, status=SIG_PASSED)
+    aid, created = store.create_alert(
+        sid, kind=KIND_INSIDER_BUY, subject="ACME", score=85.0, brief="line1\nline2"
+    )
+    assert created and store.get_signal(sid)["status"] == SIG_BRIEFED
+    assert store.create_alert(sid, kind=KIND_INSIDER_BUY, subject="ACME", score=85.0, brief="dup") == (
+        aid,
+        False,
+    )
+
+    assert [a["id"] for a in store.pending_alerts()] == [aid]
+    store.mark_alert_failed(aid, "boom")
+    assert store.pending_alerts()[0]["attempts"] == 1
+    store.mark_alert_delivered(aid, "discord")
+    assert store.pending_alerts() == []
+    recent = store.recent_alerts()
+    assert recent[0]["subject_name"] == "Acme Corp" and recent[0]["channel"] == "discord"
+    assert store.last_alert_for_subject(KIND_INSIDER_BUY, "ACME")["id"] == aid
+    assert store.last_alert_for_subject(KIND_INSIDER_BUY, "ACME", since="2999-01-01T00:00:00Z") is None
+    f = store.funnel()
+    assert f["signals"]["briefed"] == 1 and f["alerts"] == {"total": 1, "delivered": 1}
+
+
+def test_mark_rescore_targets_same_subject_only(store: Store):
+    a, _ = store.upsert_signal(signal("a", "ACME"))
+    b, _ = store.upsert_signal(signal("b", "ACME"))
+    c, _ = store.upsert_signal(signal("c", "OTHR"))
+    for sid in (a, b, c):
+        store.save_score(sid, Score(10, [], 80, "t"), status=SIG_KILLED, kill_reason="score_below_threshold")
+    assert store.mark_rescore(KIND_INSIDER_BUY, "ACME", exclude_id=b) == 1
+    assert [s["id"] for s in store.signals_to_score()] == [a]
+
+
+def test_bot_runs_and_status(store: Store):
+    rid = store.start_run("form4")
+    stats = RunStats(
+        scanned=10, kept=1, killed=9, requests=12, note="ok", kill_reasons={"f4_sale": 6, "f4_gift": 3}
+    )
+    store.finish_run(rid, stats, ok=True)
+    bad = store.start_run("form4")
+    store.finish_run(bad, RunStats(), ok=False, error="HTTPError: 500")
+    status = store.bot_status()
+    assert status["form4"]["last_run"]["ok"] == 0 and status["form4"]["last_run"]["error"] == "HTTPError: 500"
+    assert status["form4"]["last_ok"]["scanned"] == 10
+    assert "f4_sale=6" in status["form4"]["last_ok"]["note"]
+    assert status["form4"]["totals"]["runs"] == 2 and status["form4"]["totals"]["failed"] == 1
+    assert status["form4"]["totals"]["requests"] == 12
+
+
+def test_kv_and_cache_validators(store: Store):
+    assert store.kv_get("missing", {"d": 1}) == {"d": 1}
+    store.kv_set("cursor", {"last": "abc", "n": 3})
+    assert store.kv_get("cursor") == {"last": "abc", "n": 3}
+    store.kv_delete("cursor")
+    assert store.kv_get("cursor") is None
+
+    store.cache_store("https://x/y", '"etag1"', "Mon, 01 Jan 2026 00:00:00 GMT", changed=True)
+    first = store.cache_validators("https://x/y")
+    assert first["etag"] == '"etag1"' and first["changed_at"]
+    store.cache_store("https://x/y", None, None, changed=False)  # a 304 keeps the validators
+    after = store.cache_validators("https://x/y")
+    assert after["etag"] == '"etag1"' and after["last_modified"] == "Mon, 01 Jan 2026 00:00:00 GMT"
+    assert after["changed_at"] == first["changed_at"]
+    store.cache_forget("https://x/y")
+    assert store.cache_validators("https://x/y") is None
+
+
+def test_entities_and_members(store: Store):
+    store.put_entities([{"ticker": "acme", "cik": "0000001", "name": "Acme"}])
+    store.put_entities([{"ticker": "ACME", "sic": "3674", "sector": "semiconductors"}])  # merges, keeps cik
+    e = store.get_entity("Acme")
+    assert e["cik"] == "0000001" and e["sic"] == "3674" and e["sector"] == "semiconductors"
+    assert store.entity_by_cik("0000001")["ticker"] == "ACME" and store.entity_count() == 1
+
+    store.replace_members([{"bioguide": "P000197", "name": "Nancy Pelosi", "chamber": "house", "state": "CA",
+                            "district": 11, "party": "Democrat", "committees": ["HSXX"]}])  # fmt: skip
+    m = store.get_member("P000197")
+    assert m["district"] == "11" and m["committees"] == ["HSXX"]
+    store.replace_members([])
+    assert store.all_members() == []
+
+
+def test_lag_stats(store: Store):
+    def ptr(ext, tx_date, published):
+        return Filing(source=SRC_HOUSE, ext_id=ext, url="u", actor="Rep X", disposition=KEPT, form_type="PTR",
+                      published_at=published,
+                      transactions=[Transaction(seq=0, tx_code="purchase", direction=DIR_BUY, disposition=KEPT,
+                                                ticker="ACME", tx_date=tx_date)])  # fmt: skip
+
+    assert store.lag_stats(SRC_HOUSE) is None
+    store.save_filing(ptr("1", "2026-11-01", "2026-12-11T15:00:00Z"))  # 40 days
+    store.save_filing(ptr("2", "2026-12-01", "2026-12-11T15:00:00Z"))  # 10 days
+    store.save_filing(ptr("3", "2026-11-21", "2026-12-11T15:00:00Z"))  # 20 days
+    assert store.lag_stats(SRC_HOUSE) == {"n": 3, "min": 10, "median": 20, "mean": 23.3, "p90": 40, "max": 40}
+
+
+def test_paper_positions(store: Store):
+    sid, _ = store.upsert_signal(signal())
+    aid, _ = store.create_alert(sid, kind=KIND_INSIDER_BUY, subject="ACME", score=90, brief="b")
+    pid, created = store.create_paper_position(
+        aid, venue="equity", instrument="ACME", label="ACME", stake_usd=100
+    )
+    assert created and store.create_paper_position(
+        aid, venue="equity", instrument="ACME", label="ACME", stake_usd=100
+    ) == (pid, False)
+    store.update_paper_position(pid, status="open", entry_price=30.0, quantity=100 / 30.0)
+    assert store.paper_positions("open")[0]["entry_price"] == 30.0
+    with pytest.raises(ValueError):
+        store.update_paper_position(pid, alert_id=5)
+
+
+def test_readers_on_other_threads_see_committed_writes(store: Store):
+    store.save_filing(form4())
+    seen: list[int] = []
+    t = threading.Thread(target=lambda: seen.append(store.scalar("SELECT COUNT(*) FROM filings")))
+    t.start()
+    t.join()
+    assert seen == [1]
+
+
+def test_in_memory_store_is_shared_across_threads():
+    s = Store(":memory:")
+    try:
+        s.kv_set("a", 1)
+        seen: list[int] = []
+        t = threading.Thread(target=lambda: seen.append(s.kv_get("a")))
+        t.start()
+        t.join()
+        assert seen == [1]
+    finally:
+        s.close()

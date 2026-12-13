@@ -1,0 +1,1031 @@
+"""Command line: ``insiderdesk <command>``.
+
+``run`` opens the desk (five bots plus the terminal web UI in one process); ``once`` does a single
+pass and exits (cron, GitHub Actions); everything else reads what the desk has recorded.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import signal
+import socket
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .briefing import plain, usd
+from .config import ENV_VARS, SENSITIVE, Settings, env_example
+from .models import BOT_TITLES, BOTS, SIGNAL_KINDS
+
+log = logging.getLogger("insiderdesk")
+
+OK, FAIL, INFO = "ok  ", "FAIL", "--  "
+
+
+# --- small text helpers -----------------------------------------------------------------------------
+def out(text: str = "") -> None:
+    print(text, flush=True)
+
+
+def table(
+    rows: Sequence[Sequence[Any]], headers: Sequence[str] | None = None, *, right: Sequence[int] = ()
+) -> str:
+    """Plain aligned columns. ``right`` lists the column indexes to right-align."""
+    data = [[("" if c is None else str(c)) for c in row] for row in rows]
+    if headers:
+        data.insert(0, [str(h) for h in headers])
+    if not data:
+        return ""
+    widths = [max(len(row[i]) for row in data if i < len(row)) for i in range(max(len(r) for r in data))]
+    lines = []
+    for n, row in enumerate(data):
+        cells = [
+            (cell.rjust(widths[i]) if i in right else cell.ljust(widths[i])) for i, cell in enumerate(row)
+        ]
+        lines.append("  ".join(cells).rstrip())
+        if headers and n == 0:
+            lines.append("  ".join("-" * w for w in widths))
+    return "\n".join(lines)
+
+
+def _clip(text: Any, width: int) -> str:
+    value = "" if text is None else str(text)
+    return value if len(value) <= width else value[: width - 1] + "…"
+
+
+def _dump(value: Any) -> None:
+    out(json.dumps(value, indent=2, sort_keys=False, default=str))
+
+
+def _size(row: dict[str, Any]) -> str:
+    if row.get("amount_usd") is not None:
+        return usd(row["amount_usd"])
+    if row.get("amount_min") is not None:
+        high = row.get("amount_max")
+        return f"{usd(row['amount_min'])}-{usd(high)}" if high is not None else f"{usd(row['amount_min'])}+"
+    return ""
+
+
+# --- settings ---------------------------------------------------------------------------------------
+def load_settings(args: argparse.Namespace) -> Settings:
+    settings = Settings.load()
+    if getattr(args, "db", None):
+        settings.db_path = Path(args.db).expanduser()
+    if getattr(args, "host", None):
+        settings.host = args.host
+    if getattr(args, "port", None):
+        settings.port = int(args.port)
+    if getattr(args, "log_level", None):
+        settings.log_level = args.log_level.upper()
+    return settings
+
+
+def setup_logging(level: str) -> None:
+    logging.basicConfig(
+        level=getattr(logging, level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
+
+def _bot_names(args: argparse.Namespace) -> list[str] | None:
+    raw = getattr(args, "bots", None)
+    if not raw:
+        return None
+    names = [b.strip().lower() for b in raw.split(",") if b.strip()]
+    unknown = [b for b in names if b not in BOTS]
+    if unknown:
+        raise SystemExit(f"unknown bot(s): {', '.join(unknown)}; choose from {', '.join(BOTS)}")
+    return names
+
+
+def _open_store(settings: Settings):
+    from .store import Store
+
+    return Store(settings.db_path)
+
+
+# --- run / once / serve -----------------------------------------------------------------------------
+def _bind(host: str, port: int) -> socket.socket:
+    """Bind the terminal's listening socket up front, so a busy port fails before any bot starts."""
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind((host, port))
+    except OSError:
+        sock.close()
+        raise
+    sock.set_inheritable(True)
+    return sock
+
+
+def _desk_banner(engine: Any, settings: Settings, url: str | None) -> None:
+    out(f"insiderdesk {__version__} - reads public filings, never places a trade")
+    for name in BOTS:
+        bot = engine.bots.get(name)
+        if bot is None:
+            why = engine.load_errors.get(name, "not selected")
+            out(f"  {BOT_TITLES[name]:<15} off  {why}")
+            continue
+        try:
+            enabled, why = bot.enabled()
+        except Exception as exc:
+            enabled, why = False, f"{type(exc).__name__}: {exc}"
+        out(f"  {BOT_TITLES[name]:<15} {'on ' if enabled else 'off'}  {why}".rstrip())
+    out(f"  database        {settings.db_path}")
+    if url:
+        out(f"  terminal        {url}")
+    out("")
+
+
+async def _run(settings: Settings, bot_names: list[str] | None, *, web: bool) -> int:
+    from .engine import Engine
+
+    sock = None
+    if web:
+        try:
+            sock = _bind(settings.host, settings.port)
+        except OSError as exc:
+            out(f"cannot open the terminal on {settings.host}:{settings.port}: {exc}")
+            out("another copy may be running; pick another port with --port or INSIDERDESK_PORT.")
+            return 2
+    engine = Engine(settings, bot_names=bot_names)
+    url = f"http://{settings.host}:{settings.port}/" if web else None
+    _desk_banner(engine, settings, url)
+
+    loop = asyncio.get_running_loop()
+    stop = asyncio.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except (NotImplementedError, RuntimeError):  # Windows: Ctrl-C arrives as KeyboardInterrupt
+            pass
+
+    tasks = [asyncio.create_task(engine.run_forever(), name="engine")]
+    server = None
+    if web:
+        import uvicorn
+
+        from .web import create_app
+
+        config = uvicorn.Config(
+            create_app(settings, engine.store, engine),
+            log_level="warning",
+            access_log=False,
+            lifespan="off",
+        )
+        server = uvicorn.Server(config)
+        tasks.append(asyncio.create_task(server.serve(sockets=[sock]), name="terminal"))
+    waiter = asyncio.create_task(stop.wait(), name="stop")
+    code = 0
+    try:
+        done, _ = await asyncio.wait([*tasks, waiter], return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            if task is not waiter and not task.cancelled() and task.exception() is not None:
+                log.error("%s stopped: %r", task.get_name(), task.exception())
+                code = 1
+    finally:
+        log.info("closing the desk")
+        engine.stop()
+        if server is not None:
+            server.should_exit = True
+        await asyncio.gather(*tasks, return_exceptions=True)
+        waiter.cancel()
+        await engine.aclose()
+        if sock is not None:
+            sock.close()
+    return code
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    settings = load_settings(args)
+    setup_logging(settings.log_level)
+    try:
+        return asyncio.run(_run(settings, _bot_names(args), web=not args.no_web))
+    except KeyboardInterrupt:
+        return 130
+
+
+def _stats_line(name: str, stats: Any, state: dict[str, Any]) -> list[Any]:
+    title = BOT_TITLES.get(name, name)
+    if stats is None:
+        if not state.get("enabled", True):
+            return [title, "off", "", "", "", "", "", state.get("reason", "")]
+        return [title, "FAILED", "", "", "", "", "", "see the log above"]
+    return [
+        title,
+        "ok",
+        stats.scanned,
+        stats.kept,
+        stats.killed,
+        stats.unparsed + stats.errors,
+        stats.signals,
+        stats.note,
+    ]
+
+
+async def _once(settings: Settings, bot_names: list[str] | None, *, strict: bool, as_json: bool) -> int:
+    from .engine import Engine
+
+    engine = Engine(settings, bot_names=bot_names)
+    try:
+        results = await engine.run_cycle()
+        ledger = engine.ledger_state.get("last")
+    finally:
+        await engine.aclose()
+    rows = [_stats_line(name, stats, engine.state.get(name, {})) for name, stats in results.items()]
+    failed = [n for n, s in results.items() if s is None and engine.state.get(n, {}).get("enabled", True)]
+    ran = [n for n, s in results.items() if s is not None]
+    if as_json:
+        _dump(
+            {
+                "bots": {
+                    name: (
+                        {
+                            "ok": True,
+                            **{
+                                k: getattr(stats, k)
+                                for k in (
+                                    "scanned",
+                                    "kept",
+                                    "killed",
+                                    "unparsed",
+                                    "errors",
+                                    "signals",
+                                    "requests",
+                                    "note",
+                                )
+                            },
+                        }
+                        if stats is not None
+                        else {
+                            "ok": False,
+                            "enabled": engine.state.get(name, {}).get("enabled", True),
+                            "reason": engine.state.get(name, {}).get("reason", ""),
+                        }
+                    )
+                    for name, stats in results.items()
+                },
+                "ledger": ledger,
+                "load_errors": engine.load_errors,
+            }
+        )
+    else:
+        out(
+            table(
+                rows,
+                ["bot", "run", "scanned", "kept", "killed", "unread", "signals", "note"],
+                right=(2, 3, 4, 5, 6),
+            )
+        )
+        for name, err in engine.load_errors.items():
+            out(f"{BOT_TITLES.get(name, name)}: could not load ({err})")
+        if ledger:
+            out(f"paper ledger: {', '.join(f'{k} {v}' for k, v in ledger.items() if v) or 'nothing to do'}")
+    if not ran:
+        return 2
+    return 1 if (strict and (failed or engine.load_errors)) else 0
+
+
+def cmd_once(args: argparse.Namespace) -> int:
+    settings = load_settings(args)
+    setup_logging(settings.log_level)
+    return asyncio.run(_once(settings, _bot_names(args), strict=args.strict, as_json=args.json))
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from .web import create_app
+
+    settings = load_settings(args)
+    setup_logging(settings.log_level)
+    out(
+        f"insiderdesk terminal (read-only view of {settings.db_path}): http://{settings.host}:{settings.port}/"
+    )
+    uvicorn.run(
+        create_app(settings), host=settings.host, port=settings.port, log_level="warning", access_log=False
+    )
+    return 0
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    """Open the terminal on a throwaway database of fictional sample records. No network access."""
+    import tempfile
+
+    import uvicorn
+
+    from . import demo
+    from .store import Store
+    from .web import create_app
+
+    settings = load_settings(args)
+    setup_logging(settings.log_level)
+    settings.discord_webhook_url = ""  # a sample desk never sends anything anywhere
+    holder = None
+    if args.keep:
+        path = Path(args.keep).expanduser()
+        if path.exists():
+            out(f"{path} already exists; --keep needs a new file so sample records never mix with real ones")
+            return 2
+    else:
+        holder = tempfile.TemporaryDirectory(prefix="insiderdesk-demo-")
+        path = Path(holder.name) / "demo.db"
+    settings.db_path = path
+    try:
+        sock = _bind(settings.host, settings.port)
+    except OSError as exc:
+        out(f"cannot open the terminal on {settings.host}:{settings.port}: {exc}")
+        return 2
+    store = Store(path)
+    try:
+        built = demo.build(settings, store)
+        out(demo.BANNER)
+        out(", ".join(f"{n} {what}" for what, n in built.items()))
+        out(f"sample terminal: http://{settings.host}:{settings.port}/   (Ctrl-C to close)")
+        config = uvicorn.Config(
+            create_app(settings, store, demo=True), log_level="warning", access_log=False, lifespan="off"
+        )
+        try:
+            asyncio.run(uvicorn.Server(config).serve(sockets=[sock]))
+        except KeyboardInterrupt:
+            pass
+    finally:
+        store.close()
+        sock.close()
+        if holder is not None:
+            holder.cleanup()
+    return 0
+
+
+# --- doctor -----------------------------------------------------------------------------------------
+def _mark(ok: bool | None) -> str:
+    return INFO if ok is None else (OK if ok else FAIL)
+
+
+async def _doctor(settings: Settings, *, offline: bool) -> int:
+    from .bots import Check
+    from .engine import Engine
+    from .scoring import load_rubric
+    from .scoring.rubric import RubricError
+
+    checks: list[tuple[str, Check]] = []
+
+    def add(group: str, name: str, ok: bool | None, detail: str) -> None:
+        checks.append((group, Check(name, ok, detail)))
+
+    add("setup", "version", None, f"insiderdesk {__version__}, Python {sys.version.split()[0]}")
+    try:
+        rubric = load_rubric(settings)
+        add(
+            "setup",
+            "scoring rubric",
+            True,
+            f"version {rubric.version}, alert threshold {rubric.threshold:g}/100 ({rubric.path})",
+        )
+    except RubricError as exc:
+        add("setup", "scoring rubric", False, str(exc))
+    try:
+        engine = Engine(settings)
+    except Exception as exc:
+        add("setup", "database", False, f"{settings.db_path}: {type(exc).__name__}: {exc}")
+        _print_checks(checks)
+        return 1
+    try:
+        store = engine.store
+        add("setup", "database", True, f"{settings.db_path} ({store.scalar('SELECT COUNT(*) FROM filings')} filings, "
+            f"{store.scalar('SELECT COUNT(*) FROM whale_trades')} fills, {store.scalar('SELECT COUNT(*) FROM alerts')} alerts)")  # fmt: skip
+        add("setup", "bind address", None if settings.host in {"127.0.0.1", "localhost", "::1"} else False,
+            f"{settings.host}:{settings.port}" + ("" if settings.host in {"127.0.0.1", "localhost", "::1"}
+                                                 else " - the terminal has no login; bind to 127.0.0.1 unless a reverse proxy protects it"))  # fmt: skip
+        for name in BOTS:
+            title = BOT_TITLES[name]
+            bot = engine.bots.get(name)
+            if bot is None:
+                if name in engine.load_errors:
+                    add(title, "load", False, engine.load_errors[name])
+                else:
+                    add(title, "status", None, "off - not selected (INSIDERDESK_BOTS)")
+                continue
+            try:
+                enabled, why = bot.enabled()
+            except Exception as exc:
+                enabled, why = False, f"{type(exc).__name__}: {exc}"
+            add(title, "status", True if enabled else None, "on" if enabled else f"off - {why}")
+            if offline:
+                continue
+            try:
+                for check in await bot.doctor():
+                    checks.append((title, check))
+            except Exception as exc:
+                add(title, "live check", False, f"{type(exc).__name__}: {exc}")
+    finally:
+        await engine.aclose()
+    _print_checks(checks)
+    failed = sum(1 for _, c in checks if c.ok is False)
+    out("")
+    out("all checks passed" if not failed else f"{failed} check(s) failed")
+    if offline:
+        out("(network checks skipped: --offline)")
+    return 1 if failed else 0
+
+
+def _print_checks(checks: list[tuple[str, Any]]) -> None:
+    group = None
+    for g, check in checks:
+        if g != group:
+            out("" if group is not None else "")
+            out(g.upper() if g == "setup" else g)
+            group = g
+        out(f"  {_mark(check.ok)} {check.name:<18} {check.detail}")
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    settings = load_settings(args)
+    setup_logging("WARNING")
+    return asyncio.run(_doctor(settings, offline=args.offline))
+
+
+# --- read-only reports ------------------------------------------------------------------------------
+def cmd_stats(args: argparse.Namespace) -> int:
+    from .web.app import overview
+
+    settings = load_settings(args)
+    store = _open_store(settings)
+    try:
+        data = overview(store, settings, None, args.window)
+    finally:
+        store.close()
+    if args.json:
+        _dump(data)
+        return 0
+    funnel = data["funnel"]
+    pct = funnel["noise_killed_pct"]
+    out(f"insiderdesk funnel - {data['window']['label']}")
+    out(
+        f"scanned {funnel['scanned']:,} official records · noise killed {funnel['killed']:,}"
+        + (f" ({pct}%)" if pct is not None else "")
+        + f" · kept {funnel['kept']:,} · unreadable {funnel['unparsed']:,} · errors {funnel['errors']:,}"
+    )
+    sig = funnel["signals"]
+    out(
+        f"candidates {sig['total']:,} · below the threshold {sig.get('killed', 0):,} · passed {sig.get('passed', 0) + sig.get('briefed', 0):,}"
+        f" · suppressed duplicates {sig.get('suppressed', 0):,} · briefs sent {funnel['alerts']['delivered']:,} of {funnel['alerts']['total']:,}"
+    )
+    out("")
+    rows = []
+    for s in data["sources"]:
+        lag = s.get("lag_days") or {}
+        rows.append(
+            [
+                s["label"],
+                s["scanned"],
+                s["kept"],
+                s["killed"],
+                s["unparsed"],
+                s["errors"],
+                "" if s["noise_killed_pct"] is None else f"{s['noise_killed_pct']}%",
+                f"{lag['median']}d median (n={lag['n']})" if lag else "",
+            ]  # fmt: skip
+        )
+    out(
+        table(
+            rows,
+            ["source", "scanned", "kept", "killed", "unread", "errors", "killed %", "disclosure lag"],
+            right=(1, 2, 3, 4, 5, 6),
+        )
+    )
+    if data["kill_reasons"]:
+        out("")
+        out("why records were killed")
+        out(table([[r["n"], r["label"]] for r in data["kill_reasons"]], right=(0,)))
+    out("")
+    rows = []
+    for b in data["bots"]:
+        last = b.get("last_run") or {}
+        state = "never ran" if not last else ("ok" if last.get("ok") else "failed")
+        rows.append(
+            [
+                b["title"],
+                state,
+                last.get("finished_at") or last.get("started_at") or "",
+                _clip(last.get("error") or last.get("note") or "", 70),
+            ]
+        )
+    out(table(rows, ["bot", "last run", "at (UTC)", "note"]))
+    return 0
+
+
+def cmd_signals(args: argparse.Namespace) -> int:
+    from .web.app import signals
+
+    settings = load_settings(args)
+    store = _open_store(settings)
+    try:
+        data = signals(
+            store, status=args.status, kind=args.kind, limit=args.limit, include_backfill=args.backfill
+        )
+    finally:
+        store.close()
+    if args.json:
+        _dump(data)
+        return 0
+    rows = []
+    for s in data["items"]:
+        score = "" if s["score"] is None else f"{s['score']:g}"
+        rows.append(
+            [
+                s["id"],
+                s["kind_label"],
+                s["subject"],
+                _clip(s["actor"], 28),
+                s["direction"],
+                _size(s),
+                score,
+                s["status"],
+                _clip(s["kill_reason_label"], 44),
+                (s["published_at"] or "")[:16],
+            ]  # fmt: skip
+        )
+    if not rows:
+        out("no signals recorded yet")
+        return 0
+    out(
+        table(
+            rows,
+            ["id", "kind", "subject", "who", "side", "size", "score", "status", "why", "published"],
+            right=(0, 5, 6),
+        )
+    )
+    out("")
+    out("`insiderdesk explain <id>` shows the full score and the evidence behind it.")
+    return 0
+
+
+def cmd_alerts(args: argparse.Namespace) -> int:
+    from .web.app import alerts
+
+    settings = load_settings(args)
+    store = _open_store(settings)
+    try:
+        data = alerts(store, args.limit)
+    finally:
+        store.close()
+    if args.json:
+        _dump(data)
+        return 0
+    if not data["items"]:
+        out("no briefs yet - nothing has cleared the threshold")
+        return 0
+    for a in data["items"]:
+        if a["delivered_at"]:
+            delivery = f"sent via {a['channel']} at {a['delivered_at']}"
+        else:
+            delivery = f"NOT delivered yet ({a['attempts']} attempts): {a['delivery_error'] or 'waiting'}"
+        out(f"#{a['id']} · signal {a['signal_id']} · created {a['created_at']} · {delivery}")
+        for line in a["lines"]:
+            out(f"  {line}")
+        out("")
+    return 0
+
+
+def cmd_explain(args: argparse.Namespace) -> int:
+    from .web.app import signal_detail
+
+    settings = load_settings(args)
+    store = _open_store(settings)
+    try:
+        data = signal_detail(store, args.signal_id)
+    finally:
+        store.close()
+    if data is None:
+        out(f"no signal with id {args.signal_id}")
+        return 1
+    if args.json:
+        _dump(data)
+        return 0
+    out(f"signal {data['id']} · {data['kind_label']} · {data['subject']} - {data['subject_name']}")
+    out(f"who       {data['actor']}" + (f" ({data['actor_role']})" if data["actor_role"] else ""))
+    out(
+        f"side      {data['direction']}   size {_size(data) or 'n/a'}"
+        + (f"   price {data['entry_price']:g}" if data["entry_price"] is not None else "")
+    )
+    out(f"traded    {data['event_time'] or 'n/a'}   published {data['published_at'] or 'n/a'}")
+    out(f"record    {data['official_url']}")
+    out("")
+    if data["score"] is None:
+        out(f"status    {data['status']} (not scored yet)")
+    else:
+        threshold = data.get("threshold")
+        verdict = f" (threshold {threshold:g})" if threshold is not None else ""
+        out(
+            f"score     {data['score']:g}/100{verdict} -> {data['status']}"
+            + (f": {data['kill_reason_label']}" if data["kill_reason"] else "")
+        )
+        out(
+            table(
+                [[f"{float(c['points']):+g}", c["code"], c["reason"]] for c in data["components"]], right=(0,)
+            )
+        )
+    evidence = data.get("evidence") or {}
+    if evidence.get("cluster"):
+        out("")
+        out(f"cluster within {evidence.get('cluster_window_days', '?')} days")
+        out(
+            table(
+                [
+                    [
+                        m.get("name"),
+                        m.get("role") or "",
+                        m.get("first_date") or "",
+                        usd(m.get("usd")) if m.get("usd") is not None else "",
+                    ]
+                    for m in evidence["cluster"]
+                ]
+            )
+        )
+    if evidence.get("overlap"):
+        out("")
+        out("cross-source overlap")
+        out(
+            table(
+                [[m.get("name"), m.get("role") or "", m.get("first_date") or ""] for m in evidence["overlap"]]
+            )
+        )
+    for filing in data.get("filings") or []:
+        out("")
+        out(f"filing {filing['ext_id']} ({filing['source']}) · {filing['url']}")
+        rows = [
+            [
+                r["seq"],
+                r["tx_code"],
+                r["tx_date"] or "",
+                r["ticker"] or "",
+                _clip(r["asset_name"], 34),
+                "" if r["shares"] is None else f"{r['shares']:,.0f}",
+                "" if r["price"] is None else f"{r['price']:g}",
+                _size(
+                    {"amount_usd": r["value"], "amount_min": r["amount_min"], "amount_max": r["amount_max"]}
+                ),
+                r["disposition"],
+                _clip(r["kill_reason_label"], 46),
+            ]  # fmt: skip
+            for r in filing["rows"]
+        ]
+        out(
+            table(
+                rows,
+                ["#", "code", "date", "ticker", "asset", "shares", "price", "value", "result", "why"],
+                right=(0, 5, 6, 7),
+            )
+        )
+    if data.get("alert"):
+        out("")
+        out("brief")
+        for line in data["alert"]["lines"]:
+            out(f"  {line}")
+    return 0
+
+
+def cmd_paper(args: argparse.Namespace) -> int:
+    from .web.app import paper
+
+    settings = load_settings(args)
+    if args.refresh:
+        setup_logging("WARNING")
+        asyncio.run(_refresh_ledger(settings))
+    store = _open_store(settings)
+    try:
+        data = paper(store, settings)
+    finally:
+        store.close()
+    if args.json:
+        _dump(data)
+        return 0
+    s = data["summary"]
+    out(
+        f"paper ledger - {usd(data['stake_usd'])} hypothetical stake per alert, stocks held {data['hold_days']} days. No real orders, ever."
+    )
+    if not s["positions"]:
+        out("no alerts yet, so no positions.")
+        return 0
+    out(
+        f"{s['positions']} alerts: {s['open']} open, {s['closed']} closed, {s['pending']} waiting for an entry price, {s['skipped']} not tracked"
+    )
+    if s["priced"]:
+        out(
+            f"staked {usd(s['staked_usd'], cents=True)} -> worth {usd(s['value_usd'], cents=True)} "
+            f"({s['pnl_usd']:+,.2f}, {s['return_pct']:+.2f}%) · {s['winners']} up, {s['losers']} down"
+        )
+        b = s["benchmark"]
+        if b["positions"]:
+            out(
+                f"stock positions only: {b['pnl_usd']:+,.2f} vs {b['benchmark_pnl_usd']:+,.2f} for the same dollars in {b['symbol']} "
+                f"(difference {b['excess_pnl_usd']:+,.2f})"
+            )
+    out("")
+    rows = []
+    for p in data["positions"]:
+        rows.append(
+            [
+                p["id"],
+                p["status"],
+                _clip(p["label"], 40),
+                (p["alerted_at"] or "")[:10],
+                "" if p["entry_price"] is None else f"{p['entry_price']:g}",
+                "" if p["last_price"] is None else f"{p['last_price']:g}",
+                "" if p["pnl_usd"] is None else f"{p['pnl_usd']:+,.2f}",
+                "" if p["return_pct"] is None else f"{p['return_pct']:+.1f}%",
+                "" if p["benchmark_return_pct"] is None else f"{p['benchmark_return_pct']:+.1f}%",
+                _clip(p["note"], 44),
+            ]  # fmt: skip
+        )
+    out(
+        table(
+            rows,
+            ["#", "status", "position", "alerted", "entry", "last", "P&L", "return", "SPY", "note"],
+            right=(0, 4, 5, 6, 7, 8),
+        )
+    )
+    return 0
+
+
+async def _refresh_ledger(settings: Settings) -> None:
+    from .http import Http
+    from .paper import Ledger
+    from .store import Store
+
+    store = Store(settings.db_path)
+    http = Http(settings, store)
+    try:
+        result = await Ledger(settings, store, http).refresh()
+        log.info("ledger refreshed: %s", result)
+    finally:
+        await http.aclose()
+        store.close()
+
+
+def cmd_rubric(args: argparse.Namespace) -> int:
+    from .web.app import rubric_view
+
+    settings = load_settings(args)
+    data = rubric_view(settings)
+    if args.json:
+        _dump(data)
+        return 0
+    import yaml
+
+    out(
+        f"scoring rubric version {data['version']} - a signal is briefed at {data['threshold']:g}/100 or more"
+    )
+    out(
+        f"same subject is not briefed again within {data['alert_cooldown_hours']:g} h unless the score gains {data['realert_min_gain']:g} points"
+    )
+    for section in ("insider_buy", "congress_trade", "whale_cluster"):
+        out("")
+        out(f"[{section}]")
+        out(yaml.safe_dump(data[section], sort_keys=False, default_flow_style=None, width=100).rstrip())
+    return 0
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    if args.example:
+        sys.stdout.write(env_example())
+        return 0
+    from .config import load_env
+
+    settings = load_settings(args)
+    env = load_env()
+    rows = []
+    for name, (default, _description) in ENV_VARS.items():
+        raw = env.get(name)
+        if name in SENSITIVE:
+            shown = "(set)" if raw else "(not set)"
+        else:
+            shown = raw if raw not in (None, "") else (default or "(empty)")
+        rows.append([name, shown, "" if raw in (None, "") else "from your environment/.env"])
+    out(table(rows, ["variable", "value in effect", ""]))
+    out("")
+    out(f"database: {settings.db_path}")
+    out("`insiderdesk config --example` prints a commented .env template with every description.")
+    return 0
+
+
+def cmd_test_brief(args: argparse.Namespace) -> int:
+    from .samples import TEST_BANNER, sample_briefs
+
+    settings = load_settings(args)
+    setup_logging("WARNING")
+    briefs = sample_briefs(settings)
+    out("Fictional examples of the three brief formats (not real signals):")
+    out("")
+    for brief in briefs:
+        out(plain(brief))
+        out("")
+    if not args.send:
+        out("Add --send to post the first example to your Discord webhook, clearly marked as a test.")
+        return 0
+    if not settings.discord_webhook_url:
+        out("DISCORD_WEBHOOK_URL is not set, so there is nowhere to send a test.")
+        return 1
+    return asyncio.run(_send_test(settings, f"**{TEST_BANNER}**\n{briefs[0]}"))
+
+
+async def _send_test(settings: Settings, content: str) -> int:
+    from .http import Http
+    from .sources import discord
+
+    http = Http(settings)
+    try:
+        await discord.send(http, settings.discord_webhook_url, content)
+    except Exception as exc:
+        out(f"Discord did not accept the test message: {type(exc).__name__}: {exc}")
+        return 1
+    finally:
+        await http.aclose()
+    out("test message delivered to Discord.")
+    return 0
+
+
+def cmd_senate_agreement(args: argparse.Namespace) -> int:
+    settings = load_settings(args)
+    setup_logging("WARNING")
+    return asyncio.run(_senate_agreement(settings))
+
+
+async def _senate_agreement(settings: Settings) -> int:
+    """Print the agreement the Senate eFD site shows right now. Reads only; never submits it."""
+    from .http import Http
+    from .sources.senate import SenateEFD
+    from .store import Store
+
+    store = Store(settings.db_path)
+    http = Http(settings, store)
+    try:
+        agreement = await SenateEFD(http, settings, store).agreement()
+    except Exception as exc:
+        out(f"could not read the agreement page: {type(exc).__name__}: {exc}")
+        return 1
+    finally:
+        await http.aclose()
+        store.close()
+    out("The Senate eFD site (efdsearch.senate.gov) requires every visitor to accept this before it")
+    out("serves any report. This command only displays it; nothing has been submitted.")
+    out("")
+    out(agreement.text())
+    out("")
+    out(f"fingerprint of this text (SHA-256): {agreement.sha256}")
+    matches = agreement.sha256 == settings.senate_agreement_sha256
+    if matches:
+        out("it matches SENATE_EFD_AGREEMENT_SHA256 in your settings.")
+    else:
+        out("it does NOT match SENATE_EFD_AGREEMENT_SHA256 in your settings: the site's text has changed.")
+        out(f"after reading it, set SENATE_EFD_AGREEMENT_SHA256={agreement.sha256} to cover the new text.")
+    out("")
+    if settings.senate_accept_agreement and matches:
+        out(
+            "SENATE_EFD_ACCEPT_AGREEMENT=true: the desk accepts this agreement on your behalf when it needs a session."
+        )
+    else:
+        out(
+            "The Senate feed is OFF. To turn it on, set SENATE_EFD_ACCEPT_AGREEMENT=true. That is your statement"
+        )
+        out(
+            "that you have read the text above and that your use fits its limits; insiderdesk cannot judge that for you."
+        )
+    return 0
+
+
+def cmd_version(_args: argparse.Namespace) -> int:
+    out(__version__)
+    return 0
+
+
+# --- parser -----------------------------------------------------------------------------------------
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--db", metavar="PATH", help="SQLite database to use (default: INSIDERDESK_DB)")
+    as_json = argparse.ArgumentParser(add_help=False)
+    as_json.add_argument("--json", action="store_true", help="print machine-readable JSON")
+
+    parser = argparse.ArgumentParser(
+        prog="insiderdesk",
+        description="Five bots over free official feeds: SEC Form 4 open-market insider buys, House and Senate "
+        "periodic transaction reports, Polymarket whale clusters - scored for convergence and briefed. "
+        "Reads public data only; it never places a trade.",
+    )
+    parser.add_argument("--version", action="version", version=f"insiderdesk {__version__}")
+    sub = parser.add_subparsers(dest="command", metavar="<command>")
+
+    p = sub.add_parser("run", parents=[common], help="open the desk: all bots plus the terminal web UI")
+    p.add_argument("--no-web", action="store_true", help="run the bots without the terminal web UI")
+    p.add_argument("--host", help="terminal bind address (default 127.0.0.1)")
+    p.add_argument("--port", type=int, help="terminal port (default 8765)")
+    p.add_argument("--bots", metavar="LIST", help=f"comma-separated subset of: {','.join(BOTS)}")
+    p.add_argument("--log-level", help="DEBUG, INFO, WARNING ...")
+    p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("once", parents=[common, as_json], help="one pass of every bot, then exit (cron, CI)")
+    p.add_argument("--bots", metavar="LIST", help=f"comma-separated subset of: {','.join(BOTS)}")
+    p.add_argument("--strict", action="store_true", help="exit 1 if any enabled bot failed")
+    p.add_argument("--log-level", help="DEBUG, INFO, WARNING ...")
+    p.set_defaults(func=cmd_once)
+
+    p = sub.add_parser(
+        "serve", parents=[common], help="terminal web UI only (read-only view of the database)"
+    )
+    p.add_argument("--host", help="bind address (default 127.0.0.1)")
+    p.add_argument("--port", type=int, help="port (default 8765)")
+    p.add_argument("--log-level", help="DEBUG, INFO, WARNING ...")
+    p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser(
+        "demo", help="open the terminal on fictional sample records (no network, nothing is sent)"
+    )
+    p.add_argument("--host", help="bind address (default 127.0.0.1)")
+    p.add_argument("--port", type=int, help="port (default 8765)")
+    p.add_argument("--keep", metavar="PATH", help="write the sample database to a new file and keep it")
+    p.add_argument("--log-level", help="DEBUG, INFO, WARNING ...")
+    p.set_defaults(func=cmd_demo)
+
+    p = sub.add_parser(
+        "doctor", parents=[common], help="check settings, credentials and that every feed answers"
+    )
+    p.add_argument("--offline", action="store_true", help="skip the network checks")
+    p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser(
+        "stats", parents=[common, as_json], help="the funnel: scanned, killed (and why), kept, briefed"
+    )
+    p.add_argument("--window", default="all", choices=["session", "24h", "7d", "30d", "all"])
+    p.set_defaults(func=cmd_stats)
+
+    p = sub.add_parser(
+        "signals", parents=[common, as_json], help="candidates that reached CONVERGENCE, with their fate"
+    )
+    p.add_argument("--status", help="comma-separated: new,killed,passed,briefed,suppressed")
+    p.add_argument("--kind", choices=list(SIGNAL_KINDS))
+    p.add_argument("--limit", type=int, default=40)
+    p.add_argument("--backfill", action="store_true", help="include records loaded as startup context")
+    p.set_defaults(func=cmd_signals)
+
+    p = sub.add_parser("alerts", parents=[common, as_json], help="the briefs that were sent")
+    p.add_argument("--limit", type=int, default=20)
+    p.set_defaults(func=cmd_alerts)
+
+    p = sub.add_parser("explain", parents=[common, as_json], help="why one signal scored what it did")
+    p.add_argument("signal_id", type=int)
+    p.set_defaults(func=cmd_explain)
+
+    p = sub.add_parser(
+        "paper", parents=[common, as_json], help="the paper ledger: a hypothetical stake on every alert"
+    )
+    p.add_argument("--refresh", action="store_true", help="fetch prices and update the ledger first")
+    p.set_defaults(func=cmd_paper)
+
+    p = sub.add_parser("rubric", parents=[common, as_json], help="print the scoring rubric in effect")
+    p.set_defaults(func=cmd_rubric)
+
+    p = sub.add_parser("config", parents=[common], help="show the settings in effect (secrets hidden)")
+    p.add_argument("--example", action="store_true", help="print a commented .env template")
+    p.set_defaults(func=cmd_config)
+
+    p = sub.add_parser(
+        "test-brief", parents=[common], help="print example briefs; --send posts one to Discord as a test"
+    )
+    p.add_argument("--send", action="store_true")
+    p.set_defaults(func=cmd_test_brief)
+
+    p = sub.add_parser(
+        "senate-agreement", parents=[common], help="show the Senate eFD agreement text and its fingerprint"
+    )
+    p.set_defaults(func=cmd_senate_agreement)
+
+    p = sub.add_parser("version", help="print the version")
+    p.set_defaults(func=cmd_version)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return 0
+    try:
+        return int(args.func(args) or 0)
+    except ValueError as exc:  # bad setting values surface here with a readable message
+        out(f"configuration error: {exc}")
+        return 2
+    except BrokenPipeError:  # `insiderdesk stats | head`
+        return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

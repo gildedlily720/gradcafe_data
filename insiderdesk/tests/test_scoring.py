@@ -1,0 +1,351 @@
+"""The rubric and the arithmetic. The calibration cases pin the judgement calls the rubric makes,
+so a change to scoring.yaml that moves one of them fails loudly instead of silently."""
+
+from __future__ import annotations
+
+import copy
+
+import pytest
+import yaml
+
+from factories import ARMED_SERVICES_MATCH, as_row, congress_signal, insider_signal, wallet, whale_signal
+from insiderdesk.models import DIR_SELL
+from insiderdesk.scoring import load_rubric, score_signal
+from insiderdesk.scoring.evidence import ClusterMember, Evidence
+from insiderdesk.scoring.rubric import DEFAULT_RUBRIC_PATH, RubricError, validate
+from insiderdesk.scoring.score import money
+
+
+@pytest.fixture(scope="module")
+def rubric():
+    return load_rubric()
+
+
+def members(n: int, usd: float = 300_000.0) -> list[ClusterMember]:
+    return [
+        ClusterMember(f"000170000{i}", f"Insider {i}", "Director", usd, "2026-12-09", "2026-12-09")
+        for i in range(n)
+    ]
+
+
+def points(score, code: str) -> float | None:
+    for c in score.components:
+        if c.code == code:
+            return c.points
+    return None
+
+
+# --- rubric file ------------------------------------------------------------------------------------
+def test_packaged_rubric_loads_and_is_versioned(rubric):
+    assert rubric.threshold == 80
+    assert rubric.version
+    assert rubric.alert_cooldown_hours == 24 and rubric.realert_min_gain == 10
+
+
+def test_threshold_env_override(settings):
+    settings.convergence_threshold = 90.0
+    assert load_rubric(settings).threshold == 90.0
+
+
+def test_custom_rubric_path(settings, tmp_path):
+    raw = yaml.safe_load(DEFAULT_RUBRIC_PATH.read_text())
+    raw["threshold"] = 60
+    raw["version"] = "custom"
+    path = tmp_path / "scoring.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    settings.scoring_path = path
+    loaded = load_rubric(settings)
+    assert (loaded.threshold, loaded.version) == (60, "custom")
+
+
+@pytest.mark.parametrize(
+    "mutate, message",
+    [
+        (lambda r: r.pop("whale_cluster"), "whale_cluster"),
+        (lambda r: r.__setitem__("threshold", 140), "threshold"),
+        (lambda r: r["insider_buy"]["size"].reverse(), "descending"),
+        (lambda r: r["congress_trade"]["freshness"].reverse(), "ascending"),
+        (lambda r: r["insider_buy"].__setitem__("role", [1, 2]), "role"),
+    ],
+)
+def test_malformed_rubric_is_rejected(mutate, message):
+    raw = copy.deepcopy(yaml.safe_load(DEFAULT_RUBRIC_PATH.read_text()))
+    mutate(raw)
+    with pytest.raises(RubricError, match=message):
+        validate(raw)
+
+
+def test_unreadable_rubric(tmp_path):
+    with pytest.raises(RubricError, match="cannot read"):
+        load_rubric(path=tmp_path / "missing.yaml")
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("threshold: [unclosed")
+    with pytest.raises(RubricError, match="not valid YAML"):
+        load_rubric(path=bad)
+
+
+# --- FORM 4 calibration -----------------------------------------------------------------------------
+def test_lone_ceo_million_dollar_buy_filed_on_time_passes(rubric):
+    score = score_signal(as_row(insider_signal(amount=1_000_000)), Evidence(), rubric)
+    assert score.total == 85 and score.passed
+    assert [c.code for c in score.components] == ["base", "size", "role", "timely"]
+
+
+def test_lone_cfo_million_dollar_buy_sits_exactly_on_the_threshold(rubric):
+    score = score_signal(
+        as_row(insider_signal(amount=1_000_000, role_class="cfo", role="CFO")), Evidence(), rubric
+    )
+    assert score.total == 80 and score.passed
+
+
+def test_lone_director_does_not_pass(rubric):
+    row = as_row(insider_signal(amount=300_000, role_class="director", role="Director"))
+    score = score_signal(row, Evidence(), rubric)
+    assert score.total == 55 and not score.passed
+
+
+def test_lone_ceo_small_buy_does_not_pass(rubric):
+    score = score_signal(as_row(insider_signal(amount=300_000)), Evidence(), rubric)
+    assert score.total == 70 and not score.passed
+
+
+def test_three_directors_buying_together_pass_two_do_not(rubric):
+    row = as_row(insider_signal(amount=300_000, role_class="director", role="Director"))
+    three = score_signal(row, Evidence(cluster=members(3), cluster_window_days=14), rubric)
+    two = score_signal(row, Evidence(cluster=members(2), cluster_window_days=14), rubric)
+    assert three.total == 80 and three.passed
+    assert two.total == 70 and not two.passed
+    assert "3 insiders bought within 14 days" in next(
+        c.reason for c in three.components if c.code == "cluster"
+    )
+
+
+def test_late_filing_costs_points_and_unknown_timing_scores_nothing(rubric):
+    on_time = score_signal(as_row(insider_signal()), Evidence(), rubric)
+    late = score_signal(as_row(insider_signal(late=True)), Evidence(), rubric)
+    unknown = score_signal(as_row(insider_signal(late=None)), Evidence(), rubric)
+    assert on_time.total - late.total == 15
+    assert points(late, "late") == -10 and points(late, "timely") is None
+    assert points(unknown, "late") is None and points(unknown, "timely") is None
+
+
+def test_conviction_tiers(rubric):
+    new = score_signal(
+        as_row(insider_signal(new_position=True, holding_increase_pct=None)), Evidence(), rubric
+    )
+    doubled = score_signal(as_row(insider_signal(holding_increase_pct=140.0)), Evidence(), rubric)
+    modest = score_signal(as_row(insider_signal(holding_increase_pct=12.0)), Evidence(), rubric)
+    trivial = score_signal(as_row(insider_signal(holding_increase_pct=2.0)), Evidence(), rubric)
+    assert (points(new, "conviction"), points(doubled, "conviction"), points(modest, "conviction")) == (
+        8,
+        8,
+        3,
+    )
+    assert points(trivial, "conviction") is None
+
+
+def test_insider_penalties(rubric):
+    entity = score_signal(
+        as_row(insider_signal(is_entity=True, role_class="ten_percent_owner", role="10% Owner")),
+        Evidence(),
+        rubric,
+    )
+    assert points(entity, "entity_owner") == -15
+    offering = score_signal(
+        as_row(insider_signal(footnote_flags=["offering_hint", "weighted_average"])), Evidence(), rubric
+    )
+    assert points(offering, "footnote_caution") == -20
+    informational = score_signal(
+        as_row(insider_signal(footnote_flags=["weighted_average"])), Evidence(), rubric
+    )
+    assert points(informational, "footnote_caution") is None
+    penny = score_signal(as_row(insider_signal(amount=1_000_000, shares=2_000_000)), Evidence(), rubric)
+    assert points(penny, "penny_stock") == -10
+    shell = score_signal(as_row(insider_signal(sic="6770")), Evidence(), rubric)
+    assert points(shell, "fund_or_shell") == -15
+
+
+def test_congress_overlap_on_insider_buy(rubric):
+    buyer = ClusterMember(
+        "W000901", "Hon. Dana Whitfield", "Rep. TX-07", None, "2026-12-03", "2026-12-03", amount_min=100_001.0
+    )
+    plain = score_signal(as_row(insider_signal()), Evidence(overlap=[buyer]), rubric)
+    matched = score_signal(
+        as_row(insider_signal()), Evidence(overlap=[buyer], overlap_committee_match=True), rubric
+    )
+    assert points(plain, "congress_overlap") == 5 and points(plain, "congress_committee_overlap") is None
+    assert points(matched, "congress_committee_overlap") == 10 and points(matched, "congress_overlap") is None
+
+
+def test_score_is_clamped_to_0_100(rubric):
+    best = insider_signal(amount=9_000_000, new_position=True)
+    buyer = ClusterMember("W000901", "Hon. Dana Whitfield", None, None, None, None)
+    top = score_signal(
+        as_row(best),
+        Evidence(cluster=members(5), cluster_window_days=14, overlap=[buyer], overlap_committee_match=True),
+        rubric,
+    )
+    assert top.total == 100
+    worst = insider_signal(amount=250_000, shares=1_000_000, role_class="other", role=None, late=True, is_entity=True,
+                           footnote_flags=["plan_hint"], sic="6726")  # fmt: skip
+    assert score_signal(as_row(worst), Evidence(), rubric).total == 0
+
+
+# --- CONGRESS calibration ---------------------------------------------------------------------------
+def test_congress_committee_match_fresh_sizeable_purchase_passes(rubric):
+    row = as_row(congress_signal(committee_match=ARMED_SERVICES_MATCH))
+    score = score_signal(row, Evidence(), rubric)
+    assert score.total == 80 and score.passed
+    assert [c.code for c in score.components] == ["base", "amount", "committee", "freshness", "owner"]
+
+
+def test_congress_size_alone_never_alerts(rubric):
+    row = as_row(congress_signal(amount_min=1_000_001, amount_max=5_000_000, lag_days=3))
+    score = score_signal(row, Evidence(), rubric)
+    assert score.total == 65 and not score.passed  # 20 base + 25 amount + 15 fresh + 5 self
+
+
+def test_congress_typical_stale_small_trade_scores_low(rubric):
+    row = as_row(congress_signal(amount_min=15_001, amount_max=50_000, lag_days=38, owner="spouse"))
+    score = score_signal(row, Evidence(), rubric)
+    assert score.total == 25
+    assert points(score, "freshness") is None  # 31-45 days is worth nothing, and a zero is not shown
+
+
+def test_congress_late_disclosure_is_penalised(rubric):
+    late = score_signal(as_row(congress_signal(lag_days=61)), Evidence(), rubric)
+    assert points(late, "late") == -5 and "45 allowed" in next(
+        c.reason for c in late.components if c.code == "late"
+    )
+
+
+def test_congress_cluster_and_overlap(rubric):
+    cluster = [
+        ClusterMember(f"M{i}", f"Member {i}", None, None, "2026-12-01", "2026-12-03") for i in range(4)
+    ]
+    insider = ClusterMember("0001700001", "Vance Eleanor R.", "CEO", 1_200_000.0, "2026-12-01", "2026-12-01")
+    row = as_row(congress_signal())
+    score = score_signal(row, Evidence(cluster=cluster, cluster_window_days=30, overlap=[insider]), rubric)
+    assert points(score, "cluster") == 25 and points(score, "insider_overlap") == 10
+    assert "Vance Eleanor R. $1.20M" in next(
+        c.reason for c in score.components if c.code == "insider_overlap"
+    )
+
+
+def test_congress_sale_scores_lower_and_never_gets_buy_only_bonuses(rubric):
+    insider = ClusterMember("0001700001", "Vance Eleanor R.", "CEO", 1_200_000.0, None, None)
+    sale = congress_signal(direction=DIR_SELL, committee_match=ARMED_SERVICES_MATCH, asset_type="option")
+    score = score_signal(as_row(sale), Evidence(overlap=[insider]), rubric)
+    assert points(score, "base") == 10
+    assert points(score, "option") is None and points(score, "insider_overlap") is None
+    assert score.total == 70
+
+
+def test_congress_committee_rank_leadership_broad_and_option(rubric):
+    chair = dict(ARMED_SERVICES_MATCH, chair_or_ranking=True, title="Chair")
+    ranked = score_signal(
+        as_row(congress_signal(committee_match=chair, leadership="House Majority Whip", asset_type="option")),
+        Evidence(),
+        rubric,
+    )
+    assert (
+        points(ranked, "committee_rank") == 5
+        and points(ranked, "leadership") == 8
+        and points(ranked, "option") == 5
+    )
+    broad = {
+        "level": "broad",
+        "committee": "HSAP",
+        "committee_name": "House Appropriations",
+        "chair_or_ranking": True,
+    }
+    wide = score_signal(as_row(congress_signal(committee_match=broad)), Evidence(), rubric)
+    assert points(wide, "committee") == 8 and points(wide, "committee_rank") is None
+
+
+def test_congress_open_ended_range_and_missing_amount(rubric):
+    top = score_signal(as_row(congress_signal(amount_min=50_000_001, amount_max=None)), Evidence(), rubric)
+    assert points(top, "amount") == 25 and "$50,000,001+" in next(
+        c.reason for c in top.components if c.code == "amount"
+    )
+    none = score_signal(as_row(congress_signal(amount_min=None, amount_max=None)), Evidence(), rubric)
+    assert points(none, "amount") is None
+
+
+# --- WHALE calibration ------------------------------------------------------------------------------
+def test_four_whales_at_real_size_pass(rubric):
+    score = score_signal(as_row(whale_signal()), Evidence(), rubric)
+    # base 40 + 4 wallets 10 + $120K 14 + one top-10 5 + open outcome 8 + tight 5 + all meaningful 4
+    assert score.total == 86 and score.passed
+
+
+def test_three_whales_at_small_size_do_not_pass(rubric):
+    wallets = [wallet(12, 12_000), wallet(18, 10_000), wallet(33, 8_000)]
+    score = score_signal(as_row(whale_signal(wallets=wallets)), Evidence(), rubric)
+    assert score.total == 65 and not score.passed
+
+
+def test_three_very_large_whales_pass(rubric):
+    wallets = [wallet(2, 250_000), wallet(7, 200_000), wallet(30, 150_000)]
+    score = score_signal(as_row(whale_signal(wallets=wallets)), Evidence(), rubric)
+    assert score.total == 87 and points(score, "rank") == 10
+
+
+def test_near_certain_outcome_is_not_information(rubric):
+    score = score_signal(as_row(whale_signal(price=0.985)), Evidence(), rubric)
+    assert points(score, "price_room") == -25 and not score.passed
+
+
+def test_whale_long_shot_opposition_and_thin_market(rubric):
+    long_shot = score_signal(as_row(whale_signal(price=0.02)), Evidence(), rubric)
+    assert points(long_shot, "price_room") == -10
+    edge = score_signal(as_row(whale_signal(price=0.93)), Evidence(), rubric)
+    assert points(edge, "price_room") is None  # between "open" and "near certain": no points either way
+    opposed = score_signal(as_row(whale_signal(opposing=1)), Evidence(), rubric)
+    assert points(opposed, "opposing") == -8
+    heavily = score_signal(as_row(whale_signal(opposing=5)), Evidence(), rubric)
+    assert points(heavily, "opposing") == -20  # floored
+    thin = score_signal(as_row(whale_signal(liquidity=4_000)), Evidence(), rubric)
+    assert points(thin, "thin_market") == -10
+
+
+def test_whale_slow_cluster_and_dust_wallet_lose_their_bonuses(rubric):
+    slow = score_signal(as_row(whale_signal(span_seconds=700)), Evidence(), rubric)
+    assert points(slow, "tight") is None
+    wallets = [wallet(3, 60_000), wallet(14, 40_000), wallet(22, 30_000), wallet(41, 400)]
+    dusty = score_signal(as_row(whale_signal(wallets=wallets)), Evidence(), rubric)
+    assert points(dusty, "meaningful") is None
+
+
+# --- shared -----------------------------------------------------------------------------------------
+def test_every_component_carries_a_reason(rubric):
+    for signal in (insider_signal(), congress_signal(committee_match=ARMED_SERVICES_MATCH), whale_signal()):
+        score = score_signal(as_row(signal), Evidence(), rubric)
+        assert all(c.reason and isinstance(c.points, float) for c in score.components)
+        detail = score.to_dict()
+        assert (
+            detail["total"] == score.total
+            and detail["threshold"] == 80
+            and detail["rubric_version"] == rubric.version
+        )
+        assert sum(c["points"] for c in detail["components"]) == score.total
+
+
+def test_unknown_kind_is_an_error(rubric):
+    with pytest.raises(ValueError, match="no scorer"):
+        score_signal({"kind": "ufo_sighting"}, Evidence(), rubric)
+
+
+@pytest.mark.parametrize(
+    "value, text",
+    [
+        (None, "n/a"),
+        (950, "$950"),
+        (9_999, "$9,999"),
+        (250_000, "$250K"),
+        (1_250_000, "$1.25M"),
+        (3_400_000_000, "$3.40B"),
+    ],
+)
+def test_money(value, text):
+    assert money(value) == text

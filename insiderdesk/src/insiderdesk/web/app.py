@@ -1,0 +1,492 @@
+"""Read-only JSON API and static files for the terminal.
+
+Every number served here is computed from stored records. Nothing is estimated, and nothing here
+can change the desk's state: there are only GET endpoints. Settings are exposed through
+``Settings.public_view()`` (secrets reduced to booleans); the key-value table, which holds the
+Senate session, is never served.
+
+The view functions are plain functions of ``(store, settings, ...)`` so they can be tested without
+an HTTP server.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from .. import __version__
+from ..briefing import plain
+from ..config import STATIC_DIR, Settings
+from ..models import (
+    BOT_TITLES,
+    BOTS,
+    KILL_REASONS,
+    SOURCE_LABELS,
+    SOURCES,
+    SRC_FORM4,
+    SRC_HOUSE,
+    SRC_POLYMARKET,
+    SRC_SENATE,
+    kill_label,
+)
+from ..paper import BENCHMARK, position_view, summarize
+from ..scoring import load_rubric
+from ..scoring.rubric import RubricError
+from ..store import Store
+from ..timeutil import iso, utcnow
+
+if TYPE_CHECKING:
+    from ..engine import Engine
+
+KIND_LABELS = {
+    "insider_buy": "Insider buy",
+    "congress_trade": "Congress trade",
+    "whale_cluster": "Whale cluster",
+}
+WINDOWS = {"session": None, "24h": 24, "7d": 24 * 7, "30d": 24 * 30, "all": None}
+SOURCE_BOT = {SRC_FORM4: "form4", SRC_HOUSE: "congress", SRC_SENATE: "congress", SRC_POLYMARKET: "whales"}
+LAG_SOURCES = (SRC_FORM4, SRC_HOUSE, SRC_SENATE)
+EXPLORER_TX = "https://polygonscan.com/tx/"
+
+CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+
+# --- helpers --------------------------------------------------------------------------------------
+def window_since(store: Store, key: str) -> tuple[str | None, str]:
+    """Resolve a window key to ``(since_iso, label)``."""
+    if key not in WINDOWS:
+        raise ValueError(f"unknown window {key!r}; choose from {', '.join(WINDOWS)}")
+    if key == "session":
+        started = store.kv_get("session_started_at")
+        return started, "since the desk opened" if started else "since the desk opened (not started yet)"
+    if key == "all":
+        return None, "all time"
+    hours = WINDOWS[key]
+    return iso(utcnow() - timedelta(hours=hours)), f"last {key}"
+
+
+def _reasons(reasons: dict[str, int], limit: int | None = None) -> list[dict[str, Any]]:
+    rows = [{"code": code, "label": kill_label(code), "n": n} for code, n in reasons.items()]
+    rows.sort(key=lambda r: -r["n"])
+    return rows[:limit] if limit else rows
+
+
+def _pct(part: int, whole: int) -> float | None:
+    return round(100.0 * part / whole, 1) if whole else None
+
+
+def _signal_view(row: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
+    detail = row.get("score_detail") or {}
+    out = {
+        "id": row["id"],
+        "kind": row["kind"],
+        "kind_label": KIND_LABELS.get(row["kind"], row["kind"]),
+        "bot": row["bot"],
+        "subject": row["subject"],
+        "subject_name": row["subject_name"],
+        "actor": row["actor"],
+        "actor_role": row["actor_role"],
+        "direction": row["direction"],
+        "amount_usd": row["amount_usd"],
+        "amount_min": row["amount_min"],
+        "amount_max": row["amount_max"],
+        "quantity": row["quantity"],
+        "entry_price": row["entry_price"],
+        "event_time": row["event_time"],
+        "published_at": row["published_at"],
+        "official_url": row["official_url"],
+        "status": row["status"],
+        "kill_reason": row["kill_reason"],
+        "kill_reason_label": kill_label(row["kill_reason"]),
+        "score": row["score"],
+        "threshold": detail.get("threshold"),
+        "components": detail.get("components") or [],
+        "is_backfill": bool(row["is_backfill"]),
+        "created_at": row["created_at"],
+        "scored_at": row["scored_at"],
+    }
+    if full:
+        out["details"] = row.get("details") or {}
+        out["evidence"] = detail.get("evidence") or {}
+        out["rubric_version"] = detail.get("rubric_version")
+    return out
+
+
+# --- views ----------------------------------------------------------------------------------------
+def overview(
+    store: Store,
+    settings: Settings,
+    engine: Engine | None = None,
+    window: str = "session",
+    *,
+    demo: bool = False,
+) -> dict[str, Any]:
+    since, label = window_since(store, window)
+    funnel = store.funnel(since)
+    history = store.history_counts()
+    runs = store.bot_status(since)
+    live = engine.status() if engine is not None else {}
+
+    sources = []
+    for key in SOURCES:
+        b = funnel["by_source"].get(key, {})
+        scanned = int(b.get("scanned", 0))
+        killed = int(b.get("killed", 0))
+        sources.append(
+            {
+                "key": key,
+                "label": SOURCE_LABELS[key],
+                "bot": SOURCE_BOT[key],
+                "scanned": scanned,
+                "kept": int(b.get("kept", 0)),
+                "killed": killed,
+                "unparsed": int(b.get("unparsed", 0)),
+                "errors": int(b.get("error", 0)),
+                "noise_killed_pct": _pct(killed, scanned),
+                "reasons": _reasons(b.get("reasons", {}), 6),
+                "history": int(history["by_source"].get(key, 0)),
+                "lag_days": store.lag_stats(key) if key in LAG_SOURCES else None,
+            }
+        )
+
+    bots = []
+    for name in BOTS:
+        state = dict(live.get(name) or {})
+        recorded = runs.get(name) or {}
+        bots.append(
+            {
+                "name": name,
+                "title": BOT_TITLES[name],
+                "selected": bool(live) and name in (engine.bots if engine else {}),
+                "enabled": state.get("enabled"),
+                "reason": state.get("reason") or "",
+                "running": bool(state.get("running")),
+                "next_run_at": state.get("next_run_at"),
+                "about": state.get("about") or {},
+                "last_run": recorded.get("last_run"),
+                "last_ok": recorded.get("last_ok"),
+                "totals": recorded.get("totals") or {},
+            }
+        )
+
+    try:
+        rubric = load_rubric(settings)
+        threshold, rubric_version = rubric.threshold, rubric.version
+    except RubricError:
+        threshold, rubric_version = settings.convergence_threshold, None
+
+    return {
+        "now": iso(utcnow()),
+        "version": __version__,
+        "window": {"key": window, "since": since, "label": label},
+        "session_started_at": store.kv_get("session_started_at"),
+        "engine_attached": engine is not None,
+        "demo": demo,
+        "funnel": {
+            "scanned": funnel["scanned"],
+            "killed": funnel["killed"],
+            "kept": funnel["kept"],
+            "unparsed": funnel["unparsed"],
+            "errors": funnel["errors"],
+            "noise_killed_pct": funnel["noise_killed_pct"],
+            "signals": funnel["signals"],
+            "signals_by_kind": funnel["signals_by_kind"],
+            "alerts": funnel["alerts"],
+        },
+        "history": {"records": history["records"], "signals": history["signals"]},
+        "sources": sources,
+        "kill_reasons": _reasons(funnel["kill_reasons"]),
+        "bots": bots,
+        "threshold": threshold,
+        "rubric_version": rubric_version,
+        "config": settings.public_view(),
+        "http": engine.http.snapshot() if engine is not None else None,
+    }
+
+
+def tape(store: Store, limit: int = 80, source: str | None = None) -> dict[str, Any]:
+    """The newest scanned records across every source, kept or killed, newest first."""
+    limit = max(1, min(int(limit), 500))
+    items: list[dict[str, Any]] = []
+    if source in (None, SRC_FORM4, SRC_HOUSE, SRC_SENATE):
+        for f in store.recent_filings(source=source, limit=limit):
+            items.append(
+                {
+                    "id": f"f{f['id']}",
+                    "at": f["observed_at"],
+                    "published_at": f["published_at"],
+                    "source": f["source"],
+                    "source_label": SOURCE_LABELS.get(f["source"], f["source"]),
+                    "actor": f["actor"],
+                    "subject": f["subject"],
+                    "subject_name": f["subject_name"],
+                    "form_type": f["form_type"],
+                    "disposition": f["disposition"],
+                    "reason": f["kill_reason"],
+                    "reason_label": kill_label(f["kill_reason"]),
+                    "rows": f["n_rows"],
+                    "kept_rows": f["n_kept"],
+                    "url": f["url"],
+                    "is_backfill": bool(f["is_backfill"]),
+                }
+            )
+    if source in (None, SRC_POLYMARKET):
+        names = {w["address"]: w for w in store.query("SELECT address, name, rank FROM whales")}
+        for t in store.query(
+            "SELECT * FROM whale_trades ORDER BY observed_at DESC, id DESC LIMIT ?", (limit,)
+        ):
+            who = names.get(t["address"]) or {}
+            items.append(
+                {
+                    "id": f"w{t['id']}",
+                    "at": t["observed_at"],
+                    "published_at": t["traded_at"],
+                    "source": SRC_POLYMARKET,
+                    "source_label": SOURCE_LABELS[SRC_POLYMARKET],
+                    "actor": who.get("name") or t["address"],
+                    "actor_rank": who.get("rank"),
+                    "subject": t["market_slug"] or t["condition_id"],
+                    "subject_name": t["title"],
+                    "form_type": t["side"],
+                    "outcome": t["outcome"],
+                    "usd": t["usd"],
+                    "price": t["price"],
+                    "disposition": t["disposition"],
+                    "reason": t["kill_reason"],
+                    "reason_label": kill_label(t["kill_reason"]),
+                    "url": EXPLORER_TX + t["tx_hash"] if t["tx_hash"] else None,
+                    "is_backfill": bool(t["is_backfill"]),
+                }
+            )
+    items.sort(key=lambda i: (i["at"] or "", i["id"]), reverse=True)
+    return {"items": items[:limit]}
+
+
+def signals(store: Store, *, status: str | None = None, kind: str | None = None, limit: int = 60,
+            include_backfill: bool = False) -> dict[str, Any]:  # fmt: skip
+    statuses = [s for s in (status or "").split(",") if s] or None
+    rows = store.signals(status=statuses, kind=kind or None, include_backfill=include_backfill,
+                         limit=max(1, min(int(limit), 500)))  # fmt: skip
+    return {"items": [_signal_view(r) for r in rows]}
+
+
+def signal_detail(store: Store, signal_id: int) -> dict[str, Any] | None:
+    row = store.get_signal(signal_id)
+    if row is None:
+        return None
+    out = _signal_view(row, full=True)
+    alert = store.query_one("SELECT * FROM alerts WHERE signal_id = ?", (signal_id,))
+    out["alert"] = _alert_view(alert) if alert else None
+    filings = []
+    for fid in row.get("filing_ids") or []:
+        f = store.get_filing(int(fid))
+        if f is None:
+            continue
+        filings.append(
+            {
+                "id": f["id"],
+                "source": f["source"],
+                "ext_id": f["ext_id"],
+                "url": f["url"],
+                "published_at": f["published_at"],
+                "rows": [
+                    {
+                        "seq": t["seq"],
+                        "tx_code": t["tx_code"],
+                        "direction": t["direction"],
+                        "disposition": t["disposition"],
+                        "kill_reason": t["kill_reason"],
+                        "kill_reason_label": kill_label(t["kill_reason"]),
+                        "actor": t["actor"],
+                        "ticker": t["ticker"],
+                        "asset_name": t["asset_name"],
+                        "tx_date": t["tx_date"],
+                        "shares": t["shares"],
+                        "price": t["price"],
+                        "value": t["value"],
+                        "amount_min": t["amount_min"],
+                        "amount_max": t["amount_max"],
+                        "owner": t["owner"],
+                    }
+                    for t in store.filing_rows(f["id"])
+                ],
+            }
+        )
+    out["filings"] = filings
+    return out
+
+
+def _alert_view(a: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": a["id"],
+        "signal_id": a["signal_id"],
+        "kind": a["kind"],
+        "kind_label": KIND_LABELS.get(a["kind"], a["kind"]),
+        "subject": a["subject"],
+        "score": a["score"],
+        "lines": plain(a["brief"]).split("\n"),
+        "created_at": a["created_at"],
+        "delivered_at": a["delivered_at"],
+        "channel": a["channel"],
+        "delivery_error": a["delivery_error"],
+        "attempts": a["attempts"],
+        "official_url": a.get("official_url"),
+    }
+
+
+def alerts(store: Store, limit: int = 30) -> dict[str, Any]:
+    return {"items": [_alert_view(a) for a in store.recent_alerts(limit=max(1, min(int(limit), 200)))]}
+
+
+def paper(store: Store, settings: Settings, engine: Engine | None = None) -> dict[str, Any]:
+    positions = store.paper_positions()
+    return {
+        "stake_usd": settings.paper_stake_usd,
+        "hold_days": settings.paper_hold_days,
+        "benchmark": BENCHMARK,
+        "summary": summarize(positions),
+        "positions": [position_view(p) for p in positions],
+        "ledger": dict(engine.ledger_state) if engine is not None else None,
+    }
+
+
+def whales(store: Store) -> dict[str, Any]:
+    rows = store.tracked_whales()
+    return {
+        "tracked": [
+            {
+                "rank": w["rank"],
+                "address": w["address"],
+                "name": w["name"],
+                "pnl": w["pnl"],
+                "volume": w["volume"],
+            }
+            for w in rows
+        ],
+        "updated_at": max((w["updated_at"] for w in rows), default=None),
+    }
+
+
+def rubric_view(settings: Settings) -> dict[str, Any]:
+    r = load_rubric(settings)
+    return {
+        "version": r.version,
+        "threshold": r.threshold,
+        "alert_cooldown_hours": r.alert_cooldown_hours,
+        "realert_min_gain": r.realert_min_gain,
+        "insider_buy": r.insider_buy,
+        "congress_trade": r.congress_trade,
+        "whale_cluster": r.whale_cluster,
+        "kill_reasons": KILL_REASONS,
+    }
+
+
+def state_token(store: Store) -> dict[str, Any]:
+    """A cheap fingerprint of everything the terminal shows; it changes whenever a refresh is due."""
+    parts = [
+        store.scalar("SELECT COALESCE(MAX(id), 0) FROM filings"),
+        store.scalar("SELECT COALESCE(MAX(id), 0) FROM whale_trades"),
+        store.scalar("SELECT COALESCE(MAX(id), 0) FROM bot_runs"),
+        store.scalar("SELECT COUNT(*) FROM bot_runs WHERE finished_at IS NOT NULL"),
+        store.scalar("SELECT COALESCE(MAX(COALESCE(scored_at, updated_at)), '') FROM signals"),
+        store.scalar("SELECT COALESCE(MAX(id), 0) || ':' || COUNT(delivered_at) FROM alerts"),
+        store.scalar("SELECT COALESCE(MAX(COALESCE(last_at, created_at)), '') FROM paper_positions"),
+    ]
+    return {"token": "|".join(str(p) for p in parts)}
+
+
+# --- app ------------------------------------------------------------------------------------------
+class _Headers(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Content-Security-Policy", CSP)
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+
+def create_app(
+    settings: Settings, store: Store | None = None, engine: Engine | None = None, *, demo: bool = False
+) -> FastAPI:
+    """Build the terminal app. Pass the running ``engine`` to show live bot state; without it the
+    app still serves everything recorded in the database (``insiderdesk serve``). ``demo`` marks a
+    database of fictional sample records (``insiderdesk demo``) so the page can say so."""
+    store = store or (engine.store if engine is not None else Store(settings.db_path))
+    app = FastAPI(title="insiderdesk", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(_Headers)
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, Any]:
+        return {"ok": True, "version": __version__}
+
+    @app.get("/api/state")
+    def api_state() -> dict[str, Any]:
+        return state_token(store)
+
+    @app.get("/api/overview")
+    def api_overview(window: str = Query("session")) -> dict[str, Any]:
+        if window not in WINDOWS:
+            raise HTTPException(400, f"window must be one of: {', '.join(WINDOWS)}")
+        return overview(store, settings, engine, window, demo=demo)
+
+    @app.get("/api/tape")
+    def api_tape(limit: int = Query(80, ge=1, le=500), source: str | None = None) -> dict[str, Any]:
+        if source is not None and source not in SOURCES:
+            raise HTTPException(400, f"source must be one of: {', '.join(SOURCES)}")
+        return tape(store, limit, source)
+
+    @app.get("/api/signals")
+    def api_signals(
+        status: str | None = None,
+        kind: str | None = None,
+        limit: int = Query(60, ge=1, le=500),
+        backfill: bool = False,
+    ) -> dict[str, Any]:
+        return signals(store, status=status, kind=kind, limit=limit, include_backfill=backfill)
+
+    @app.get("/api/signals/{signal_id}")
+    def api_signal(signal_id: int) -> dict[str, Any]:
+        found = signal_detail(store, signal_id)
+        if found is None:
+            raise HTTPException(404, "no such signal")
+        return found
+
+    @app.get("/api/alerts")
+    def api_alerts(limit: int = Query(30, ge=1, le=200)) -> dict[str, Any]:
+        return alerts(store, limit)
+
+    @app.get("/api/paper")
+    def api_paper() -> dict[str, Any]:
+        return paper(store, settings, engine)
+
+    @app.get("/api/whales")
+    def api_whales() -> dict[str, Any]:
+        return whales(store)
+
+    @app.get("/api/rubric")
+    def api_rubric() -> Any:
+        try:
+            return rubric_view(settings)
+        except RubricError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=500)
+
+    index = STATIC_DIR / "index.html"
+
+    @app.get("/", include_in_schema=False)
+    def root() -> Any:
+        if not index.exists():
+            return JSONResponse(
+                {"error": "terminal files are missing from this installation"}, status_code=500
+            )
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    return app

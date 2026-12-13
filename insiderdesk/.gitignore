@@ -1,0 +1,8 @@
+# The repo root ignores *.html (gradcafe scrapes); the terminal UI and HTML fixtures need theirs.
+!*.html
+
+# Local state, never committed.
+var/
+.env
+.venv/
+uv.lock

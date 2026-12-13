@@ -1,0 +1,417 @@
+"""The paper ledger: an honest scoreboard for the alerts. It never places an order.
+
+Every alert gets one hypothetical position of ``PAPER_STAKE_USD``. The rules are fixed in advance
+and are the same for every alert, so the result cannot be flattered after the fact:
+
+* **Stocks** (insider buys, congressional *purchases*): enter at the close of the first regular
+  session a reader of the brief could still trade - the alert's own day when it arrived by
+  15:45 ET, otherwise the next session. The insider's own price, or the close on the day of the
+  trade, is not a price anyone reading a filing could have got.
+* **Exit** at the first close ``PAPER_HOLD_DAYS`` calendar days after entry (default 90). Until
+  then the position is marked at the latest regular-session price.
+* **Benchmark**: the same dollars put into SPY at the same closes.
+* **Congressional sales and option trades** are recorded as ``skipped``: the ledger is long-only
+  and a PTR does not disclose strike or expiry.
+* **Prediction markets**: enter at the best ask when the ledger first sees the alert, mark at the
+  best bid, settle at the market's payout when it resolves.
+* No fees, no dividends, no leverage, no compounding.
+
+Prices come from the optional, unofficial quote helper (``PRICE_PROVIDER``); with it switched off
+stock positions simply stay ``pending``. Entry prices are re-read from the price series on every
+refresh, so a later stock split cannot distort the result.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import date, datetime, time, timedelta
+from typing import Any
+
+from .config import Settings
+from .http import Http
+from .models import DIR_BUY, KIND_CONGRESS_TRADE, KIND_INSIDER_BUY, KIND_WHALE_CLUSTER
+from .sources import prices
+from .store import Store
+from .timeutil import eastern_to_utc_iso, iso, parse_date, parse_iso, to_eastern, utcnow
+
+log = logging.getLogger("insiderdesk.paper")
+
+VENUE_EQUITY = "equity"
+VENUE_POLYMARKET = "polymarket"
+PENDING, OPEN, CLOSED, SKIPPED = "pending", "open", "closed", "skipped"
+
+BENCHMARK = "SPY"
+SESSION_CLOSE = time(16, 0)
+ENTRY_CUTOFF = time(15, 45)  # an alert later than this enters at the next session's close
+SETTLE_AFTER = time(16, 15)  # a daily bar counts as final from this time on
+GIVE_UP_DAYS = 10  # a position that still cannot be priced after this long is recorded as skipped
+REFRESH_SECONDS = 900.0
+HISTORY_PAD_DAYS = 7
+
+History = Callable[[Http, str, date, date], Awaitable[tuple[prices.Quote, list[prices.Bar]]]]
+# (http, token_id) -> (best_bid, best_ask); either may be None when that side of the book is empty.
+TokenTop = Callable[[Http, str], Awaitable[tuple[float | None, float | None]]]
+# (http, condition_id, token_id) -> payout per token once the market has resolved, else None.
+Settlement = Callable[[Http, str, str], Awaitable[float | None]]
+
+
+# --- calendar rules ---------------------------------------------------------------------------------
+def entry_session(alerted_at: datetime) -> date:
+    """The first calendar day whose regular session a reader of the alert could still trade."""
+    local = to_eastern(alerted_at)
+    return local.date() if local.time() <= ENTRY_CUTOFF else local.date() + timedelta(days=1)
+
+
+def is_final(day: str, now: datetime) -> bool:
+    """A daily bar is final once its session has closed (plus a settling margin)."""
+    d = date.fromisoformat(day)
+    local = to_eastern(now)
+    return d < local.date() or (d == local.date() and local.time() >= SETTLE_AFTER)
+
+
+def close_stamp(day: str) -> str:
+    """UTC timestamp of the 16:00 ET close of ``day``."""
+    return eastern_to_utc_iso(datetime.combine(date.fromisoformat(day), SESSION_CLOSE))
+
+
+def session_day(stamp: str | None) -> str | None:
+    dt = parse_iso(stamp)
+    return to_eastern(dt).date().isoformat() if dt else None
+
+
+# --- what to hold for an alert ----------------------------------------------------------------------
+def plan(alert: dict[str, Any]) -> tuple[str, str, str, str | None]:
+    """``(venue, instrument, label, skip_reason)`` for an alert row joined with its signal."""
+    kind = alert["kind"]
+    details = alert.get("details") or {}
+    subject = str(alert.get("subject") or "")
+    name = str(alert.get("subject_name") or subject)
+    if kind == KIND_WHALE_CLUSTER:
+        token = str(details.get("token_id") or "")
+        label = f"{details.get('outcome') or '?'} - {name}"
+        if not token or not details.get("condition_id"):
+            return VENUE_POLYMARKET, token or subject, label, "the alert carries no outcome token to price"
+        return VENUE_POLYMARKET, token, label, None
+    label = f"{subject} - {name}" if name and name != subject else subject
+    if kind == KIND_CONGRESS_TRADE:
+        if alert.get("direction") != DIR_BUY:
+            return VENUE_EQUITY, subject, label, "sale disclosure: the ledger is long-only"
+        if details.get("asset_type") == "option":
+            return VENUE_EQUITY, subject, label, "option trade: a PTR does not disclose strike or expiry"
+    elif kind != KIND_INSIDER_BUY:
+        return VENUE_EQUITY, subject, label, f"no ledger rule for {kind}"
+    if not subject or subject.upper().startswith("CIK"):
+        return VENUE_EQUITY, subject, label, "the issuer has no exchange ticker"
+    return VENUE_EQUITY, subject.upper(), label, None
+
+
+# --- reporting --------------------------------------------------------------------------------------
+def position_view(p: dict[str, Any]) -> dict[str, Any]:
+    """A stored position plus the numbers derived from it (value, P&L, benchmark)."""
+    out = dict(p)
+    stake = float(p.get("stake_usd") or 0.0)
+    price = p.get("exit_price") if p.get("status") == CLOSED else p.get("last_price")
+    value = pnl = ret = bench_ret = None
+    if p.get("status") in (OPEN, CLOSED) and p.get("quantity") is not None and price is not None:
+        value = round(float(p["quantity"]) * float(price), 2)
+        pnl = round(value - stake, 2)
+        ret = round(100.0 * pnl / stake, 2) if stake else None
+        if p.get("benchmark_entry") and p.get("benchmark_last") is not None:
+            bench_ret = round(100.0 * (float(p["benchmark_last"]) / float(p["benchmark_entry"]) - 1.0), 2)
+    out.update(
+        value_usd=value,
+        pnl_usd=pnl,
+        return_pct=ret,
+        benchmark_return_pct=bench_ret,
+        excess_return_pct=round(ret - bench_ret, 2) if ret is not None and bench_ret is not None else None,
+    )
+    return out
+
+
+def summarize(positions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Totals over the ledger. Only positions with an entry price count towards money figures."""
+    views = [position_view(p) for p in positions]
+    counts = {s: sum(1 for v in views if v.get("status") == s) for s in (PENDING, OPEN, CLOSED, SKIPPED)}
+    priced = [v for v in views if v["value_usd"] is not None]
+    staked = round(sum(float(v["stake_usd"]) for v in priced), 2)
+    value = round(sum(v["value_usd"] for v in priced), 2)
+    benched = [v for v in priced if v["benchmark_return_pct"] is not None]
+    bench_staked = round(sum(float(v["stake_usd"]) for v in benched), 2)
+    bench_pnl = round(sum(float(v["stake_usd"]) * v["benchmark_return_pct"] / 100.0 for v in benched), 2)
+    same_pnl = round(sum(v["pnl_usd"] for v in benched), 2)
+    by_venue: dict[str, dict[str, Any]] = {}
+    for v in priced:
+        b = by_venue.setdefault(v["venue"], {"positions": 0, "staked_usd": 0.0, "value_usd": 0.0})
+        b["positions"] += 1
+        b["staked_usd"] = round(b["staked_usd"] + float(v["stake_usd"]), 2)
+        b["value_usd"] = round(b["value_usd"] + v["value_usd"], 2)
+    for b in by_venue.values():
+        b["pnl_usd"] = round(b["value_usd"] - b["staked_usd"], 2)
+    return {
+        "positions": len(views),
+        **counts,
+        "priced": len(priced),
+        "staked_usd": staked,
+        "value_usd": value,
+        "pnl_usd": round(value - staked, 2),
+        "return_pct": round(100.0 * (value - staked) / staked, 2) if staked else None,
+        "winners": sum(1 for v in priced if v["pnl_usd"] > 0),
+        "losers": sum(1 for v in priced if v["pnl_usd"] < 0),
+        # Benchmark comparison covers stock positions only (prediction markets have no SPY twin).
+        "benchmark": {
+            "symbol": BENCHMARK,
+            "positions": len(benched),
+            "staked_usd": bench_staked,
+            "pnl_usd": same_pnl,
+            "benchmark_pnl_usd": bench_pnl,
+            "excess_pnl_usd": round(same_pnl - bench_pnl, 2),
+        },
+        "by_venue": by_venue,
+    }
+
+
+# --- the ledger -------------------------------------------------------------------------------------
+class Ledger:
+    def __init__(
+        self,
+        settings: Settings,
+        store: Store,
+        http: Http,
+        *,
+        now: Callable[[], datetime] = utcnow,
+        history: History | None = None,
+        token_top: TokenTop | None = None,
+        settlement: Settlement | None = None,
+    ):
+        self.settings = settings
+        self.store = store
+        self.http = http
+        self.now = now
+        self._history = history or prices.history
+        self._token_top = token_top
+        self._settlement = settlement
+
+    def enabled(self) -> tuple[bool, str]:
+        if self.settings.paper_stake_usd <= 0:
+            return False, "PAPER_STAKE_USD is 0"
+        return True, ""
+
+    # -- opening -------------------------------------------------------------------------------------
+    def open_new(self) -> int:
+        """Create a ledger row for every alert that does not have one yet. No network."""
+        rows = self.store.query(
+            "SELECT a.id AS alert_id, a.kind, a.subject, a.created_at, s.subject_name, s.direction, s.details "
+            "FROM alerts a JOIN signals s ON s.id = a.signal_id "
+            "LEFT JOIN paper_positions p ON p.alert_id = a.id WHERE p.id IS NULL ORDER BY a.id"
+        )
+        opened = 0
+        for alert in rows:
+            venue, instrument, label, skip = plan(alert)
+            position_id, created = self.store.create_paper_position(
+                alert["alert_id"],
+                venue=venue,
+                instrument=instrument,
+                label=label[:200],
+                stake_usd=float(self.settings.paper_stake_usd),
+                note=skip or "",
+            )
+            if not created:
+                continue
+            opened += 1
+            if skip:
+                self.store.update_paper_position(position_id, status=SKIPPED)
+        return opened
+
+    # -- pricing -------------------------------------------------------------------------------------
+    async def refresh(self) -> dict[str, int]:
+        """Open rows for new alerts, then enter, mark and close positions. Returns what changed."""
+        out = {"opened": self.open_new(), "entered": 0, "marked": 0, "closed": 0, "skipped": 0, "errors": 0}
+        live = self.store.paper_positions(status=(PENDING, OPEN))
+        await self._refresh_equities([p for p in live if p["venue"] == VENUE_EQUITY], out)
+        await self._refresh_markets([p for p in live if p["venue"] == VENUE_POLYMARKET], out)
+        return out
+
+    def _give_up(self, p: dict[str, Any], why: str, out: dict[str, int]) -> None:
+        """A pending position that cannot be priced: note why, and skip it once it is hopeless."""
+        alerted = parse_iso(p.get("alerted_at")) or self.now()
+        if p["status"] == PENDING and self.now() - alerted > timedelta(days=GIVE_UP_DAYS):
+            self.store.update_paper_position(p["id"], status=SKIPPED, note=f"never priced: {why}"[:300])
+            out["skipped"] += 1
+        elif (p.get("note") or "") != why[:300]:
+            self.store.update_paper_position(p["id"], note=why[:300])
+
+    async def _refresh_equities(self, positions: list[dict[str, Any]], out: dict[str, int]) -> None:
+        if not positions:
+            return
+        if self.settings.price_provider == "none":
+            for p in positions:
+                self._give_up(p, "no price source (PRICE_PROVIDER=none)", out)
+            return
+        now = self.now()
+        today = to_eastern(now).date()
+
+        def start_of(group: list[dict[str, Any]]) -> date:
+            days = [parse_date(p.get("alerted_at")) or today for p in group]
+            return min(days) - timedelta(days=HISTORY_PAD_DAYS)
+
+        bench_quote: prices.Quote | None = None
+        bench_bars: list[prices.Bar] = []
+        try:
+            bench_quote, bars = await self._history(self.http, BENCHMARK, start_of(positions), today)
+            bench_bars = [b for b in bars if is_final(b.day, now)]
+        except Exception as exc:  # the comparison is optional: keep pricing the positions
+            log.warning("paper ledger: no %s benchmark this round: %s", BENCHMARK, exc)
+
+        by_ticker: dict[str, list[dict[str, Any]]] = {}
+        for p in positions:
+            by_ticker.setdefault(p["instrument"], []).append(p)
+        for ticker, group in by_ticker.items():
+            try:
+                quote, bars = await self._history(self.http, ticker, start_of(group), today)
+            except prices.PriceError as exc:
+                for p in group:
+                    self._give_up(p, str(exc), out)
+                continue
+            except Exception as exc:
+                out["errors"] += 1
+                log.warning("paper ledger: price lookup failed for %s: %s", ticker, exc)
+                continue
+            final = [b for b in bars if is_final(b.day, now)]
+            for p in group:
+                try:
+                    self._update_equity(p, quote, final, bench_quote, bench_bars, out)
+                except Exception:
+                    out["errors"] += 1
+                    log.exception("paper ledger: could not update position %s", p.get("id"))
+
+    def _update_equity(
+        self,
+        p: dict[str, Any],
+        quote: prices.Quote,
+        final: list[prices.Bar],
+        bench_quote: prices.Quote | None,
+        bench_bars: list[prices.Bar],
+        out: dict[str, int],
+    ) -> None:
+        stake = float(p["stake_usd"])
+        fields: dict[str, Any] = {}
+        if p["status"] == PENDING:
+            alerted = parse_iso(p.get("alerted_at")) or self.now()
+            bar = prices.close_on_or_after(final, entry_session(alerted).isoformat())
+            if bar is None:
+                return  # the entry session has not closed yet
+            fields.update(status=OPEN, entry_at=close_stamp(bar.day), note="")
+            out["entered"] += 1
+        else:
+            entry_day = session_day(p.get("entry_at"))
+            bar = next((b for b in final if b.day == entry_day), None)
+            if bar is None:
+                return  # the entry session fell out of the series; keep what is stored
+        if bar.close <= 0:
+            return
+        # Re-read the entry close every time: a later split rewrites the whole series consistently.
+        if p.get("entry_price") is None or abs(float(p["entry_price"]) - bar.close) > 1e-6:
+            fields.update(entry_price=bar.close, quantity=round(stake / bar.close, 8))
+        bench_entry = next((b for b in bench_bars if b.day == bar.day), None)
+        if bench_entry is not None:
+            fields["benchmark_entry"] = bench_entry.close
+
+        exit_bar = None
+        if self.settings.paper_hold_days > 0:
+            target = date.fromisoformat(bar.day) + timedelta(days=self.settings.paper_hold_days)
+            exit_bar = prices.close_on_or_after(final, target.isoformat())
+        if exit_bar is not None:
+            stamp = close_stamp(exit_bar.day)
+            fields.update(status=CLOSED, exit_price=exit_bar.close, exit_at=stamp, last_price=exit_bar.close, last_at=stamp)  # fmt: skip
+            bench_exit = next((b for b in bench_bars if b.day == exit_bar.day), None)
+            if bench_exit is not None:
+                fields["benchmark_last"] = bench_exit.close
+            out["closed"] += 1
+        else:
+            last = final[-1] if final else None
+            if quote.price is not None and quote.at:
+                fields.update(last_price=quote.price, last_at=quote.at)
+            elif last is not None:
+                fields.update(last_price=last.close, last_at=close_stamp(last.day))
+            if bench_quote is not None and bench_quote.price is not None:
+                fields["benchmark_last"] = bench_quote.price
+            elif bench_bars:
+                fields["benchmark_last"] = bench_bars[-1].close
+            out["marked"] += 1
+        self.store.update_paper_position(p["id"], **fields)
+
+    def _market_functions(self) -> tuple[TokenTop | None, Settlement | None]:
+        if self._token_top is not None and self._settlement is not None:
+            return self._token_top, self._settlement
+        try:
+            from .sources import polymarket
+        except ImportError:
+            return self._token_top, self._settlement
+        return (
+            self._token_top or getattr(polymarket, "ledger_token_top", None),
+            self._settlement or getattr(polymarket, "ledger_settlement", None),
+        )
+
+    async def _refresh_markets(self, positions: list[dict[str, Any]], out: dict[str, int]) -> None:
+        if not positions:
+            return
+        token_top, settlement = self._market_functions()
+        if token_top is None or settlement is None:
+            for p in positions:
+                self._give_up(p, "prediction-market prices are not available in this build", out)
+            return
+        for p in positions:
+            try:
+                await self._update_market(p, token_top, settlement, out)
+            except Exception as exc:
+                out["errors"] += 1
+                log.warning("paper ledger: could not price %s: %s", p.get("label"), exc)
+
+    async def _update_market(
+        self, p: dict[str, Any], token_top: TokenTop, settlement: Settlement, out: dict[str, int]
+    ) -> None:
+        row = self.store.query_one(
+            "SELECT s.details FROM alerts a JOIN signals s ON s.id = a.signal_id WHERE a.id = ?",
+            (p["alert_id"],),
+        )
+        condition_id = str(((row or {}).get("details") or {}).get("condition_id") or "")
+        token = p["instrument"]
+        now = iso(self.now())
+        payout = await settlement(self.http, condition_id, token) if condition_id else None
+        if payout is not None:
+            if p["status"] == PENDING:
+                self.store.update_paper_position(
+                    p["id"], status=SKIPPED, note="the market resolved before the ledger could enter"
+                )
+                out["skipped"] += 1
+                return
+            self.store.update_paper_position(
+                p["id"],
+                status=CLOSED,
+                exit_price=float(payout),
+                exit_at=now,
+                last_price=float(payout),
+                last_at=now,
+            )
+            out["closed"] += 1
+            return
+        bid, ask = await token_top(self.http, token)
+        fields: dict[str, Any] = {}
+        if p["status"] == PENDING:
+            if ask is None or not 0 < ask < 1:
+                self._give_up(p, "no ask on the order book", out)
+                return
+            fields.update(
+                status=OPEN,
+                entry_price=ask,
+                entry_at=now,
+                quantity=round(float(p["stake_usd"]) / ask, 6),
+                note="",
+            )
+            out["entered"] += 1
+        if bid is not None:
+            fields.update(last_price=bid, last_at=now)
+            out["marked"] += 1
+        if fields:
+            self.store.update_paper_position(p["id"], **fields)

@@ -1,0 +1,125 @@
+# CONVERGENCE rubric. Every signal that survives a bot's hard filter is scored 0-100 with the
+# components below; anything under `threshold` dies and is never briefed.
+#
+# These weights are a judgement about which *combinations* of public evidence deserve a human's
+# attention. They are not a validated trading edge. Each component that fires is shown with its
+# evidence in the brief and in the terminal, so a score can always be traced and re-tuned.
+# Override this file with INSIDERDESK_SCORING=/path/to/scoring.yaml; CONVERGENCE_THRESHOLD overrides
+# `threshold` alone.
+#
+# Tier lists are evaluated top-down: the first entry whose `min` is met wins.
+
+version: "2026.12-1"
+threshold: 80
+
+# One alert per subject: a second signal on the same ticker/market inside the cool-down is only
+# briefed when it scores at least `realert_min_gain` points higher than the alert already sent.
+alert_cooldown_hours: 24
+realert_min_gain: 10
+
+# ------------------------------------------------------------------------------------------------
+# FORM 4 WATCH: an open-market purchase (code P), cash, >= FORM4_MIN_USD, not under a 10b5-1 plan.
+# Calibration: a lone CEO/CFO buying >= $1M, filed on time, lands at or above 80. A lone director
+# does not; three insiders buying together do.
+insider_buy:
+  base: 35                      # it already survived the filter that kills ~96% of Form 4s
+  size:                         # exact dollars paid
+    - {min: 5000000, points: 25}
+    - {min: 1000000, points: 20}
+    - {min: 500000, points: 10}
+    - {min: 250000, points: 5}
+  role:                         # the buyer's highest role at the issuer
+    ceo: 25
+    cfo: 20
+    chair: 20                   # executive chair / chairman of the board
+    president: 20
+    coo: 20
+    officer: 14                 # any other named officer
+    director: 10
+    ten_percent_owner: 5
+    other: 0
+  cluster:                      # distinct insiders with open-market buys in the issuer, +/- FORM4_CLUSTER_DAYS
+    - {min: 4, points: 30}
+    - {min: 3, points: 25}
+    - {min: 2, points: 15}
+  cluster_min_usd: 25000        # a co-buyer counts toward the cluster only at or above this size
+  conviction:                   # purchase relative to what the insider held before it
+    new_position: 8
+    tiers:
+      - {min: 100, points: 8}   # at least doubled the holding
+      - {min: 25, points: 5}
+      - {min: 10, points: 3}
+  timely: 5                     # filed within the 2 business days Section 16 allows
+  late: -10                     # filed late: the news is older than it looks
+  congress_overlap: 5           # a member of Congress disclosed buying the same ticker (last 45 days)
+  congress_committee_overlap: 10  # ... and sits on a committee with jurisdiction over the issuer's sector
+  penalties:
+    entity_owner: -15           # buyer is a fund / company, not a natural person
+    footnote_caution: -20       # footnotes hint at an offering, placement or plan (not conclusive enough to kill)
+    penny_stock: -10            # paid under $1.00 a share
+    fund_or_shell: -15          # issuer is a closed-end fund or blank-check company (SIC 6726 / 6770)
+
+# ------------------------------------------------------------------------------------------------
+# CONGRESS RADAR: a stock or option trade by a sitting member, from an official PTR.
+# Calibration: size alone never alerts. It takes a committee with jurisdiction plus a fresh,
+# sizeable trade, or several members moving the same way.
+congress_trade:
+  base:
+    buy: 20
+    sell: 10
+  amount:                       # lower bound of the disclosed range
+    - {min: 1000001, points: 25}
+    - {min: 500001, points: 23}
+    - {min: 250001, points: 20}
+    - {min: 100001, points: 15}
+    - {min: 50001, points: 10}
+    - {min: 15001, points: 5}
+  committee:
+    specific: 25                # member sits on a committee whose jurisdiction covers the issuer's sector
+    broad: 8                    # only an economy-wide committee (Appropriations, Ways and Means, Finance, ...)
+    chair_or_ranking: 5         # ... and chairs it or is its ranking member (added to `specific` only)
+  leadership: 8                 # Speaker, floor leaders, whips
+  cluster:                      # distinct members trading the ticker the same way, +/- CONGRESS_CLUSTER_DAYS
+    - {min: 4, points: 25}
+    - {min: 3, points: 20}
+    - {min: 2, points: 12}
+  freshness:                    # calendar days from trade to disclosure (the law allows 45)
+    - {max: 7, points: 15}
+    - {max: 15, points: 10}
+    - {max: 30, points: 5}
+    - {max: 45, points: 0}
+  late: -5                      # disclosed after the 45-day limit
+  owner:
+    self: 5
+    joint: 2
+    spouse: 0
+    child: 0
+  option: 5                     # an option position rather than stock (purchases only)
+  insider_overlap: 10           # an insider at the issuer bought on the open market within 30 days (purchases only)
+
+# ------------------------------------------------------------------------------------------------
+# WHALE TRACKER: at least WHALE_MIN_WALLETS of the tracked wallets bought the same outcome of the
+# same market inside WHALE_WINDOW_SECONDS.
+# Calibration: three wallets at small size do not alert; four at real size, or three very large, do.
+whale_cluster:
+  base: 40
+  wallets:                      # distinct tracked wallets in the cluster
+    - {min: 6, points: 25}
+    - {min: 5, points: 18}
+    - {min: 4, points: 10}
+  size:                         # combined dollars bought by those wallets inside the window
+    - {min: 500000, points: 20}
+    - {min: 100000, points: 14}
+    - {min: 25000, points: 8}
+    - {min: 5000, points: 3}
+  rank:
+    one_top10: 5
+    two_top10: 10
+  price_room:                   # volume-weighted entry price of the outcome (0-1)
+    informative: {low: 0.10, high: 0.90, points: 8}
+    near_certain: {above: 0.97, points: -25}   # buying a near-settled outcome carries no information
+    long_shot: {below: 0.03, points: -10}
+  tight: {within_seconds: 300, points: 5}      # the whole cluster formed inside five minutes
+  every_wallet_meaningful: {min_usd: 1000, points: 4}
+  opposing: {per_wallet: -8, floor: -20}       # tracked wallets selling this outcome / buying the other side
+  thin_market: {below_liquidity_usd: 10000, points: -10}

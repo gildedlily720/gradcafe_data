@@ -1,0 +1,197 @@
+"""Clearly fictional example signals, used only by ``insiderdesk test-brief``.
+
+They exist so the brief format (and a Discord webhook) can be checked before any real signal
+arrives. Every name here is invented, the issuer "Example Robotics (EXMPL)" does not exist, and
+nothing in this module is ever written to the desk's database or counted in its funnel: the
+examples are scored by the real rubric inside a throwaway database.
+"""
+
+from __future__ import annotations
+
+import tempfile
+from datetime import timedelta
+from pathlib import Path
+
+from .briefing import build_brief
+from .config import Settings
+from .models import (
+    BOT_CONGRESS,
+    BOT_FORM4,
+    BOT_WHALES,
+    DIR_BUY,
+    KIND_CONGRESS_TRADE,
+    KIND_INSIDER_BUY,
+    KIND_WHALE_CLUSTER,
+    SRC_HOUSE,
+    Signal,
+)
+from .scoring import load_rubric, score_signal
+from .scoring.evidence import gather
+from .store import SIG_PASSED, Store
+from .timeutil import iso, utcnow
+
+TEST_BANNER = "TEST MESSAGE from insiderdesk - fictional example, not a real signal"
+
+
+def sample_signals() -> list[Signal]:
+    now = utcnow().replace(microsecond=0)
+    traded = (now - timedelta(days=2)).date().isoformat()
+    filed = iso(now - timedelta(hours=3))
+    insider = Signal(
+        kind=KIND_INSIDER_BUY,
+        key="0000000000-00-000001",
+        bot=BOT_FORM4,
+        subject="EXMPL",
+        subject_name="Example Robotics Inc (fictional)",
+        actor="Sample, Jordan A.",
+        actor_role="Chief Executive Officer",
+        direction=DIR_BUY,
+        official_url="https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=4",
+        amount_usd=1_250_000.0,
+        quantity=50_000.0,
+        entry_price=25.0,
+        event_time=traded,
+        published_at=filed,
+        details={
+            "issuer_cik": "0000000000",
+            "accession": "0000000000-00-000001",
+            "form_type": "4",
+            "owners": [{"cik": "0000000001", "name": "Sample, Jordan A.", "is_officer": True}],
+            "role_class": "ceo",
+            "is_entity": False,
+            "rows": 2,
+            "first_tx_date": traded,
+            "last_tx_date": traded,
+            "shares_after": 150_000.0,
+            "holding_increase_pct": 50.0,
+            "new_position": False,
+            "business_days_to_file": 2,
+            "late": False,
+            "footnote_flags": [],
+            "sic": "3569",
+            "sector": "industrials",
+        },
+    )
+    disclosed = (now - timedelta(hours=8)).date().isoformat()
+    congress = Signal(
+        kind=KIND_CONGRESS_TRADE,
+        key=f"{SRC_HOUSE}:00000000:1",
+        bot=BOT_CONGRESS,
+        subject="EXMPL",
+        subject_name="Example Robotics Inc (fictional)",
+        actor="Hon. Casey Example",
+        actor_role="Rep. ZZ-01",
+        direction=DIR_BUY,
+        official_url="https://disclosures-clerk.house.gov/FinancialDisclosure",
+        amount_min=250_001.0,
+        amount_max=500_000.0,
+        event_time=(now - timedelta(days=6)).date().isoformat(),
+        published_at=f"{disclosed}T00:00:00Z",
+        details={
+            "chamber": "house",
+            "bioguide": "E000000",
+            "member": {
+                "name": "Casey Example",
+                "party": "I",
+                "state": "ZZ",
+                "district": "1",
+                "chamber": "house",
+            },
+            "owner": "self",
+            "asset_type": "stock",
+            "asset_type_raw": "ST",
+            "tx_type": "purchase",
+            "report_id": "00000000",
+            "row": 1,
+            "filing_date": disclosed,
+            "lag_days": 6,
+            "committees": ["HSAS"],
+            "committee_match": {
+                "level": "specific",
+                "committee": "HSAS",
+                "committee_name": "House Armed Services",
+                "sector": "defense",
+                "why": "example only",
+                "chair_or_ranking": False,
+                "title": None,
+            },
+            "leadership": None,
+            "published_precision": "date",
+        },
+    )
+    first = now - timedelta(minutes=9)
+    last = now - timedelta(minutes=4)
+    wallets = [
+        {
+            "address": "0x" + f"{rank:040x}",
+            "name": None,
+            "rank": rank,
+            "pnl": 4_000_000.0 / rank,
+            "usd": usd,
+            "shares": usd / 0.41,
+            "avg_price": 0.41,
+            "first_trade_at": iso(first),
+            "tx_hash": "0x" + f"{rank:064x}",
+        }
+        for rank, usd in ((2, 60_000.0), (9, 45_000.0), (17, 30_000.0), (33, 25_000.0))
+    ]
+    total = sum(w["usd"] for w in wallets)
+    whales = Signal(
+        kind=KIND_WHALE_CLUSTER,
+        key=f"0xexample:0:{int(first.timestamp())}",
+        bot=BOT_WHALES,
+        subject="example-market",
+        subject_name="Will the example event happen? (fictional market)",
+        actor=f"{len(wallets)} of top-50 wallets",
+        direction=DIR_BUY,
+        official_url="https://polygonscan.com/",
+        amount_usd=total,
+        quantity=total / 0.41,
+        entry_price=0.41,
+        event_time=iso(first),
+        published_at=iso(last),
+        details={
+            "condition_id": "0xexample",
+            "outcome": "Yes",
+            "outcome_index": 0,
+            "token_id": "0",
+            "market_url": "https://polymarket.com/",
+            "window_seconds": 900,
+            "first_trade_at": iso(first),
+            "last_trade_at": iso(last),
+            "span_seconds": int((last - first).total_seconds()),
+            "wallets": wallets,
+            "wallet_count": len(wallets),
+            "tracked_count": 50,
+            "opposing": {"wallets": 0, "usd": 0.0},
+            "market": {
+                "end_date": iso(now + timedelta(days=30)),
+                "liquidity": 400_000.0,
+                "volume": 6_000_000.0,
+                "closed": False,
+            },
+            "price_now": {"best_bid": 0.42, "best_ask": 0.43, "mid": 0.425, "at": iso(last)},
+            "onchain_verified": False,
+            "tx_hashes": [w["tx_hash"] for w in wallets],
+        },
+    )
+    return [insider, congress, whales]
+
+
+def sample_briefs(settings: Settings) -> list[str]:
+    """The three brief formats, produced by the real scorer and formatter in a throwaway database."""
+    rubric = load_rubric(settings)
+    cluster_min = float(rubric.insider_buy.get("cluster_min_usd", 25_000))
+    briefs = []
+    with tempfile.TemporaryDirectory(prefix="insiderdesk-sample-") as tmp:
+        store = Store(Path(tmp) / "sample.db")
+        try:
+            for signal in sample_signals():
+                signal_id, _ = store.upsert_signal(signal)
+                row = store.get_signal(signal_id)
+                score = score_signal(row, gather(row, store, settings, cluster_min_usd=cluster_min), rubric)
+                store.save_score(signal_id, score, status=SIG_PASSED, kill_reason=None)
+                briefs.append(build_brief(store.get_signal(signal_id)))
+        finally:
+            store.close()
+    return briefs

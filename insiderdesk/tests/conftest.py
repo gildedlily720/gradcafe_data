@@ -1,0 +1,32 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from helpers import FIXTURES
+from insiderdesk.config import Settings
+from insiderdesk.store import Store
+
+
+@pytest.fixture
+def fixtures() -> Path:
+    return FIXTURES
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    """Settings that never read the developer's real environment or .env files."""
+    return Settings(
+        sec_user_agent="Test Operator ops@example.org",
+        user_agent="insiderdesk-test/0 (unit tests)",
+        db_path=tmp_path / "test.db",
+        price_provider="none",
+    )
+
+
+@pytest.fixture
+def store(settings: Settings):
+    s = Store(settings.db_path)
+    yield s
+    s.close()

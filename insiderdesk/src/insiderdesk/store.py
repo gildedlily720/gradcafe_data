@@ -1,0 +1,1199 @@
+"""SQLite store: every scanned record, every kill reason, every signal, score and alert.
+
+One writer (the engine's event loop) and any number of readers (the web UI's worker threads): the
+database runs in WAL mode and each thread gets its own connection. All timestamps are UTC ISO
+strings (``YYYY-MM-DDTHH:MM:SSZ``); JSON columns are decoded on read.
+
+Bots should use the typed methods. ``query`` / ``execute`` exist for one-off reads in a bot or the
+web layer; schema changes belong here, behind ``SCHEMA_VERSION``.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import uuid
+from collections.abc import Iterable, Sequence
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from .models import (
+    ERROR,
+    KEPT,
+    KILLED,
+    SOURCES,
+    SRC_POLYMARKET,
+    UNPARSED,
+    Filing,
+    RunStats,
+    Score,
+    Signal,
+)
+from .timeutil import iso, utcnow
+
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS kv (
+  key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS http_cache (
+  url TEXT PRIMARY KEY, etag TEXT, last_modified TEXT, checked_at TEXT NOT NULL, changed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS filings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  ext_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  actor_id TEXT,
+  subject TEXT,
+  subject_name TEXT,
+  form_type TEXT,
+  published_at TEXT,
+  observed_at TEXT NOT NULL,
+  disposition TEXT NOT NULL,
+  kill_reason TEXT,
+  is_backfill INTEGER NOT NULL DEFAULT 0,
+  n_rows INTEGER NOT NULL DEFAULT 0,
+  n_kept INTEGER NOT NULL DEFAULT 0,
+  payload TEXT NOT NULL DEFAULT '{}',
+  UNIQUE (source, ext_id)
+);
+CREATE INDEX IF NOT EXISTS filings_observed ON filings(observed_at);
+CREATE INDEX IF NOT EXISTS filings_source_pub ON filings(source, published_at);
+CREATE INDEX IF NOT EXISTS filings_subject ON filings(subject);
+
+CREATE TABLE IF NOT EXISTS transactions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  filing_id INTEGER NOT NULL REFERENCES filings(id) ON DELETE CASCADE,
+  source TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  tx_code TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  disposition TEXT NOT NULL,
+  kill_reason TEXT,
+  actor TEXT,
+  actor_id TEXT,
+  actor_role TEXT,
+  ticker TEXT,
+  issuer_cik TEXT,
+  asset_name TEXT,
+  asset_type TEXT,
+  tx_date TEXT,
+  shares REAL,
+  price REAL,
+  value REAL,
+  amount_min REAL,
+  amount_max REAL,
+  owner TEXT,
+  details TEXT NOT NULL DEFAULT '{}',
+  UNIQUE (filing_id, seq)
+);
+CREATE INDEX IF NOT EXISTS tx_ticker_date ON transactions(ticker, tx_date);
+CREATE INDEX IF NOT EXISTS tx_issuer_date ON transactions(issuer_cik, tx_date);
+CREATE INDEX IF NOT EXISTS tx_actor ON transactions(actor_id);
+
+CREATE TABLE IF NOT EXISTS whales (
+  address TEXT PRIMARY KEY,
+  rank INTEGER NOT NULL,
+  name TEXT,
+  pnl REAL,
+  volume REAL,
+  tracked INTEGER NOT NULL DEFAULT 1,
+  first_seen TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  details TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS whale_trades (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ext_id TEXT NOT NULL UNIQUE,
+  address TEXT NOT NULL,
+  condition_id TEXT NOT NULL,
+  token_id TEXT,
+  outcome TEXT,
+  outcome_index INTEGER,
+  side TEXT NOT NULL,
+  size REAL,
+  price REAL,
+  usd REAL,
+  traded_at TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  tx_hash TEXT,
+  market_slug TEXT,
+  event_slug TEXT,
+  title TEXT,
+  disposition TEXT NOT NULL,
+  kill_reason TEXT,
+  is_backfill INTEGER NOT NULL DEFAULT 0,
+  details TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS wt_market_time ON whale_trades(condition_id, outcome_index, traded_at);
+CREATE INDEX IF NOT EXISTS wt_observed ON whale_trades(observed_at);
+CREATE INDEX IF NOT EXISTS wt_address ON whale_trades(address, traded_at);
+
+CREATE TABLE IF NOT EXISTS signals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  key TEXT NOT NULL,
+  bot TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  subject_name TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  actor_role TEXT,
+  direction TEXT NOT NULL,
+  amount_usd REAL,
+  amount_min REAL,
+  amount_max REAL,
+  quantity REAL,
+  entry_price REAL,
+  event_time TEXT,
+  published_at TEXT,
+  official_url TEXT NOT NULL,
+  is_backfill INTEGER NOT NULL DEFAULT 0,
+  filing_ids TEXT NOT NULL DEFAULT '[]',
+  details TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'new',
+  rescore INTEGER NOT NULL DEFAULT 0,
+  score REAL,
+  score_detail TEXT,
+  scored_at TEXT,
+  kill_reason TEXT,
+  UNIQUE (kind, key)
+);
+CREATE INDEX IF NOT EXISTS signals_status ON signals(status);
+CREATE INDEX IF NOT EXISTS signals_subject ON signals(kind, subject, event_time);
+CREATE INDEX IF NOT EXISTS signals_created ON signals(created_at);
+
+CREATE TABLE IF NOT EXISTS alerts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  signal_id INTEGER NOT NULL UNIQUE REFERENCES signals(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  score REAL NOT NULL,
+  brief TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  channel TEXT,
+  delivered_at TEXT,
+  delivery_error TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_attempt_at TEXT
+);
+CREATE INDEX IF NOT EXISTS alerts_created ON alerts(created_at);
+CREATE INDEX IF NOT EXISTS alerts_subject ON alerts(kind, subject, created_at);
+
+CREATE TABLE IF NOT EXISTS bot_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  bot TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  ok INTEGER,
+  scanned INTEGER NOT NULL DEFAULT 0,
+  kept INTEGER NOT NULL DEFAULT 0,
+  killed INTEGER NOT NULL DEFAULT 0,
+  unparsed INTEGER NOT NULL DEFAULT 0,
+  errors INTEGER NOT NULL DEFAULT 0,
+  signals INTEGER NOT NULL DEFAULT 0,
+  requests INTEGER NOT NULL DEFAULT 0,
+  note TEXT,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS bot_runs_bot ON bot_runs(bot, id);
+
+CREATE TABLE IF NOT EXISTS entities (
+  ticker TEXT PRIMARY KEY,
+  cik TEXT,
+  name TEXT,
+  sic TEXT,
+  sic_description TEXT,
+  sector TEXT,
+  exchange TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS entities_cik ON entities(cik);
+
+CREATE TABLE IF NOT EXISTS members (
+  bioguide TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  chamber TEXT NOT NULL,
+  state TEXT,
+  district TEXT,
+  party TEXT,
+  committees TEXT NOT NULL DEFAULT '[]',
+  details TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS paper_positions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  alert_id INTEGER NOT NULL UNIQUE REFERENCES alerts(id) ON DELETE CASCADE,
+  venue TEXT NOT NULL,
+  instrument TEXT NOT NULL,
+  label TEXT NOT NULL,
+  stake_usd REAL NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  entry_price REAL,
+  entry_at TEXT,
+  quantity REAL,
+  last_price REAL,
+  last_at TEXT,
+  exit_price REAL,
+  exit_at TEXT,
+  benchmark_entry REAL,
+  benchmark_last REAL,
+  note TEXT,
+  created_at TEXT NOT NULL
+);
+"""
+
+_JSON_COLUMNS = {"payload", "details", "filing_ids", "score_detail", "committees"}
+
+# Signal lifecycle.
+SIG_NEW = "new"  # waiting for CONVERGENCE
+SIG_KILLED = "killed"  # scored below the threshold (or stale); may be revived by new evidence
+SIG_PASSED = "passed"  # cleared the threshold; waiting for BRIEF
+SIG_BRIEFED = "briefed"  # an alert exists for it
+SIG_SUPPRESSED = "suppressed"  # cleared the threshold but duplicates a recent alert on the same subject
+SIGNAL_STATUSES = (SIG_NEW, SIG_KILLED, SIG_PASSED, SIG_BRIEFED, SIG_SUPPRESSED)
+
+
+def _now() -> str:
+    return iso(utcnow())
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"), sort_keys=True, default=str)
+
+
+def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    out = dict(row)
+    for key in _JSON_COLUMNS & out.keys():
+        raw = out[key]
+        if isinstance(raw, str):
+            try:
+                out[key] = json.loads(raw)
+            except ValueError:
+                pass
+    return out
+
+
+def _rows(rows: Iterable[sqlite3.Row]) -> list[dict[str, Any]]:
+    return [r for r in (_row(x) for x in rows) if r is not None]
+
+
+class Store:
+    def __init__(self, path: str | Path):
+        self._memory = str(path) == ":memory:"
+        if self._memory:
+            # A private shared-cache database so every thread's connection sees the same data.
+            self._uri = f"file:insiderdesk-{uuid.uuid4().hex}?mode=memory&cache=shared"
+        else:
+            self.path = Path(path)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._uri = ""
+        self._local = threading.local()
+        self._all: list[sqlite3.Connection] = []
+        self._all_lock = threading.Lock()
+        self._anchor = self._connect()  # keeps an in-memory database alive
+        with self._anchor:
+            self._anchor.executescript(SCHEMA)
+            self._anchor.execute(
+                "INSERT INTO meta(key, value) VALUES('schema_version', ?) ON CONFLICT(key) DO NOTHING",
+                (str(SCHEMA_VERSION),),
+            )
+
+    # -- connections -----------------------------------------------------------------------------
+    def _connect(self) -> sqlite3.Connection:
+        if self._memory:
+            conn = sqlite3.connect(self._uri, uri=True, check_same_thread=False, timeout=10)
+        else:
+            conn = sqlite3.connect(self.path, check_same_thread=False, timeout=10)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=10000")
+        with self._all_lock:
+            self._all.append(conn)
+        return conn
+
+    @property
+    def conn(self) -> sqlite3.Connection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._local.conn = self._connect()
+        return conn
+
+    def close(self) -> None:
+        with self._all_lock:
+            conns, self._all = self._all, []
+        for conn in conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        self._local = threading.local()
+
+    @contextmanager
+    def tx(self):
+        """A write transaction on this thread's connection (commit on success, rollback on error)."""
+        conn = self.conn
+        with conn:
+            yield conn
+
+    # -- generic access --------------------------------------------------------------------------
+    def query(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> list[dict[str, Any]]:
+        return _rows(self.conn.execute(sql, params).fetchall())
+
+    def query_one(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> dict[str, Any] | None:
+        return _row(self.conn.execute(sql, params).fetchone())
+
+    def scalar(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> Any:
+        row = self.conn.execute(sql, params).fetchone()
+        return row[0] if row is not None else None
+
+    def execute(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> int:
+        with self.tx() as conn:
+            return conn.execute(sql, params).rowcount
+
+    # -- key/value state (cursors, session cookies, feature state) -------------------------------
+    def kv_get(self, key: str, default: Any = None) -> Any:
+        raw = self.scalar("SELECT value FROM kv WHERE key = ?", (key,))
+        if raw is None:
+            return default
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return default
+
+    def kv_set(self, key: str, value: Any) -> None:
+        self.execute(
+            "INSERT INTO kv(key, value, updated_at) VALUES(?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (key, _dumps(value), _now()),
+        )
+
+    def kv_delete(self, key: str) -> None:
+        self.execute("DELETE FROM kv WHERE key = ?", (key,))
+
+    # -- conditional-request validators ----------------------------------------------------------
+    def cache_validators(self, url: str) -> dict[str, Any] | None:
+        return self.query_one("SELECT * FROM http_cache WHERE url = ?", (url,))
+
+    def cache_store(self, url: str, etag: str | None, last_modified: str | None, *, changed: bool) -> None:
+        now = _now()
+        self.execute(
+            "INSERT INTO http_cache(url, etag, last_modified, checked_at, changed_at) VALUES(?, ?, ?, ?, ?) "
+            "ON CONFLICT(url) DO UPDATE SET checked_at = excluded.checked_at, "
+            "etag = CASE WHEN ? THEN excluded.etag ELSE http_cache.etag END, "
+            "last_modified = CASE WHEN ? THEN excluded.last_modified ELSE http_cache.last_modified END, "
+            "changed_at = CASE WHEN ? THEN excluded.changed_at ELSE http_cache.changed_at END",
+            (url, etag, last_modified, now, now if changed else None, changed, changed, changed),
+        )
+
+    def cache_forget(self, url: str) -> None:
+        self.execute("DELETE FROM http_cache WHERE url = ?", (url,))
+
+    # -- filings and their rows ------------------------------------------------------------------
+    def has_filing(self, source: str, ext_id: str) -> bool:
+        return (
+            self.scalar("SELECT 1 FROM filings WHERE source = ? AND ext_id = ?", (source, ext_id)) is not None
+        )
+
+    def known_filing_ids(
+        self, source: str, ext_ids: Iterable[str], *, include_errors: bool = False
+    ) -> set[str]:
+        """Which of ``ext_ids`` are already stored. Filings stored as ERROR count as unknown (so they
+        are retried) unless ``include_errors`` is set."""
+        ids = list(dict.fromkeys(ext_ids))
+        found: set[str] = set()
+        for i in range(0, len(ids), 500):
+            chunk = ids[i : i + 500]
+            marks = ",".join("?" * len(chunk))
+            sql = f"SELECT ext_id FROM filings WHERE source = ? AND ext_id IN ({marks})"
+            if not include_errors:
+                sql += f" AND disposition != '{ERROR}'"
+            found.update(r[0] for r in self.conn.execute(sql, (source, *chunk)))
+        return found
+
+    def save_filing(self, filing: Filing) -> tuple[int, bool]:
+        """Insert a filing and its rows atomically. Returns ``(id, created)``.
+
+        Idempotent: an existing ``(source, ext_id)`` is left untouched and ``created`` is False,
+        except when the stored copy is an ERROR placeholder, which is replaced (a successful retry).
+        """
+        if filing.source not in SOURCES or filing.source == SRC_POLYMARKET:
+            raise ValueError(f"save_filing: unsupported source {filing.source!r}")
+        with self.tx() as conn:
+            existing = conn.execute(
+                "SELECT id, disposition FROM filings WHERE source = ? AND ext_id = ?",
+                (filing.source, filing.ext_id),
+            ).fetchone()
+            if existing is not None:
+                if existing["disposition"] != ERROR or filing.disposition == ERROR:
+                    return int(existing["id"]), False
+                conn.execute("DELETE FROM filings WHERE id = ?", (existing["id"],))
+            rows = filing.transactions
+            cur = conn.execute(
+                "INSERT INTO filings(source, ext_id, url, actor, actor_id, subject, subject_name, form_type, "
+                "published_at, observed_at, disposition, kill_reason, is_backfill, n_rows, n_kept, payload) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    filing.source,
+                    filing.ext_id,
+                    filing.url,
+                    filing.actor,
+                    filing.actor_id,
+                    filing.subject,
+                    filing.subject_name,
+                    filing.form_type,
+                    filing.published_at,
+                    _now(),
+                    filing.disposition,
+                    filing.kill_reason,
+                    int(filing.is_backfill),
+                    len(rows),
+                    sum(1 for t in rows if t.disposition == KEPT),
+                    _dumps(filing.payload),
+                ),
+            )
+            filing_id = int(cur.lastrowid)
+            conn.executemany(
+                "INSERT INTO transactions(filing_id, source, seq, tx_code, direction, disposition, kill_reason, "
+                "actor, actor_id, actor_role, ticker, issuer_cik, asset_name, asset_type, tx_date, shares, price, "
+                "value, amount_min, amount_max, owner, details) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                [
+                    (
+                        filing_id,
+                        filing.source,
+                        t.seq,
+                        t.tx_code,
+                        t.direction,
+                        t.disposition,
+                        t.kill_reason,
+                        t.actor,
+                        t.actor_id,
+                        t.actor_role,
+                        t.ticker.upper() if t.ticker else None,
+                        t.details.get("issuer_cik"),
+                        t.asset_name,
+                        t.asset_type,
+                        t.tx_date,
+                        t.shares,
+                        t.price,
+                        t.value,
+                        t.amount_min,
+                        t.amount_max,
+                        t.owner,
+                        _dumps(t.details),
+                    )
+                    for t in rows
+                ],
+            )
+            return filing_id, True
+
+    def get_filing(self, filing_id: int) -> dict[str, Any] | None:
+        return self.query_one("SELECT * FROM filings WHERE id = ?", (filing_id,))
+
+    def find_filing(self, source: str, ext_id: str) -> dict[str, Any] | None:
+        return self.query_one("SELECT * FROM filings WHERE source = ? AND ext_id = ?", (source, ext_id))
+
+    def filing_rows(self, filing_id: int) -> list[dict[str, Any]]:
+        return self.query("SELECT * FROM transactions WHERE filing_id = ? ORDER BY seq", (filing_id,))
+
+    def recent_filings(
+        self,
+        *,
+        source: str | None = None,
+        disposition: str | None = None,
+        since: str | None = None,
+        limit: int = 100,
+        include_backfill: bool = True,
+    ) -> list[dict[str, Any]]:
+        where, params = ["1=1"], []
+        if source:
+            where.append("source = ?")
+            params.append(source)
+        if disposition:
+            where.append("disposition = ?")
+            params.append(disposition)
+        if since:
+            where.append("observed_at >= ?")
+            params.append(since)
+        if not include_backfill:
+            where.append("is_backfill = 0")
+        params.append(int(limit))
+        return self.query(
+            f"SELECT * FROM filings WHERE {' AND '.join(where)} "
+            "ORDER BY COALESCE(published_at, observed_at) DESC, id DESC LIMIT ?",
+            params,
+        )
+
+    def kept_rows(
+        self,
+        *,
+        source: str | Sequence[str] | None = None,
+        ticker: str | None = None,
+        issuer_cik: str | None = None,
+        direction: str | None = None,
+        since_date: str | None = None,
+        until_date: str | None = None,
+        limit: int = 2000,
+    ) -> list[dict[str, Any]]:
+        """Rows that survived a hard filter, joined with their filing. The basis of every cluster and
+        cross-source check. ``since_date`` / ``until_date`` bound the *transaction* date (inclusive)."""
+        where, params = ["t.disposition = ?"], [KEPT]
+        if source:
+            sources = [source] if isinstance(source, str) else list(source)
+            where.append(f"t.source IN ({','.join('?' * len(sources))})")
+            params.extend(sources)
+        if ticker and issuer_cik:
+            where.append("(t.ticker = ? OR t.issuer_cik = ?)")
+            params.extend([ticker.upper(), issuer_cik])
+        elif ticker:
+            where.append("t.ticker = ?")
+            params.append(ticker.upper())
+        elif issuer_cik:
+            where.append("t.issuer_cik = ?")
+            params.append(issuer_cik)
+        if direction:
+            where.append("t.direction = ?")
+            params.append(direction)
+        if since_date:
+            where.append("t.tx_date >= ?")
+            params.append(since_date)
+        if until_date:
+            where.append("t.tx_date <= ?")
+            params.append(until_date)
+        params.append(int(limit))
+        return self.query(
+            "SELECT t.*, f.ext_id AS filing_ext_id, f.url AS filing_url, f.published_at AS published_at, "
+            "f.form_type AS form_type, f.subject_name AS subject_name, f.is_backfill AS is_backfill "
+            f"FROM transactions t JOIN filings f ON f.id = t.filing_id WHERE {' AND '.join(where)} "
+            "ORDER BY t.tx_date DESC, t.id DESC LIMIT ?",
+            params,
+        )
+
+    # -- whales ----------------------------------------------------------------------------------
+    def replace_tracked_whales(self, whales: Sequence[dict[str, Any]]) -> None:
+        """Set the tracked wallet list (``address``, ``rank``, optional ``name``/``pnl``/``volume``/``details``).
+        Wallets that dropped off the list are kept for history but marked untracked."""
+        now = _now()
+        with self.tx() as conn:
+            conn.execute("UPDATE whales SET tracked = 0")
+            for w in whales:
+                conn.execute(
+                    "INSERT INTO whales(address, rank, name, pnl, volume, tracked, first_seen, updated_at, details) "
+                    "VALUES(?,?,?,?,?,1,?,?,?) ON CONFLICT(address) DO UPDATE SET rank = excluded.rank, "
+                    "name = excluded.name, pnl = excluded.pnl, volume = excluded.volume, tracked = 1, "
+                    "updated_at = excluded.updated_at, details = excluded.details",
+                    (
+                        str(w["address"]).lower(),
+                        int(w["rank"]),
+                        w.get("name"),
+                        w.get("pnl"),
+                        w.get("volume"),
+                        now,
+                        now,
+                        _dumps(w.get("details") or {}),
+                    ),
+                )
+
+    def tracked_whales(self) -> list[dict[str, Any]]:
+        return self.query("SELECT * FROM whales WHERE tracked = 1 ORDER BY rank")
+
+    def whale(self, address: str) -> dict[str, Any] | None:
+        return self.query_one("SELECT * FROM whales WHERE address = ?", (address.lower(),))
+
+    def save_whale_trades(self, trades: Sequence[dict[str, Any]]) -> list[int]:
+        """Insert fills, ignoring ones already stored (by ``ext_id``). Returns the ids of new rows.
+
+        Required keys: ext_id, address, condition_id, side, traded_at, disposition. Optional: token_id,
+        outcome, outcome_index, size, price, usd, tx_hash, market_slug, event_slug, title, kill_reason,
+        is_backfill, details.
+        """
+        now = _now()
+        new_ids: list[int] = []
+        with self.tx() as conn:
+            for t in trades:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO whale_trades(ext_id, address, condition_id, token_id, outcome, "
+                    "outcome_index, side, size, price, usd, traded_at, observed_at, tx_hash, market_slug, "
+                    "event_slug, title, disposition, kill_reason, is_backfill, details) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        t["ext_id"],
+                        str(t["address"]).lower(),
+                        t["condition_id"],
+                        t.get("token_id"),
+                        t.get("outcome"),
+                        t.get("outcome_index"),
+                        str(t["side"]).upper(),
+                        t.get("size"),
+                        t.get("price"),
+                        t.get("usd"),
+                        t["traded_at"],
+                        now,
+                        t.get("tx_hash"),
+                        t.get("market_slug"),
+                        t.get("event_slug"),
+                        t.get("title"),
+                        t["disposition"],
+                        t.get("kill_reason"),
+                        int(bool(t.get("is_backfill"))),
+                        _dumps(t.get("details") or {}),
+                    ),
+                )
+                if cur.rowcount:
+                    new_ids.append(int(cur.lastrowid))
+        return new_ids
+
+    def whale_trades(
+        self,
+        *,
+        since: str | None = None,
+        until: str | None = None,
+        condition_id: str | None = None,
+        outcome_index: int | None = None,
+        side: str | None = None,
+        address: str | None = None,
+        limit: int = 5000,
+    ) -> list[dict[str, Any]]:
+        where, params = ["1=1"], []
+        if since:
+            where.append("traded_at >= ?")
+            params.append(since)
+        if until:
+            where.append("traded_at <= ?")
+            params.append(until)
+        if condition_id:
+            where.append("condition_id = ?")
+            params.append(condition_id)
+        if outcome_index is not None:
+            where.append("outcome_index = ?")
+            params.append(outcome_index)
+        if side:
+            where.append("side = ?")
+            params.append(side.upper())
+        if address:
+            where.append("address = ?")
+            params.append(address.lower())
+        params.append(int(limit))
+        return self.query(
+            f"SELECT * FROM whale_trades WHERE {' AND '.join(where)} ORDER BY traded_at DESC, id DESC LIMIT ?",
+            params,
+        )
+
+    def set_whale_trade_disposition(
+        self, ids: Sequence[int], disposition: str, kill_reason: str | None
+    ) -> None:
+        if not ids:
+            return
+        with self.tx() as conn:
+            conn.executemany(
+                "UPDATE whale_trades SET disposition = ?, kill_reason = ? WHERE id = ?",
+                [(disposition, kill_reason, int(i)) for i in ids],
+            )
+
+    # -- signals ---------------------------------------------------------------------------------
+    def upsert_signal(self, signal: Signal) -> tuple[int, bool]:
+        """Insert a signal, or refresh the facts of an existing one with the same ``(kind, key)``.
+
+        A refreshed signal keeps its score and status but is flagged for re-scoring. Returns
+        ``(id, created)``.
+        """
+        now = _now()
+        with self.tx() as conn:
+            existing = conn.execute(
+                "SELECT id FROM signals WHERE kind = ? AND key = ?", (signal.kind, signal.key)
+            ).fetchone()
+            values = (
+                signal.bot,
+                signal.subject,
+                signal.subject_name,
+                signal.actor,
+                signal.actor_role,
+                signal.direction,
+                signal.amount_usd,
+                signal.amount_min,
+                signal.amount_max,
+                signal.quantity,
+                signal.entry_price,
+                signal.event_time,
+                signal.published_at,
+                signal.official_url,
+                int(signal.is_backfill),
+                _dumps(signal.filing_ids),
+                _dumps(signal.details),
+            )
+            if existing is None:
+                cur = conn.execute(
+                    "INSERT INTO signals(kind, key, bot, subject, subject_name, actor, actor_role, direction, "
+                    "amount_usd, amount_min, amount_max, quantity, entry_price, event_time, published_at, "
+                    "official_url, is_backfill, filing_ids, details, created_at, updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (signal.kind, signal.key, *values, now, now),
+                )
+                return int(cur.lastrowid), True
+            conn.execute(
+                "UPDATE signals SET bot=?, subject=?, subject_name=?, actor=?, actor_role=?, direction=?, "
+                "amount_usd=?, amount_min=?, amount_max=?, quantity=?, entry_price=?, event_time=?, "
+                "published_at=?, official_url=?, is_backfill=?, filing_ids=?, details=?, updated_at=?, rescore=1 "
+                "WHERE id=?",
+                (*values, now, existing["id"]),
+            )
+            return int(existing["id"]), False
+
+    def get_signal(self, signal_id: int) -> dict[str, Any] | None:
+        return self.query_one("SELECT * FROM signals WHERE id = ?", (signal_id,))
+
+    def find_signal(self, kind: str, key: str) -> dict[str, Any] | None:
+        return self.query_one("SELECT * FROM signals WHERE kind = ? AND key = ?", (kind, key))
+
+    def signals(
+        self,
+        *,
+        status: str | Sequence[str] | None = None,
+        kind: str | None = None,
+        subject: str | None = None,
+        since: str | None = None,
+        include_backfill: bool = True,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        where, params = ["1=1"], []
+        if status:
+            statuses = [status] if isinstance(status, str) else list(status)
+            where.append(f"status IN ({','.join('?' * len(statuses))})")
+            params.extend(statuses)
+        if kind:
+            where.append("kind = ?")
+            params.append(kind)
+        if subject:
+            where.append("subject = ?")
+            params.append(subject)
+        if since:
+            where.append("created_at >= ?")
+            params.append(since)
+        if not include_backfill:
+            where.append("is_backfill = 0")
+        params.append(int(limit))
+        return self.query(
+            f"SELECT * FROM signals WHERE {' AND '.join(where)} "
+            "ORDER BY COALESCE(published_at, created_at) DESC, id DESC LIMIT ?",
+            params,
+        )
+
+    def signals_to_score(self, limit: int = 500) -> list[dict[str, Any]]:
+        """New signals, plus ones whose evidence changed since they were scored (oldest first)."""
+        return self.query(
+            "SELECT * FROM signals WHERE status = ? OR rescore = 1 ORDER BY id LIMIT ?", (SIG_NEW, int(limit))
+        )
+
+    def mark_rescore(
+        self, kind: str, subject: str, *, since: str | None = None, exclude_id: int | None = None
+    ) -> int:
+        """Flag earlier signals on the same subject for re-scoring (their cluster context changed)."""
+        sql = "UPDATE signals SET rescore = 1 WHERE kind = ? AND subject = ?"
+        params: list[Any] = [kind, subject]
+        if since:
+            sql += " AND COALESCE(published_at, created_at) >= ?"
+            params.append(since)
+        if exclude_id is not None:
+            sql += " AND id != ?"
+            params.append(exclude_id)
+        return self.execute(sql, params)
+
+    def save_score(
+        self, signal_id: int, score: Score, *, status: str, kill_reason: str | None = None
+    ) -> None:
+        if status not in SIGNAL_STATUSES:
+            raise ValueError(f"unknown signal status {status!r}")
+        self.execute(
+            "UPDATE signals SET score = ?, score_detail = ?, scored_at = ?, status = ?, kill_reason = ?, rescore = 0 "
+            "WHERE id = ?",
+            (score.total, _dumps(score.to_dict()), _now(), status, kill_reason, signal_id),
+        )
+
+    def set_signal_status(self, signal_id: int, status: str, kill_reason: str | None = None) -> None:
+        if status not in SIGNAL_STATUSES:
+            raise ValueError(f"unknown signal status {status!r}")
+        self.execute(
+            "UPDATE signals SET status = ?, kill_reason = ? WHERE id = ?", (status, kill_reason, signal_id)
+        )
+
+    # -- alerts ----------------------------------------------------------------------------------
+    def create_alert(
+        self, signal_id: int, *, kind: str, subject: str, score: float, brief: str
+    ) -> tuple[int, bool]:
+        """One alert per signal. Returns ``(id, created)``; marks the signal briefed."""
+        with self.tx() as conn:
+            existing = conn.execute("SELECT id FROM alerts WHERE signal_id = ?", (signal_id,)).fetchone()
+            if existing is not None:
+                return int(existing["id"]), False
+            cur = conn.execute(
+                "INSERT INTO alerts(signal_id, kind, subject, score, brief, created_at) VALUES(?,?,?,?,?,?)",
+                (signal_id, kind, subject, score, brief, _now()),
+            )
+            conn.execute("UPDATE signals SET status = ? WHERE id = ?", (SIG_BRIEFED, signal_id))
+            return int(cur.lastrowid), True
+
+    def pending_alerts(self, max_attempts: int = 8) -> list[dict[str, Any]]:
+        return self.query(
+            "SELECT * FROM alerts WHERE delivered_at IS NULL AND attempts < ? ORDER BY id",
+            (int(max_attempts),),
+        )
+
+    def mark_alert_delivered(self, alert_id: int, channel: str) -> None:
+        now = _now()
+        self.execute(
+            "UPDATE alerts SET delivered_at = ?, channel = ?, delivery_error = NULL, attempts = attempts + 1, "
+            "last_attempt_at = ? WHERE id = ?",
+            (now, channel, now, alert_id),
+        )
+
+    def mark_alert_failed(self, alert_id: int, error: str) -> None:
+        self.execute(
+            "UPDATE alerts SET delivery_error = ?, attempts = attempts + 1, last_attempt_at = ? WHERE id = ?",
+            (error[:500], _now(), alert_id),
+        )
+
+    def recent_alerts(self, *, since: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        where, params = ["1=1"], []
+        if since:
+            where.append("a.created_at >= ?")
+            params.append(since)
+        params.append(int(limit))
+        rows = self.query(
+            "SELECT a.*, s.subject_name, s.actor, s.actor_role, s.direction, s.amount_usd, s.amount_min, "
+            "s.amount_max, s.quantity, s.entry_price, s.event_time, s.published_at, s.official_url, "
+            "s.score_detail, s.details, s.bot "
+            f"FROM alerts a JOIN signals s ON s.id = a.signal_id WHERE {' AND '.join(where)} "
+            "ORDER BY a.id DESC LIMIT ?",
+            params,
+        )
+        return rows
+
+    def last_alert_for_subject(
+        self, kind: str, subject: str, *, since: str | None = None
+    ) -> dict[str, Any] | None:
+        sql = "SELECT * FROM alerts WHERE kind = ? AND subject = ?"
+        params: list[Any] = [kind, subject]
+        if since:
+            sql += " AND created_at >= ?"
+            params.append(since)
+        return self.query_one(sql + " ORDER BY id DESC LIMIT 1", params)
+
+    # -- bot runs --------------------------------------------------------------------------------
+    def start_run(self, bot: str) -> int:
+        with self.tx() as conn:
+            return int(
+                conn.execute("INSERT INTO bot_runs(bot, started_at) VALUES(?, ?)", (bot, _now())).lastrowid
+            )
+
+    def finish_run(self, run_id: int, stats: RunStats, *, ok: bool, error: str | None = None) -> None:
+        note = stats.note
+        if stats.kill_reasons:
+            top = sorted(stats.kill_reasons.items(), key=lambda kv: -kv[1])[:4]
+            extra = ", ".join(f"{k}={v}" for k, v in top)
+            note = f"{note} [{extra}]".strip()
+        self.execute(
+            "UPDATE bot_runs SET finished_at = ?, ok = ?, scanned = ?, kept = ?, killed = ?, unparsed = ?, "
+            "errors = ?, signals = ?, requests = ?, note = ?, error = ? WHERE id = ?",
+            (
+                _now(),
+                int(ok),
+                stats.scanned,
+                stats.kept,
+                stats.killed,
+                stats.unparsed,
+                stats.errors,
+                stats.signals,
+                stats.requests,
+                note[:500],
+                (error or "")[:1000] or None,
+                run_id,
+            ),
+        )
+
+    def bot_status(self, since: str | None = None) -> dict[str, dict[str, Any]]:
+        """Per bot: the latest run, the latest successful run, and totals since ``since``."""
+        out: dict[str, dict[str, Any]] = {}
+        for row in self.query(
+            "SELECT r.* FROM bot_runs r JOIN (SELECT bot, MAX(id) AS id FROM bot_runs GROUP BY bot) m ON m.id = r.id"
+        ):
+            out[row["bot"]] = {"last_run": row, "last_ok": None, "totals": {}}
+        for row in self.query(
+            "SELECT r.* FROM bot_runs r JOIN (SELECT bot, MAX(id) AS id FROM bot_runs WHERE ok = 1 GROUP BY bot) m "
+            "ON m.id = r.id"
+        ):
+            out.setdefault(row["bot"], {"last_run": None, "last_ok": None, "totals": {}})["last_ok"] = row
+        where, params = "finished_at IS NOT NULL", []
+        if since:
+            where += " AND started_at >= ?"
+            params.append(since)
+        for row in self.query(
+            "SELECT bot, COUNT(*) AS runs, SUM(ok = 0) AS failed, SUM(scanned) AS scanned, SUM(kept) AS kept, "
+            "SUM(killed) AS killed, SUM(unparsed) AS unparsed, SUM(errors) AS errors, SUM(signals) AS signals, "
+            f"SUM(requests) AS requests FROM bot_runs WHERE {where} GROUP BY bot",
+            params,
+        ):
+            bot = row.pop("bot")
+            out.setdefault(bot, {"last_run": None, "last_ok": None, "totals": {}})["totals"] = row
+        return out
+
+    # -- reference data --------------------------------------------------------------------------
+    def get_entity(self, ticker: str) -> dict[str, Any] | None:
+        return self.query_one("SELECT * FROM entities WHERE ticker = ?", (ticker.upper(),))
+
+    def entity_by_cik(self, cik: str) -> dict[str, Any] | None:
+        return self.query_one("SELECT * FROM entities WHERE cik = ? ORDER BY ticker LIMIT 1", (cik,))
+
+    def put_entities(self, entities: Sequence[dict[str, Any]]) -> None:
+        """Upsert issuer facts keyed by ticker. Missing keys leave existing values in place."""
+        now = _now()
+        with self.tx() as conn:
+            for e in entities:
+                conn.execute(
+                    "INSERT INTO entities(ticker, cik, name, sic, sic_description, sector, exchange, updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(ticker) DO UPDATE SET "
+                    "cik = COALESCE(excluded.cik, entities.cik), name = COALESCE(excluded.name, entities.name), "
+                    "sic = COALESCE(excluded.sic, entities.sic), "
+                    "sic_description = COALESCE(excluded.sic_description, entities.sic_description), "
+                    "sector = COALESCE(excluded.sector, entities.sector), "
+                    "exchange = COALESCE(excluded.exchange, entities.exchange), updated_at = excluded.updated_at",
+                    (
+                        str(e["ticker"]).upper(),
+                        e.get("cik"),
+                        e.get("name"),
+                        e.get("sic"),
+                        e.get("sic_description"),
+                        e.get("sector"),
+                        e.get("exchange"),
+                        now,
+                    ),
+                )
+
+    def entity_count(self) -> int:
+        return int(self.scalar("SELECT COUNT(*) FROM entities") or 0)
+
+    def replace_members(self, members: Sequence[dict[str, Any]]) -> None:
+        """Replace the roster (``bioguide``, ``name``, ``chamber``, ``state``, ``district``, ``party``,
+        ``committees`` list, ``details`` dict)."""
+        now = _now()
+        with self.tx() as conn:
+            conn.execute("DELETE FROM members")
+            conn.executemany(
+                "INSERT INTO members(bioguide, name, chamber, state, district, party, committees, details, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                [
+                    (
+                        m["bioguide"],
+                        m["name"],
+                        m["chamber"],
+                        m.get("state"),
+                        None if m.get("district") is None else str(m.get("district")),
+                        m.get("party"),
+                        _dumps(m.get("committees") or []),
+                        _dumps(m.get("details") or {}),
+                        now,
+                    )
+                    for m in members
+                ],
+            )
+
+    def get_member(self, bioguide: str) -> dict[str, Any] | None:
+        return self.query_one("SELECT * FROM members WHERE bioguide = ?", (bioguide,))
+
+    def all_members(self) -> list[dict[str, Any]]:
+        return self.query("SELECT * FROM members ORDER BY chamber, state, name")
+
+    # -- paper ledger ----------------------------------------------------------------------------
+    def create_paper_position(
+        self, alert_id: int, *, venue: str, instrument: str, label: str, stake_usd: float, note: str = ""
+    ) -> tuple[int, bool]:
+        with self.tx() as conn:
+            existing = conn.execute(
+                "SELECT id FROM paper_positions WHERE alert_id = ?", (alert_id,)
+            ).fetchone()
+            if existing is not None:
+                return int(existing["id"]), False
+            cur = conn.execute(
+                "INSERT INTO paper_positions(alert_id, venue, instrument, label, stake_usd, note, created_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (alert_id, venue, instrument, label, stake_usd, note, _now()),
+            )
+            return int(cur.lastrowid), True
+
+    def update_paper_position(self, position_id: int, **fields: Any) -> None:
+        allowed = {
+            "status", "entry_price", "entry_at", "quantity", "last_price", "last_at", "exit_price", "exit_at",
+            "benchmark_entry", "benchmark_last", "note",
+        }  # fmt: skip
+        unknown = set(fields) - allowed
+        if unknown:
+            raise ValueError(f"unknown paper position fields: {sorted(unknown)}")
+        if not fields:
+            return
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        self.execute(f"UPDATE paper_positions SET {cols} WHERE id = ?", (*fields.values(), position_id))
+
+    def paper_positions(
+        self, status: str | Sequence[str] | None = None, limit: int = 500
+    ) -> list[dict[str, Any]]:
+        where, params = "1=1", []
+        if status:
+            statuses = [status] if isinstance(status, str) else list(status)
+            where = f"p.status IN ({','.join('?' * len(statuses))})"
+            params.extend(statuses)
+        params.append(int(limit))
+        return self.query(
+            "SELECT p.*, a.kind, a.subject, a.score, a.created_at AS alerted_at FROM paper_positions p "
+            f"JOIN alerts a ON a.id = p.alert_id WHERE {where} ORDER BY p.id DESC LIMIT ?",
+            params,
+        )
+
+    # -- the funnel ------------------------------------------------------------------------------
+    def funnel(self, since: str | None = None, *, include_backfill: bool = False) -> dict[str, Any]:
+        """The terminal's headline numbers, computed from stored records (never estimated).
+
+        ``scanned`` counts official records examined: filings for SEC/House/Senate, fills for the
+        whale feed. ``noise_killed_pct`` is killed / scanned. ``since`` filters on when the record
+        was first observed by this installation.
+        """
+        f_where, w_where, s_where, a_where = ["1=1"], ["1=1"], ["1=1"], ["1=1"]
+        f_params: list[Any] = []
+        w_params: list[Any] = []
+        s_params: list[Any] = []
+        a_params: list[Any] = []
+        if since:
+            f_where.append("observed_at >= ?")
+            f_params.append(since)
+            w_where.append("observed_at >= ?")
+            w_params.append(since)
+            s_where.append("created_at >= ?")
+            s_params.append(since)
+            a_where.append("created_at >= ?")
+            a_params.append(since)
+        if not include_backfill:
+            f_where.append("is_backfill = 0")
+            w_where.append("is_backfill = 0")
+            s_where.append("is_backfill = 0")
+
+        by_source: dict[str, dict[str, Any]] = {
+            s: {"scanned": 0, KEPT: 0, KILLED: 0, UNPARSED: 0, ERROR: 0, "reasons": {}} for s in SOURCES
+        }
+        for row in self.conn.execute(
+            f"SELECT source, disposition, kill_reason, COUNT(*) AS n FROM filings WHERE {' AND '.join(f_where)} "
+            "GROUP BY source, disposition, kill_reason",
+            f_params,
+        ):
+            bucket = by_source.setdefault(
+                row["source"], {"scanned": 0, KEPT: 0, KILLED: 0, UNPARSED: 0, ERROR: 0, "reasons": {}}
+            )
+            bucket["scanned"] += row["n"]
+            bucket[row["disposition"]] = bucket.get(row["disposition"], 0) + row["n"]
+            if row["disposition"] in (KILLED, UNPARSED) and row["kill_reason"]:
+                bucket["reasons"][row["kill_reason"]] = (
+                    bucket["reasons"].get(row["kill_reason"], 0) + row["n"]
+                )
+        pm = by_source[SRC_POLYMARKET]
+        for row in self.conn.execute(
+            f"SELECT disposition, kill_reason, COUNT(*) AS n FROM whale_trades WHERE {' AND '.join(w_where)} "
+            "GROUP BY disposition, kill_reason",
+            w_params,
+        ):
+            pm["scanned"] += row["n"]
+            pm[row["disposition"]] = pm.get(row["disposition"], 0) + row["n"]
+            if row["disposition"] == KILLED and row["kill_reason"]:
+                pm["reasons"][row["kill_reason"]] = pm["reasons"].get(row["kill_reason"], 0) + row["n"]
+
+        signals = {status: 0 for status in SIGNAL_STATUSES}
+        signal_kinds: dict[str, dict[str, int]] = {}
+        for row in self.conn.execute(
+            f"SELECT kind, status, COUNT(*) AS n FROM signals WHERE {' AND '.join(s_where)} GROUP BY kind, status",
+            s_params,
+        ):
+            signals[row["status"]] = signals.get(row["status"], 0) + row["n"]
+            signal_kinds.setdefault(row["kind"], {})[row["status"]] = row["n"]
+        alerts = self.conn.execute(
+            f"SELECT COUNT(*) AS total, SUM(delivered_at IS NOT NULL) AS delivered FROM alerts WHERE {' AND '.join(a_where)}",
+            a_params,
+        ).fetchone()
+
+        scanned = sum(b["scanned"] for b in by_source.values())
+        killed = sum(b[KILLED] for b in by_source.values())
+        kept = sum(b[KEPT] for b in by_source.values())
+        reasons: dict[str, int] = {}
+        for b in by_source.values():
+            for code, n in b["reasons"].items():
+                reasons[code] = reasons.get(code, 0) + n
+        return {
+            "since": since,
+            "scanned": scanned,
+            "killed": killed,
+            "kept": kept,
+            "unparsed": sum(b[UNPARSED] for b in by_source.values()),
+            "errors": sum(b[ERROR] for b in by_source.values()),
+            "noise_killed_pct": round(100.0 * killed / scanned, 1) if scanned else None,
+            "by_source": by_source,
+            "kill_reasons": dict(sorted(reasons.items(), key=lambda kv: -kv[1])),
+            "signals": {"total": sum(signals.values()), **signals},
+            "signals_by_kind": signal_kinds,
+            "alerts": {"total": int(alerts["total"] or 0), "delivered": int(alerts["delivered"] or 0)},
+        }
+
+    def history_counts(self) -> dict[str, Any]:
+        """Older records loaded as context (``is_backfill``): stored and shown, but never counted
+        in the funnel and never alerted."""
+        by_source = {s: 0 for s in SOURCES}
+        for row in self.conn.execute(
+            "SELECT source, COUNT(*) AS n FROM filings WHERE is_backfill = 1 GROUP BY source"
+        ):
+            by_source[row["source"]] = by_source.get(row["source"], 0) + row["n"]
+        by_source[SRC_POLYMARKET] += int(
+            self.scalar("SELECT COUNT(*) FROM whale_trades WHERE is_backfill = 1") or 0
+        )
+        return {
+            "records": sum(by_source.values()),
+            "by_source": by_source,
+            "signals": int(self.scalar("SELECT COUNT(*) FROM signals WHERE is_backfill = 1") or 0),
+        }
+
+    def lag_stats(self, source: str, since: str | None = None) -> dict[str, Any] | None:
+        """Disclosure lag for a source: days from transaction date to official publication."""
+        sql = (
+            "SELECT CAST(julianday(substr(f.published_at, 1, 10)) - julianday(t.tx_date) AS INTEGER) AS lag "
+            "FROM transactions t JOIN filings f ON f.id = t.filing_id "
+            "WHERE t.source = ? AND t.tx_date IS NOT NULL AND f.published_at IS NOT NULL"
+        )
+        params: list[Any] = [source]
+        if since:
+            sql += " AND f.published_at >= ?"
+            params.append(since)
+        lags = sorted(r[0] for r in self.conn.execute(sql, params) if r[0] is not None and r[0] >= 0)
+        if not lags:
+            return None
+        n = len(lags)
+
+        def pct(p: float) -> int:
+            return lags[min(n - 1, int(round(p * (n - 1))))]
+
+        return {
+            "n": n,
+            "min": lags[0],
+            "median": pct(0.5),
+            "mean": round(sum(lags) / n, 1),
+            "p90": pct(0.9),
+            "max": lags[-1],
+        }

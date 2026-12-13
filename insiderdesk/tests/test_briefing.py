@@ -1,0 +1,170 @@
+"""The five-line brief: exact size, entry price, the official link, and nothing that can ping or
+break a Discord channel."""
+
+from __future__ import annotations
+
+import pytest
+
+from factories import ARMED_SERVICES_MATCH, as_row, congress_signal, insider_signal, wallet, whale_signal
+from insiderdesk.briefing import (
+    MAX_BRIEF,
+    MAX_LINE,
+    amount_range,
+    build_brief,
+    duration,
+    esc,
+    plain,
+    short_address,
+)
+from insiderdesk.models import DIR_SELL
+from insiderdesk.scoring import load_rubric, score_signal
+from insiderdesk.scoring.evidence import ClusterMember, Evidence
+
+
+def scored(signal, evidence: Evidence | None = None, **overrides):
+    rubric = load_rubric()
+    row = as_row(signal, **overrides)
+    score = score_signal(row, evidence or Evidence(), rubric)
+    detail = score.to_dict()
+    if evidence is not None:
+        detail["evidence"] = {
+            "cluster": [m.to_dict() for m in evidence.cluster],
+            "cluster_window_days": evidence.cluster_window_days,
+        }
+    row.update(score=score.total, score_detail=detail)
+    return row
+
+
+def test_insider_brief_is_five_lines_with_size_price_and_filing_link():
+    lines = build_brief(scored(insider_signal(amount=1_234_500, shares=15_000))).split("\n")
+    assert len(lines) == 5
+    assert lines[0] == "**INSIDER BUY · ACME** - Acme Robotics Inc · score **85**/100"
+    assert lines[1] == "WHO: Vance Eleanor R. (CEO)"
+    assert lines[2] == "SIZE: $1,234,500 - 15,000 sh @ $82.30 avg (open market, code P)"
+    assert lines[3].startswith(
+        "WHY: +25 buyer is CEO; +20 $1.23M paid ($1.00M+ tier); +5 filed within the 2 business days allowed"
+    )
+    assert lines[3].endswith("| traded 2026-12-09, filed 2026-12-10 16:05 ET (1 business day after)")
+    assert (
+        lines[4]
+        == "FILING: <https://www.sec.gov/Archives/edgar/data/999001/000099900126000010/0000999001-26-000010-index.htm>"
+    )
+
+
+def test_insider_brief_mentions_the_cluster_and_the_stake():
+    evidence = Evidence(
+        cluster=[
+            ClusterMember(f"000170000{i}", f"Insider {i}", "Director", 300_000.0, "2026-12-09", "2026-12-09")
+            for i in range(3)
+        ],
+        cluster_window_days=14,
+    )
+    lines = build_brief(scored(insider_signal(holding_increase_pct=42.4), evidence)).split("\n")
+    assert lines[1].endswith("one of 3 insiders buying within 14 days")
+    assert lines[2].endswith("; holding +42%")
+    new = build_brief(scored(insider_signal(new_position=True))).split("\n")
+    assert new[2].endswith("; new position")
+
+
+def test_congress_brief_says_what_a_ptr_does_not_disclose():
+    lines = build_brief(scored(congress_signal(committee_match=ARMED_SERVICES_MATCH))).split("\n")
+    assert len(lines) == 5
+    assert lines[0] == "**CONGRESS BUY · ACME** - Acme Robotics Inc · score **80**/100"
+    assert (
+        lines[1]
+        == "WHO: Hon. Dana Whitfield (Rep. TX-07 (R)) - House Armed Services, jurisdiction over defense; owner: self"
+    )
+    assert lines[2] == "SIZE: $100,001 - $250,000 (range as disclosed); entry price not disclosed in PTRs"
+    assert lines[3].endswith("| traded 2026-12-03, disclosed 2026-12-08 (5 days after)")
+    assert lines[4] == "FILING: <https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20039001.pdf>"
+
+
+def test_congress_brief_with_reference_price_and_sale():
+    ref = {"date": "2026-12-03", "close": 100.0, "last": 104.5, "source": "yahoo"}
+    lines = build_brief(
+        scored(congress_signal(direction=DIR_SELL, ref_price=ref, asset_type="option"))
+    ).split("\n")
+    assert lines[0].startswith("**CONGRESS SELL · ACME**")
+    assert "entry ref $100.00 close on 2026-12-03, last $104.50 (+4.5%)" in lines[2]
+    assert lines[2].endswith("; option")
+
+
+def test_whale_brief_lists_wallets_by_rank_and_links_the_chain():
+    wallets = [wallet(14, 35_000), wallet(3, 40_000, name="Theo4"), wallet(22, 30_000), wallet(41, 15_000)]
+    lines = build_brief(scored(whale_signal(wallets=wallets))).split("\n")
+    assert len(lines) == 5
+    assert lines[0] == "**WHALE CLUSTER · BUY Yes** - Will the Fed cut rates in January? · score **86**/100"
+    assert (
+        lines[1]
+        == "WHO: 4 of the top-50 wallets in 4m 00s: #3 Theo4, #14 0x0000...000e, #22 0x0000...0016, #41 0x0000...0029"
+    )
+    assert lines[2] == "SIZE: $120,000 - 218,181.82 shares @ 0.550 avg; now 0.550 bid / 0.560 ask"
+    assert "first fill 2026-12-12 15:00:00 UTC, last 2026-12-12 15:04:00 UTC" in lines[3]
+    assert lines[4].startswith("VERIFY: <https://polygonscan.com/tx/0x")
+    assert lines[4].endswith("· market <https://polymarket.com/event/will-the-fed-cut-in-january>")
+
+
+def test_whale_brief_truncates_a_long_roster():
+    wallets = [wallet(i, 20_000) for i in range(1, 9)]
+    line = build_brief(scored(whale_signal(wallets=wallets))).split("\n")[1]
+    assert line.startswith("WHO: 8 of the top-50 wallets") and line.endswith("+3 more")
+
+
+def test_outside_text_cannot_ping_or_format():
+    hostile = whale_signal()
+    hostile.subject_name = "Will @everyone **panic** by [Friday](https://evil.example)?\nSecond line"
+    hostile.details["outcome"] = "`Yes`"
+    hostile.details["wallets"][0]["name"] = "<@&123456> ~~whale~~"
+    text = build_brief(scored(hostile))
+    assert len(text.split("\n")) == 5
+    assert "@everyone" not in text and "@\u200beveryone" in text
+    assert "\\*\\*panic\\*\\*" in text and "\\[Friday\\]" in text and "\\`Yes\\`" in text
+    assert (
+        "<@&123456>" not in text and "\\<@\u200b&123456>" in text
+    )  # a role mention is shown as text, not resolved
+    assert "https://evil.example" not in text  # outside text cannot plant a clickable link
+    assert "Will @everyone **panic** by [Friday](https://evil.example)? Second line" in plain(text)
+
+
+def test_brief_and_line_lengths_are_capped():
+    long = insider_signal()
+    long.subject_name = "A" * 900
+    long.actor = "B" * 900
+    text = build_brief(scored(long))
+    assert len(text) <= MAX_BRIEF
+    assert all(len(line) <= MAX_LINE for line in text.split("\n"))
+    assert text.split("\n")[0].endswith("...")
+
+
+def test_plain_strips_markup_only():
+    text = build_brief(scored(insider_signal()))
+    out = plain(text)
+    assert "**" not in out and "<https" not in out
+    assert "FILING: https://www.sec.gov/Archives/" in out
+
+
+def test_unknown_kind_has_no_brief():
+    with pytest.raises(ValueError, match="no brief format"):
+        build_brief({"kind": "ufo_sighting"})
+
+
+@pytest.mark.parametrize(
+    "low, high, text",
+    [
+        (None, None, "amount not disclosed"),
+        (1_001, 15_000, "$1,001 - $15,000"),
+        (50_000_001, None, "over $50,000,000"),
+        (1, None, "$1+"),
+    ],
+)
+def test_amount_range(low, high, text):
+    assert amount_range(low, high) == text
+
+
+def test_small_helpers():
+    assert esc(None) == "" and esc("a_b") == "a\\_b" and esc("x >= 1") == "x >= 1"
+    assert esc("<t:1700000000> <#123> <:kek:1>") == "\\<t:1700000000> \\<#123> \\<:kek:1>"
+    assert plain(esc("see <https://x.example/a>")) == "see <https://x.example/a>"
+    assert duration(None) == "n/a" and duration(59.6) == "1m 00s" and duration(42) == "42s"
+    assert short_address(None) == "?" and short_address("0xabc") == "0xabc"
+    assert short_address("0x" + "ab" * 20) == "0xabab...abab"
