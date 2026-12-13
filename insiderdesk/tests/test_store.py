@@ -296,6 +296,21 @@ def test_a_sent_alert_cannot_be_withdrawn_only_annotated(store: Store):
     assert store.alert_for_signal(sid)["status_reason"] is None
 
 
+def test_a_signal_that_has_its_alert_is_marked_briefed_again_not_left_waiting(store: Store):
+    """A signal set back to passed while its alert stands would otherwise wait for BRIEF for ever."""
+    sid, _ = store.upsert_signal(signal())
+    aid, _ = store.create_alert(sid, kind=KIND_INSIDER_BUY, subject="ACME", score=90.0, brief="b")
+    store.mark_alert_delivered(aid, "console")
+    store.set_signal_status(sid, SIG_PASSED)
+    assert store.create_alert(sid, kind=KIND_INSIDER_BUY, subject="ACME", score=91.0, brief="b2") == (
+        aid,
+        False,
+    )
+    assert store.get_signal(sid)["status"] == SIG_BRIEFED
+    alert = store.alert_for_signal(sid)
+    assert (alert["status"], alert["brief"]) == ("delivered", "b")
+
+
 def test_a_database_from_before_alert_statuses_is_brought_up_to_date(tmp_path):
     path = tmp_path / "old.db"
     old = sqlite3.connect(path)

@@ -38,15 +38,19 @@ cannot drift from the code.
    - the same subject was already briefed inside `alert_cooldown_hours` (24) and this signal is
      not at least `realert_min_gain` (10) points stronger, or another signal on the subject,
      passing now or waiting for BRIEF, scores higher (the earlier one on a tie): suppressed
-     (`duplicate_recent_alert`). A brief that was withdrawn or given up never went out, so it
-     holds nothing back: the signals it suppressed are scored again;
+     (`duplicate_recent_alert`). The cool-down is counted from when the signal was first
+     recorded, not from its latest scoring: a brief written up to 24 hours before the signal
+     arrived, or at any time since, holds it back. A brief that was withdrawn or given up never
+     went out, so it holds nothing back: the signals it suppressed are scored again;
    - otherwise it passes, and BRIEF writes the five-line message once and delivers it. Delivery is
      at-least-once: a post that timed out may have arrived and is sent again.
 5. **When new evidence arrives the signal is re-scored**, from either source: an insider purchase
    filed after a congressional buy of the same ticker sends that buy back to be scored, and the
    reverse. A re-score never briefs old news: a director's purchase that died alone stays killed
    once it is older than the age limit, but it still counts as cluster evidence, so two more
-   insiders filing later can pass on it.
+   insiders filing later can pass on it. Nor does a re-score brief a duplicate because the
+   cool-down has run out since it was held back: it stays suppressed unless it now beats the
+   brief by `realert_min_gain`.
 
 ## Insider buys (FORM 4 WATCH)
 

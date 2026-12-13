@@ -8,6 +8,7 @@ import { byId, fill, h, keepScroll, recordLink, setAttr, setText } from "../dom.
 import {
   DASH,
   duration,
+  etDate,
   etStamp,
   eventDate,
   humanize,
@@ -324,11 +325,13 @@ function killedBecause(sig, ctx, s, t) {
 }
 
 /** The age rule, told from the record's own times: when it became public, when the desk first saw
- * it and when it was last scored. The stored reason is shown below as it was recorded. */
+ * it and when it was last scored. A stamp that is only a date (00:00 that day) gets a day of slack,
+ * as CONVERGENCE gives it. The stored reason is shown below as it was recorded. */
 function staleText(sig, ctx, s) {
   const config = (ctx.overview && ctx.overview.config) || {};
   const limitHours = isNum(config.alert_max_age_hours) ? config.alert_max_age_hours : null;
   const details = sig.details && typeof sig.details === "object" ? sig.details : {};
+  const dated = !isText(details.visible_at) && details.published_precision === "date";
   const publicAt = parseTs(isText(details.visible_at) ? details.visible_at : sig.published_at);
   const seenAt = parseTs(sig.created_at);
   const scoredAt = parseTs(sig.scored_at);
@@ -337,17 +340,23 @@ function staleText(sig, ctx, s) {
     return `Killed under the alert age rule: it was already old news when CONVERGENCE first looked at it, so it is never briefed.${kept}`;
   }
   const seenAfter = Math.max(0, (seenAt.getTime() - publicAt.getTime()) / 1000);
-  const firstSight = `It became public ${etStamp(publicAt, { seconds: true })}; the desk first saw it ${duration(seenAfter)} later.`;
+  const since = dated ? "after the day it was filed began" : "after it became public";
+  const firstSight = dated
+    ? `It was filed on ${etDate(publicAt)}, a date with no time; the desk first saw it ${duration(seenAfter)} ${since}.`
+    : `It became public ${etStamp(publicAt, { seconds: true })}; the desk first saw it ${duration(seenAfter)} later.`;
   if (limitHours === null) return `${firstSight} It was killed under the alert age rule, so it is never briefed.${kept}`;
-  const limit = `${int(limitHours)}-hour`;
-  if (seenAfter > limitHours * 3600) {
-    return `${firstSight} That is past the ${limit} age limit for a brief, so it counts as old news and is never briefed.${kept}`;
+  const allowedHours = dated ? limitHours + 24 : limitHours;
+  const limit = dated
+    ? `${int(allowedHours)}-hour age limit for a brief (${int(limitHours)} hours, plus a day because the stamp is a date)`
+    : `${int(limitHours)}-hour age limit for a brief`;
+  if (seenAfter > allowedHours * 3600) {
+    return `${firstSight} That is past the ${limit}, so it counts as old news and is never briefed.${kept}`;
   }
   const scored =
     scoredAt && scoredAt > seenAt
-      ? ` It was last scored ${etStamp(scoredAt)}, ${duration((scoredAt.getTime() - publicAt.getTime()) / 1000)} after it became public, and that scoring recorded it as too old.`
+      ? ` It was last scored ${etStamp(scoredAt)}, ${duration((scoredAt.getTime() - publicAt.getTime()) / 1000)} ${since}, and that scoring recorded it as too old.`
       : "";
-  return `${firstSight} That is inside the ${limit} age limit for a brief.${scored} It is killed and never briefed.${kept}`;
+  return `${firstSight} That is inside the ${limit}.${scored} It is killed and never briefed.${kept}`;
 }
 
 // --- the waterfall: each component moves the running total; the threshold is a dashed line ----

@@ -263,8 +263,8 @@ class Engine:
         state["failures"] = 0
         if stats.signals and name in SOURCE_BOTS:
             self.ctx.notify()
-        if name == BOT_BRIEF and stats.scanned:
-            self._ledger_wake.set()  # new alerts: let the paper ledger pick them up straight away
+        if name == BOT_BRIEF and stats.signals:
+            self._ledger_wake.set()  # briefs delivered: let the paper ledger book them straight away
         return stats
 
     def _finish(self, name: str, run_id: int, stats: RunStats, *, ok: bool, error: str | None = None) -> bool:

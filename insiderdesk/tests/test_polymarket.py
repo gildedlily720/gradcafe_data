@@ -1061,6 +1061,9 @@ def test_ledger_settlement_native_v2_needs_no_lookup_and_open_conditions_give_no
         assert call(settings, pm.ledger_settlement, resolved_v2, down) == 0.0
         assert call(settings, pm.ledger_settlement, active_v2, str(int(active_v2, 16))) is None
         assert call(settings, pm.ledger_settlement, "0x" + "ab" * 32, "1") is None  # unknown condition
+        # The same answer with the moment of resolution, for the ledger's exit stamp.
+        assert call(settings, pm.ledger_resolution, resolved_v2, up) == (1.0, "2026-12-13T09:50:23Z")
+        assert call(settings, pm.ledger_resolution, active_v2, str(int(active_v2, 16))) is None
         assert lookup.call_count == 0
 
 

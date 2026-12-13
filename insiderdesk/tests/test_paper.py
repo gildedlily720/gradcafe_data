@@ -30,12 +30,20 @@ class Clock:
         return self.now
 
 
-def alert_for(store, signal, created_at: str) -> int:
+def alert_for(store, signal, created_at: str, *, delivered_at: str | None = None, sent: bool = True) -> int:
+    """A brief written at ``created_at`` and delivered then, or at ``delivered_at``; ``sent=False``
+    leaves it waiting for delivery."""
     signal_id, _ = store.upsert_signal(signal)
     alert_id, _ = store.create_alert(
         signal_id, kind=signal.kind, subject=signal.subject, score=90.0, brief="x"
     )
     store.execute("UPDATE alerts SET created_at = ? WHERE id = ?", (created_at, alert_id))
+    if sent:
+        store.mark_alert_delivered(alert_id, "console")
+        stamp = delivered_at or created_at
+        store.execute(
+            "UPDATE alerts SET delivered_at = ?, last_attempt_at = ? WHERE id = ?", (stamp, stamp, alert_id)
+        )
     return alert_id
 
 
@@ -160,6 +168,59 @@ def test_stock_position_enters_at_the_first_close_after_the_alert_never_at_the_i
     assert view["last_price"] == 121.0
     assert view["value_usd"] == 110.0 and view["pnl_usd"] == 10.0 and view["return_pct"] == 10.0
     assert view["benchmark_return_pct"] == 1.0 and view["excess_return_pct"] == 9.0
+
+
+def test_a_stock_enters_by_when_the_brief_was_delivered_not_when_it_was_written(settings, store):
+    # Written at 15:40 ET, in time for the close; the channel was down until 15:50 ET, too late for it.
+    alert_for(store, insider_signal(), "2026-12-09T20:40:00Z", delivered_at="2026-12-09T20:50:00Z")
+    series = {"ACME": [("2026-12-09", 100.0), ("2026-12-10", 110.0)],
+              "SPY": [("2026-12-09", 600.0), ("2026-12-10", 606.0)]}  # fmt: skip
+    clock = Clock("2026-12-10T22:00:00")
+    run(ledger(settings, store, clock, history=fake_history(series)).refresh())
+    (p,) = store.paper_positions()
+    assert (p["entry_price"], p["entry_at"]) == (110.0, "2026-12-10T21:00:00Z")
+    assert p["alerted_at"] == "2026-12-09T20:50:00Z"
+
+
+def test_a_brief_is_booked_once_delivered_and_one_never_delivered_is_skipped(settings, store):
+    clock = Clock("2026-12-09T15:00:00")
+    book = ledger(settings, store, clock)
+    retried = alert_for(store, insider_signal(), "2026-12-09T15:00:00Z", sent=False)
+    store.mark_alert_failed(retried, "HTTP 503")
+    assert book.open_new() == 0 and store.paper_positions() == []  # nobody has read it yet
+    store.mark_alert_delivered(retried, "console")
+    assert book.open_new() == 1 and store.paper_positions()[0]["status"] == PENDING
+
+    lost = alert_for(store, insider_signal(accession="0000999001-26-000012", ticker="EXMPL"),
+                     "2026-12-09T15:00:00Z", sent=False)  # fmt: skip
+    store.give_up_alert(lost, "no longer news (published 2026-12-07); last error HTTP 503")
+    assert book.open_new() == 1
+    p = next(p for p in store.paper_positions() if p["alert_id"] == lost)
+    assert p["status"] == SKIPPED and p["entry_price"] is None
+    assert p["note"] == "never delivered: no longer news (published 2026-12-07); last error HTTP 503"
+
+
+def test_rows_booked_before_delivery_by_an_earlier_version_are_booked_again(settings, store):
+    clock = Clock("2026-12-10T22:00:00")
+    retried = alert_for(store, insider_signal(), "2026-12-09T15:00:00Z", sent=False)
+    lost = alert_for(store, insider_signal(accession="0000999001-26-000012", ticker="EXMPL"),
+                     "2026-12-09T15:00:00Z", sent=False)  # fmt: skip
+    store.give_up_alert(lost, "no longer news")
+    for alert_id, instrument in ((retried, "ACME"), (lost, "EXMPL")):  # as an earlier version booked them
+        pid, _ = store.create_paper_position(alert_id, venue="equity", instrument=instrument, label=instrument,
+                                             stake_usd=100.0)  # fmt: skip
+        store.update_paper_position(
+            pid, status=OPEN, entry_price=100.0, quantity=1.0, entry_at="2026-12-09T21:00:00Z"
+        )
+    book = ledger(settings, store, clock)
+    assert book.open_new() == 1
+    (p,) = store.paper_positions()
+    assert (p["alert_id"], p["status"], p["entry_price"], p["note"]) == (
+        lost,
+        SKIPPED,
+        None,
+        "never delivered: no longer news",
+    )
 
 
 def test_an_alert_after_the_close_enters_at_the_next_sessions_close(settings, store):
@@ -422,6 +483,39 @@ def test_a_failed_spy_round_leaves_no_older_spy_mark_beside_a_fresh_stock_mark(s
     assert paper.position_view(store.paper_positions()[0])["benchmark_return_pct"] == 10.0
 
 
+def quoted(series: dict[str, list[tuple[str, float]]], live: dict[str, tuple[float, str | None]]):
+    """A price history whose live quote is given per ticker as ``(price, at)``."""
+
+    async def history(http, ticker, start: date, end: date):
+        bars = [
+            Bar(day, close) for day, close in series[ticker] if start.isoformat() <= day <= end.isoformat()
+        ]
+        return Quote(ticker, live[ticker][0], live[ticker][1], "USD", "EQUITY", ticker), bars
+
+    return history
+
+
+def test_an_open_position_is_compared_with_spy_at_the_same_moment_or_not_at_all(settings, store):
+    clock = Clock("2026-12-09T15:00:00")
+    alert_for(store, insider_signal(), iso(clock.now))
+    series = {"ACME": [("2026-12-09", 100.0), ("2026-12-10", 110.0)],
+              "SPY": [("2026-12-09", 500.0), ("2026-12-10", 505.0)]}  # fmt: skip
+    clock.now = at("2026-12-11T15:30:00")  # 10:30 ET: the 10th is the last final close
+
+    def mark(live: dict[str, tuple[float, str | None]]) -> tuple:
+        run(ledger(settings, store, clock, history=quoted(series, live)).refresh())
+        (p,) = store.paper_positions()
+        return p["last_price"], p["last_at"], p["benchmark_last"]
+
+    # A stock quote without a time: the stock is marked at its close of the 10th, so SPY is too.
+    assert mark({"ACME": (111.0, None), "SPY": (550.0, "2026-12-11T15:29:00Z")}) == (
+        110.0, "2026-12-10T21:00:00Z", 505.0)  # fmt: skip
+    # A live stock quote beside an SPY quote of no known moment: no comparison rather than a wrong one.
+    assert mark({"ACME": (112.0, "2026-12-11T15:29:00Z"), "SPY": (550.0, None)})[2] is None
+    assert mark({"ACME": (112.0, "2026-12-11T15:29:00Z"), "SPY": (551.0, "2026-12-11T15:29:30Z")}) == (
+        112.0, "2026-12-11T15:29:00Z", 551.0)  # fmt: skip
+
+
 # --- prediction markets -----------------------------------------------------------------------------
 def test_market_position_pays_the_ask_is_marked_at_the_bid_and_settles_at_the_payout(settings, store):
     clock = Clock("2026-12-12T15:05:00")
@@ -467,6 +561,34 @@ def test_market_that_resolved_before_entry_is_skipped_not_backdated(settings, st
     run(ledger(settings, store, clock, token_top=token_top, settlement=settlement).refresh())
     (p,) = store.paper_positions()
     assert p["status"] == SKIPPED and p["entry_price"] is None
+
+
+def test_a_market_position_closes_when_the_market_resolved_not_when_the_ledger_noticed(settings, store):
+    clock = Clock("2026-12-12T15:05:00")
+    alert_for(store, whale_signal(), iso(clock.now))
+    alert_for(store, whale_signal(key="0xbeef:0:1", condition_id="0xbeef", token_id="999"), iso(clock.now))
+    resolved: dict[str, tuple[float, str] | None] = {"1234567890": None, "999": None}
+
+    async def token_top(http, token_id):
+        return 0.55, 0.56
+
+    async def settlement(http, condition_id, token_id):
+        return resolved[token_id]
+
+    book = ledger(settings, store, clock, token_top=token_top, settlement=settlement)
+    assert run(book.refresh())["entered"] == 2
+    clock.now = at("2026-12-14T09:00:00")  # the desk was down while both markets resolved
+    resolved["1234567890"] = (1.0, "2026-12-12T22:20:12Z")
+    resolved["999"] = (0.0, "2026-12-12T15:00:00Z")  # stamped before the entry: the route lagged
+    assert run(book.refresh())["closed"] == 2
+    stamps = {
+        p["instrument"]: (p["status"], p["exit_price"], p["exit_at"], p["last_at"])
+        for p in store.paper_positions()
+    }
+    assert stamps == {
+        "1234567890": (CLOSED, 1.0, "2026-12-12T22:20:12Z", "2026-12-12T22:20:12Z"),
+        "999": (CLOSED, 0.0, "2026-12-12T15:05:00Z", "2026-12-12T15:05:00Z"),  # never before the entry
+    }
 
 
 def test_market_without_an_ask_waits(settings, store):
@@ -529,11 +651,12 @@ def test_summary_counts_only_priced_positions_and_compares_like_with_like():
 def test_a_withdrawn_alert_never_has_a_position(settings, store):
     clock = Clock("2026-12-09T15:00:00")
     book = ledger(settings, store, clock)
-    sent = alert_for(store, insider_signal(), "2026-12-09T15:00:00Z")
-    assert book.open_new() == 1
-    store.withdraw_alert(sent, "vetoed before it was sent")
+    lost = alert_for(store, insider_signal(), "2026-12-09T15:00:00Z", sent=False)
+    store.give_up_alert(lost, "no longer news")
+    assert book.open_new() == 1  # recorded as skipped: never delivered
+    store.withdraw_alert(lost, "vetoed after it was given up")
     assert store.paper_positions() == [] and book.open_new() == 0
-    never = alert_for(store, congress_signal(), "2026-12-09T15:00:00Z")
+    never = alert_for(store, congress_signal(), "2026-12-09T15:00:00Z", sent=False)
     store.withdraw_alert(never, "re-scored under the threshold before it was sent")
     assert book.open_new() == 0 and store.paper_positions() == []
 

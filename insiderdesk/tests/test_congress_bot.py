@@ -1791,6 +1791,28 @@ def test_old_reports_are_history_recent_ones_are_live_and_one_seen_to_appear_is_
     assert d.filing("20038700")["payload"]["visible_at"] == d.clock.stamp
 
 
+def test_a_report_missing_from_a_list_read_long_ago_is_judged_by_its_stamp_not_seen_to_appear(
+    settings: Settings, store: Store
+) -> None:
+    """The desk was down for 40 hours, inside ALERT_MAX_AGE_HOURS: the report may have been posted at
+    any time in those hours, so "now" would make it look up to 40 hours fresher than it is."""
+    d = desk(settings, store)
+    d.go()
+    d.house.add(
+        report(ref("20038500", filed="2026-12-04"), [row(on="2026-11-30")], filed_at="2026-12-04T15:00:00Z")
+    )
+    d.later(hours=40)
+    after_gap = d.filing("20038500")
+    assert (after_gap["is_backfill"], after_gap["payload"]["visible_at"]) == (1, None)
+
+    # The next poll comes on time again: what is posted now is seen appearing.
+    d.house.add(
+        report(ref("20038700", filed="2026-12-06"), [row(on="2026-12-02")], filed_at="2026-12-06T15:00:00Z")
+    )
+    d.later()
+    assert d.filing("20038700")["payload"]["visible_at"] == d.clock.stamp
+
+
 def test_reports_left_over_by_the_per_run_cap_are_not_taken_for_new_arrivals(
     settings: Settings, store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1902,8 +1924,14 @@ def test_without_an_age_limit_nothing_is_history(settings: Settings, store: Stor
     d.house.add(
         report(ref("20038002", filed="2026-12-02"), [row(on="2026-11-26")], filed_at="2026-12-02T15:00:00Z")
     )
-    d.later(days=30)  # no limit: the previous list still counts however old it is
-    assert d.filing("20038002")["payload"]["visible_at"] == d.clock.stamp
+    d.later(days=30)  # no limit: still live, but a list read a month ago cannot say when it appeared
+    late = d.filing("20038002")
+    assert (late["is_backfill"], late["payload"]["visible_at"]) == (0, None)
+    d.house.add(
+        report(ref("20038003", filed="2026-12-03"), [row(on="2026-11-27")], filed_at="2026-12-03T15:00:00Z")
+    )
+    d.later()  # no limit: the previous list still counts, read a poll ago
+    assert d.filing("20038003")["payload"]["visible_at"] == d.clock.stamp
 
 
 # The report of each case is filed on 2026-12-08; with no stamp of its own it stands at 00:00 in

@@ -197,7 +197,9 @@ it does not name is left out), `committee_match`* (`{level: "specific" | "broad"
 committee_name, sector, why, chair_or_ranking, title}`), `leadership` (title or `None`),
 `published_precision` (`"date"` when the source publishes a date rather than a time; gives the
 staleness rule a day of slack), `visible_at` (UTC ISO, optional: when the report first appeared
-in the chamber's public list, as seen between two consecutive polls. The House Clerk's lists are
+in the chamber's public list, as seen between two consecutive polls at most an hour apart, or two
+poll intervals if that is longer; after a longer gap, the desk down for a day say, the moment it
+appeared is unknown and the report is judged by its filing stamp. The House Clerk's lists are
 refreshed in batches, so a report can become visible days after its filing stamp; when
 `visible_at` is present the staleness rule counts age from it instead of `published_at`),
 `amendment` (number, when the report is an amendment), `filing_status` (the House prints
@@ -349,7 +351,8 @@ than as a feed that has gone quiet. `insiderdesk doctor` totals them by reason.
 Each component that fires carries a plain-language reason, stored with the signal and shown in the
 brief, the terminal and `insiderdesk explain <id>`. A signal ends as `killed`
 (`score_below_threshold`, `stale_at_first_sight`), `suppressed` (`duplicate_recent_alert`) or
-`passed`; of the signals on one subject only the strongest passes inside the cool-down. BRIEF
+`passed`; of the signals on one subject only the strongest passes inside the cool-down, which is
+counted from when each signal was first recorded, so a re-score does not outlast it. BRIEF
 creates exactly one alert per passed signal and reads the signal again before every delivery
 attempt: a brief whose signal stopped passing is withdrawn, never sent. A failed delivery is retried
 with capped backoff while the brief is news (`ALERT_MAX_AGE_HOURS`), then given up with the reason

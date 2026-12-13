@@ -201,18 +201,25 @@ authenticating proxy in front of it.
 
 ## The paper ledger
 
-For every brief the ledger records what `PAPER_STAKE_USD` (default $100) would have done:
+For every brief that was delivered the ledger records what `PAPER_STAKE_USD` (default $100) would
+have done. The clock is the delivery, not the moment the brief was written: a brief is a call only
+once it has reached you.
 
 - a stock enters at the close of the first regular session you could still have traded after the
-  brief (the same day if the brief arrived by 15:45 Eastern, or by 12:45 on the exchange's 13:00
-  early-close days, otherwise the next session) and exits at the first close `PAPER_HOLD_DAYS`
-  (default 90) calendar days later;
+  brief was delivered (the same day if it was delivered by 15:45 Eastern, or by 12:45 on the
+  exchange's 13:00 early-close days, otherwise the next session) and exits at the first close
+  `PAPER_HOLD_DAYS` (default 90) calendar days later;
 - the same dollars go into SPY at the same closes, so every return has a benchmark beside it (left
-  blank, and out of the totals, until SPY's own close for those days has been read);
+  blank, and out of the totals, until SPY's own close for those days has been read). An open
+  position is compared with SPY at the moment of its own mark, a live quote with a live quote of
+  the same session and a close with the close of the same day, or not at all;
 - congressional sales, option trades and issuers without a ticker are recorded as skipped, with
   the reason;
-- a prediction-market position enters at the best ask, is marked at the best bid, and settles at
-  the market's payout.
+- a prediction-market position enters at the best ask once the brief has been delivered, is marked
+  at the best bid, and settles at the market's payout, stamped when the market resolved;
+- a brief that is still being retried gets its position when it is delivered; one given up after
+  failed deliveries is recorded as skipped with the reason; one withdrawn before it went out is not
+  recorded at all.
 
 No fees, no slippage, no leverage, equal stakes. It is a measuring stick, not a track record of
 real trades, and it is the honest replacement for a screenshot of profits.

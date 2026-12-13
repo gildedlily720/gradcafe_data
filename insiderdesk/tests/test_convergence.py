@@ -3,12 +3,13 @@ are never alerted; one subject is not alerted twice inside the cool-down."""
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import respx
 
 from factories import ARMED_SERVICES_MATCH, congress_signal, form4_filing, insider_signal, whale_signal
 from helpers import no_sleep, run
+from insiderdesk import store as store_module
 from insiderdesk.bots import brief as brief_module
 from insiderdesk.bots.base import Context
 from insiderdesk.bots.brief import Brief
@@ -18,7 +19,7 @@ from insiderdesk.http import Http
 from insiderdesk.models import KIND_CONGRESS_TRADE, KIND_INSIDER_BUY, Signal
 from insiderdesk.paper import Ledger
 from insiderdesk.store import SIG_BRIEFED, SIG_KILLED, SIG_NEW, SIG_PASSED, SIG_SUPPRESSED
-from insiderdesk.timeutil import utcnow
+from insiderdesk.timeutil import iso, utcnow
 from sec_helpers import FakeSec, Listed, ownership_xml, submissions_doc, utc
 
 NOW = datetime(2026, 12, 10, 22, 0, tzinfo=timezone.utc)  # an hour after the default insider filing
@@ -155,6 +156,56 @@ def test_second_signal_on_the_same_subject_is_suppressed_inside_the_cooldown(set
     assert store.get_signal(other)["status"] == SIG_PASSED
 
 
+def test_the_cooldown_runs_from_when_a_signal_was_first_recorded_not_from_its_latest_scoring(
+    settings, store, monkeypatch
+):
+    """A duplicate held back by a brief stays held back when an unrelated filing re-flags it after
+    the cool-down has run out: nothing about it changed, so it is still a duplicate. A fresh signal
+    on the subject is judged on its own time."""
+    t0 = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
+    clock = {"now": t0}
+    monkeypatch.setattr(store_module, "_now", lambda: iso(clock["now"]))  # the store stamps on this clock
+    ctx = Context(
+        settings=settings, store=store, http=Http(settings, store, sleep=no_sleep), now=lambda: clock["now"]
+    )
+
+    def at(hours: float) -> str:
+        clock["now"] = t0 + timedelta(hours=hours)
+        return iso(clock["now"])
+
+    def cycle() -> None:
+        run(Convergence(ctx).run_once())
+        run(Brief(ctx).run_once())
+
+    def buyer(n: int, role_class: str, role: str, published_at: str, **kw) -> Signal:
+        return insider_signal(accession=f"0000999001-26-00001{n}", owner=f"Buyer {n}", owner_cik=f"000170000{n}",
+                              role_class=role_class, role=role, published_at=published_at, **kw)  # fmt: skip
+
+    ceo, _ = store.upsert_signal(insider_signal(published_at=at(0)))  # 85
+    cycle()
+    cfo, _ = store.upsert_signal(buyer(1, "cfo", "CFO", at(1)))  # 80, an hour after the CEO's brief
+    cycle()
+    assert store.get_signal(cfo)["status"] == SIG_SUPPRESSED
+
+    # A day later a director's purchase (55, killed) re-flags the issuer's signals, as FORM 4 WATCH does.
+    director, _ = store.upsert_signal(
+        buyer(2, "director", "Director", at(25), amount=300_000.0, shares=3_000)
+    )
+    store.mark_rescore(KIND_INSIDER_BUY, "ACME", since=iso(t0 - timedelta(days=1)), exclude_id=director)
+    cycle()
+    assert store.get_signal(director)["status"] == SIG_KILLED
+    assert store.get_signal(cfo)["status"] == SIG_SUPPRESSED  # re-scored, still the CEO brief's duplicate
+    assert [a["signal_id"] for a in store.recent_alerts()] == [ceo]
+
+    # A CFO filing now, past the CEO brief's cool-down, is briefed; the old duplicate beside it is not.
+    fresh, _ = store.upsert_signal(buyer(3, "cfo", "CFO", at(26)))  # 80
+    store.mark_rescore(KIND_INSIDER_BUY, "ACME", since=iso(t0 - timedelta(days=1)), exclude_id=fresh)
+    cycle()
+    assert store.get_signal(fresh)["status"] == SIG_BRIEFED
+    assert store.get_signal(cfo)["status"] == SIG_SUPPRESSED
+    assert [a["signal_id"] for a in store.recent_alerts()] == [fresh, ceo]
+
+
 def test_briefed_signal_stays_briefed_when_its_facts_are_refreshed(settings, store):
     now = utcnow()
     fresh = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -213,6 +264,29 @@ def test_malformed_signal_is_parked_and_does_not_block_the_queue(settings, store
     )
     assert store.get_signal(good)["status"] == SIG_PASSED
     assert store.signals_to_score() == []
+
+
+def test_a_sent_brief_keeps_its_signal_briefed_when_a_rescore_fails(settings, store):
+    """Parking the signal as a score error would let its next good score pass it again with its
+    brief already sent: BRIEF would then find it waiting for ever."""
+    now = utcnow()
+    fresh = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    sid, _ = store.upsert_signal(whale_signal(published_at=fresh))
+    bot = make(settings, store, now=now)
+    score_all(bot)
+    brief = Brief(bot.ctx)
+    run(brief.run_once())  # printed to the console: sent
+    assert store.get_signal(sid)["status"] == SIG_BRIEFED
+
+    store.upsert_signal(whale_signal(published_at=fresh, liquidity="n/a"))  # a refresh the scorer cannot read
+    assert score_all(bot).errors == 1
+    row = store.get_signal(sid)
+    assert (row["status"], row["kill_reason"], row["rescore"]) == (SIG_BRIEFED, None, 0)
+
+    store.upsert_signal(whale_signal(published_at=fresh))  # readable again
+    score_all(bot)
+    assert store.get_signal(sid)["status"] == SIG_BRIEFED
+    assert brief.pending() == 0 and len(store.recent_alerts()) == 1
 
 
 def test_new_status_is_only_ever_left_by_convergence(settings, store):

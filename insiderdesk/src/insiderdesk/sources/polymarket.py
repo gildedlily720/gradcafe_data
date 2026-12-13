@@ -1440,6 +1440,14 @@ async def ledger_settlement(http: Http, condition_id: str, token_id: str) -> flo
     its "Up" token had ``final_price`` 1.0. Gamma's ``umaEndDate`` is not used (malformed offset).
     A resolved row without readable payouts is a :class:`PolymarketError`, never a guessed price.
     """
+    settled = await ledger_resolution(http, condition_id, token_id)
+    return settled[0] if settled is not None else None
+
+
+async def ledger_resolution(http: Http, condition_id: str, token_id: str) -> tuple[float, str | None] | None:
+    """:func:`ledger_settlement` with the moment the condition resolved: ``(payout, resolved_at)``,
+    ``resolved_at`` as the route serves it (``None`` when it serves none), so that the ledger stamps
+    the exit when the market resolved rather than when it noticed."""
     cid, tid = _condition(condition_id), _token(token_id)
     resolution = (await resolutions(http, [cid])).get(cid)
     if resolution is None or resolution.status != "resolved":
@@ -1447,7 +1455,7 @@ async def ledger_settlement(http: Http, condition_id: str, token_id: str) -> flo
     payout = resolution.payout(await _outcome_index_for(http, cid, tid))
     if payout is None:
         raise PolymarketError(f"data-api /v2/resolutions: {cid} is resolved without readable payouts")
-    return float(payout)
+    return float(payout), resolution.resolved_at
 
 
 # --- links, health, errors ---------------------------------------------------------------------------

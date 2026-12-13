@@ -1150,7 +1150,8 @@ class Store:
         """One alert per signal. Returns ``(id, created)``; marks the signal briefed.
 
         A signal whose alert was withdrawn and that passes again (its veto lifted) gets that alert
-        written afresh, the earlier withdrawal kept in ``status_reason``.
+        written afresh, the earlier withdrawal kept in ``status_reason``. A signal that still has its
+        alert is marked briefed again and its alert left as it is.
         """
         now = _now()
         with self.tx() as conn:
@@ -1158,6 +1159,7 @@ class Store:
                 "SELECT id, status, status_reason FROM alerts WHERE signal_id = ?", (signal_id,)
             ).fetchone()
             if existing is not None and existing["status"] != ALERT_WITHDRAWN:
+                conn.execute("UPDATE signals SET status = ? WHERE id = ?", (SIG_BRIEFED, signal_id))
                 return int(existing["id"]), False
             if existing is None:
                 alert_id = int(
@@ -1455,9 +1457,11 @@ class Store:
             where = f"p.status IN ({','.join('?' * len(statuses))})"
             params.extend(statuses)
         params.append(int(limit))
+        # A position counts from the brief's delivery (the moment a reader had it), not its writing.
         return self.query(
-            "SELECT p.*, a.kind, a.subject, a.score, a.created_at AS alerted_at FROM paper_positions p "
-            f"JOIN alerts a ON a.id = p.alert_id WHERE {where} ORDER BY p.id DESC LIMIT ?",
+            "SELECT p.*, a.kind, a.subject, a.score, COALESCE(a.delivered_at, a.created_at) AS alerted_at "
+            f"FROM paper_positions p JOIN alerts a ON a.id = p.alert_id WHERE {where} "
+            "ORDER BY p.id DESC LIMIT ?",
             params,
         )
 
@@ -1653,10 +1657,11 @@ class Store:
 
         Only a report that was seen to appear between two consecutive polls carries
         ``payload["visible_at"]``, so only those are measured: the delay runs from the filing
-        stamp (``published_at``) to that first sighting, and is therefore long by up to one poll
-        interval. Reports whose stamp is a calendar date rather than a time
-        (``payload["published_precision"] == "date"``) are measured in whole days, from the
-        filing day to the US Eastern day of the sighting. ``None`` when nothing was measured yet.
+        stamp (``published_at``) to that first sighting, and is therefore long by up to the gap
+        between those polls (at most an hour, or two poll intervals if longer). Reports whose
+        stamp is a calendar date rather than a time (``payload["published_precision"] == "date"``)
+        are measured in whole days, from the filing day to the US Eastern day of the sighting.
+        ``None`` when nothing was measured yet.
         """
         hours: list[float] = []
         days: list[int] = []

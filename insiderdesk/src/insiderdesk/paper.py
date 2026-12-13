@@ -1,22 +1,29 @@
 """The paper ledger: an honest scoreboard for the alerts. It never places an order.
 
-Every alert gets one hypothetical position of ``PAPER_STAKE_USD``. The rules are fixed in advance
-and are the same for every alert, so the result cannot be flattered after the fact:
+Every delivered alert gets one hypothetical position of ``PAPER_STAKE_USD``. The rules are fixed in
+advance and are the same for every alert, so the result cannot be flattered after the fact:
 
+* **The clock is the delivery.** A brief is a call only once it has reached a reader, so every
+  rule below counts from when it was delivered, not from when it was written. A brief still being
+  retried gets its position once it is delivered; one given up is recorded as ``skipped`` with
+  the reason; a withdrawn one (its call taken back before it went out) is not recorded.
 * **Stocks** (insider buys, congressional *purchases*): enter at the close of the first regular
-  session a reader of the brief could still trade - the alert's own day when it arrived at least
-  15 minutes before that day's close (by 15:45 ET, or by 12:45 ET on the NYSE's 13:00 early-close
-  days), otherwise the next session. The insider's own price, or the close on the day of the
-  trade, is not a price anyone reading a filing could have got.
+  session a reader of the brief could still trade - the day it was delivered when that was at
+  least 15 minutes before that day's close (by 15:45 ET, or by 12:45 ET on the NYSE's 13:00
+  early-close days), otherwise the next session. The insider's own price, or the close on the day
+  of the trade, is not a price anyone reading a filing could have got.
 * **Exit** at the first close ``PAPER_HOLD_DAYS`` calendar days after entry (default 90). Until
   then the position is marked at the latest regular-session price.
 * **Benchmark**: the same dollars put into SPY at the same closes. A closed position is compared
   with SPY's own close on its exit day; while that is unknown (SPY could not be read when the
-  position closed) the comparison stays blank until a later refresh reads it.
+  position closed) the comparison stays blank until a later refresh reads it. An open position is
+  compared with SPY at the moment of its mark (a live quote with SPY's live quote of the same
+  session, a close with SPY's close of the same day), otherwise not at all.
 * **Congressional sales and option trades** are recorded as ``skipped``: the ledger is long-only
   and a PTR does not disclose strike or expiry.
-* **Prediction markets**: enter at the best ask when the ledger first sees the alert, mark at the
-  best bid, settle at the market's payout when it resolves.
+* **Prediction markets**: enter at the best ask when the ledger first sees the delivered alert,
+  mark at the best bid, settle at the market's payout, stamped when the market resolved (when the
+  settlement hook says; otherwise when the ledger noticed).
 * No fees, no dividends, no leverage, no compounding.
 
 Prices come from the optional, unofficial quote helper (``PRICE_PROVIDER``); with it switched off
@@ -37,7 +44,7 @@ from .config import Settings
 from .http import Http
 from .models import DIR_BUY, KIND_CONGRESS_TRADE, KIND_INSIDER_BUY, KIND_WHALE_CLUSTER
 from .sources import prices
-from .store import ALERT_WITHDRAWN, Store
+from .store import ALERT_DELIVERED, ALERT_GIVEN_UP, ALERT_PENDING, Store
 from .timeutil import iso, nyse_close_at, parse_date, parse_iso, to_eastern, utcnow
 
 log = logging.getLogger("insiderdesk.paper")
@@ -58,8 +65,9 @@ HISTORY_PAD_DAYS = 7
 History = Callable[[Http, str, date, date], Awaitable[tuple[prices.Quote, list[prices.Bar]]]]
 # (http, token_id) -> (best_bid, best_ask); either may be None when that side of the book is empty.
 TokenTop = Callable[[Http, str], Awaitable[tuple[float | None, float | None]]]
-# (http, condition_id, token_id) -> payout per token once the market has resolved, else None.
-Settlement = Callable[[Http, str, str], Awaitable[float | None]]
+# (http, condition_id, token_id) -> payout per token once the market has resolved, else None; or
+# (payout, resolved_at) from a hook that knows when the market resolved.
+Settlement = Callable[[Http, str, str], Awaitable[float | tuple[float, str | None] | None]]
 
 
 # --- calendar rules ---------------------------------------------------------------------------------
@@ -210,17 +218,28 @@ class Ledger:
 
     # -- opening -------------------------------------------------------------------------------------
     def open_new(self) -> int:
-        """Create a ledger row for every alert that does not have one yet, a withdrawn alert (never
-        sent, its call taken back) excepted. No network."""
+        """Create a ledger row for every delivered brief that does not have one yet. A brief is a
+        call only once it has reached a reader: one still being retried gets its row when it is
+        delivered, one given up gets a skipped row with the reason, a withdrawn one (its call taken
+        back) gets none. No network."""
+        # Rows an earlier version booked before the brief went out: booked again on delivery.
+        self.store.execute(
+            "DELETE FROM paper_positions WHERE id IN (SELECT p.id FROM paper_positions p "
+            "JOIN alerts a ON a.id = p.alert_id WHERE a.status = ? OR (a.status = ? AND p.status != ?))",
+            (ALERT_PENDING, ALERT_GIVEN_UP, SKIPPED),
+        )
         rows = self.store.query(
-            "SELECT a.id AS alert_id, a.kind, a.subject, a.created_at, s.subject_name, s.direction, s.details "
-            "FROM alerts a JOIN signals s ON s.id = a.signal_id "
-            "LEFT JOIN paper_positions p ON p.alert_id = a.id WHERE p.id IS NULL AND a.status != ? ORDER BY a.id",
-            (ALERT_WITHDRAWN,),
+            "SELECT a.id AS alert_id, a.kind, a.subject, a.status AS alert_status, a.status_reason, "
+            "s.subject_name, s.direction, s.details FROM alerts a JOIN signals s ON s.id = a.signal_id "
+            "LEFT JOIN paper_positions p ON p.alert_id = a.id WHERE p.id IS NULL AND a.status IN (?, ?) "
+            "ORDER BY a.id",
+            (ALERT_DELIVERED, ALERT_GIVEN_UP),
         )
         opened = 0
         for alert in rows:
             venue, instrument, label, skip = plan(alert)
+            if alert["alert_status"] == ALERT_GIVEN_UP:
+                skip = f"never delivered: {alert['status_reason'] or 'given up'}"[:300]
             position_id, created = self.store.create_paper_position(
                 alert["alert_id"],
                 venue=venue,
@@ -276,7 +295,8 @@ class Ledger:
         """Closed stock positions still missing SPY's entry or exit close (SPY could not be read when
         they closed). Only their SPY twin is completed later; the stock leg stays as it closed."""
         return self.store.query(
-            "SELECT p.*, a.created_at AS alerted_at FROM paper_positions p JOIN alerts a ON a.id = p.alert_id "
+            "SELECT p.*, COALESCE(a.delivered_at, a.created_at) AS alerted_at FROM paper_positions p "
+            "JOIN alerts a ON a.id = p.alert_id "
             "WHERE p.status = ? AND p.venue = ? AND p.entry_at IS NOT NULL AND p.exit_at IS NOT NULL "
             "AND (p.benchmark_entry IS NULL OR p.benchmark_last IS NULL) ORDER BY p.id",
             (CLOSED, VENUE_EQUITY),
@@ -416,17 +436,22 @@ class Ledger:
             fields["benchmark_last"] = bench_exit.close if bench_exit is not None else None
             out["closed"] += 1
         else:
+            # SPY is marked like the stock, or not at all: its live quote beside the stock's live
+            # quote (same session), its close beside the stock's close of the same day. An SPY price
+            # of another moment would compare different days.
             last = final[-1] if final else None
             if quote.price is not None and quote.at:
                 fields.update(last_price=quote.price, last_at=quote.at)
+                same = (
+                    bench_quote is not None
+                    and bench_quote.price is not None
+                    and bool(bench_quote.at)
+                    and session_day(bench_quote.at) == session_day(quote.at)
+                )
+                fields["benchmark_last"] = bench_quote.price if same and bench_quote is not None else None
             elif last is not None:
                 fields.update(last_price=last.close, last_at=close_stamp(last.day))
-            # SPY marked in this same refresh, or not at all: an older SPY price beside a fresh stock
-            # price would compare different days.
-            if bench_quote is not None and bench_quote.price is not None:
-                fields["benchmark_last"] = bench_quote.price
-            else:
-                fields["benchmark_last"] = bench_bars[-1].close if bench_bars else None
+                fields["benchmark_last"] = next((b.close for b in bench_bars if b.day == last.day), None)
             out["marked"] += 1
         if p["status"] != PENDING and p.get("note"):
             fields["note"] = ""  # priced again: the reason a lookup failed before no longer holds
@@ -441,7 +466,9 @@ class Ledger:
             return self._token_top, self._settlement
         return (
             self._token_top or getattr(polymarket, "ledger_token_top", None),
-            self._settlement or getattr(polymarket, "ledger_settlement", None),
+            self._settlement
+            or getattr(polymarket, "ledger_resolution", None)
+            or getattr(polymarket, "ledger_settlement", None),
         )
 
     async def _refresh_markets(self, positions: list[dict[str, Any]], out: dict[str, int]) -> None:
@@ -469,21 +496,27 @@ class Ledger:
         condition_id = str(((row or {}).get("details") or {}).get("condition_id") or "")
         token = p["instrument"]
         now = iso(self.now())
-        payout = await settlement(self.http, condition_id, token) if condition_id else None
-        if payout is not None:
+        settled = await settlement(self.http, condition_id, token) if condition_id else None
+        if settled is not None:
+            payout, resolved = settled if isinstance(settled, tuple) else (settled, None)
             if p["status"] == PENDING:
                 self.store.update_paper_position(
                     p["id"], status=SKIPPED, note="the market resolved before the ledger could enter"
                 )
                 out["skipped"] += 1
                 return
+            # Stamped when the market resolved, not when this refresh noticed (the desk may have
+            # been down); never before the entry or after now.
+            stamp = parse_iso(resolved)
+            entry = parse_iso(p.get("entry_at"))
+            exit_at = now if stamp is None else iso(min(max(stamp, entry or stamp), self.now()))
             self.store.update_paper_position(
                 p["id"],
                 status=CLOSED,
                 exit_price=float(payout),
-                exit_at=now,
+                exit_at=exit_at,
                 last_price=float(payout),
-                last_at=now,
+                last_at=exit_at,
             )
             out["closed"] += 1
             return

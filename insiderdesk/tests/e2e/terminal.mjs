@@ -570,47 +570,59 @@ async function detailByKeyboard(page) {
 }
 
 /** A signal seen 2 s after it became public and re-scored 50 hours later, killed as stale: the
- * detail must tell the timing from those stamps, not repeat the stored label's claim. */
+ * detail must tell the timing from those stamps, not repeat the stored label's claim. A stamp that
+ * is only a date gets CONVERGENCE's day of slack: seen 60 hours after its day began, it was inside
+ * the limit. */
 async function staleRescoreToldFromTimes(page) {
   const button = page.locator("#sig-body tr button.open").first();
   const id = await button.evaluate((el) => el.closest("tr").dataset.key);
   const limit = (await api("/api/overview?window=session")).config?.alert_max_age_hours;
   assert(isNum(limit), "the overview gives no alert age limit");
   const isDetail = (url) => isApi(url, `/api/signals/${id}`);
-  const rewrite = async (route) => {
-    const response = await route.fetch();
-    const data = await response.json();
-    const published = Date.parse(data.published_at || data.created_at);
-    const stamp = (ms) => new Date(published + ms).toISOString().replace(/\.\d{3}Z$/, "Z");
-    const details = { ...(data.details || {}) };
-    delete details.visible_at;
-    await route.fulfill({
-      response,
-      json: {
-        ...data,
-        status: "killed",
-        kill_reason: "stale_at_first_sight",
-        published_at: stamp(0),
-        created_at: stamp(2000),
-        scored_at: stamp(50 * 3600 * 1000),
-        details,
-      },
-    });
+  const told = async (seenMs, scoredMs, precision) => {
+    const rewrite = async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const published = Date.parse(data.published_at || data.created_at);
+      const stamp = (ms) => new Date(published + ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+      const details = { ...(data.details || {}), published_precision: precision };
+      delete details.visible_at;
+      await route.fulfill({
+        response,
+        json: {
+          ...data,
+          status: "killed",
+          kill_reason: "stale_at_first_sight",
+          published_at: stamp(0),
+          created_at: stamp(seenMs),
+          scored_at: stamp(scoredMs),
+          details,
+        },
+      });
+    };
+    await page.route(isDetail, rewrite);
+    try {
+      await button.focus();
+      await page.keyboard.press("Enter");
+      await detailOpen(page);
+      const why = await page.$$eval("#detail-body .dt-verdict .dt-why", (els) => els.map((el) => el.textContent).join(" "));
+      await page.keyboard.press("Escape");
+      await detailClosed(page);
+      return why;
+    } finally {
+      await page.unroute(isDetail, rewrite);
+    }
   };
-  await page.route(isDetail, rewrite);
-  try {
-    await button.focus();
-    await page.keyboard.press("Enter");
-    await detailOpen(page);
-    const why = await page.$$eval("#detail-body .dt-verdict .dt-why", (els) => els.map((el) => el.textContent).join(" "));
-    assert(why.includes("first saw it 2s later"), `the detail does not say when the desk first saw it: "${why}"`);
-    assert(why.includes(`inside the ${nf0.format(limit)}-hour age limit`), `the detail misreads the age limit: "${why}"`);
-    assert(!why.includes("already old news"), `the detail calls a 2-second-old record old news: "${why}"`);
-    await page.keyboard.press("Escape");
-    await detailClosed(page);
-  } finally {
-    await page.unroute(isDetail, rewrite);
-  }
+  const hour = 3600 * 1000;
+  let why = await told(2000, 50 * hour, "minute");
+  assert(why.includes("first saw it 2s later"), `the detail does not say when the desk first saw it: "${why}"`);
+  assert(why.includes(`inside the ${nf0.format(limit)}-hour age limit`), `the detail misreads the age limit: "${why}"`);
+  assert(!why.includes("already old news"), `the detail calls a 2-second-old record old news: "${why}"`);
+  why = await told(60 * hour, 75 * hour, "date");
+  assert(
+    why.includes(`inside the ${nf0.format(limit + 24)}-hour age limit`),
+    `the detail leaves out the day of slack a date-only stamp gets: "${why}"`,
+  );
 }
 
 /** A Senate report lists its rows in reverse: the rows table numbers them as the report does (the

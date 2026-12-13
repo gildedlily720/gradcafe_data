@@ -207,7 +207,7 @@ def test_a_brief_vetoed_while_its_delivery_is_retried_is_withdrawn_and_never_sen
     bot, clock, ids, http = pipeline(settings, store, [whale_signal()])
     run(bot.run_once())  # Discord is down: the brief waits for a retry
     ledger = Ledger(settings, store, http)
-    assert ledger.open_new() == 1
+    assert ledger.open_new() == 0  # nobody has read it yet: no position until it is delivered
     store.upsert_signal(contradicted(store, ids[0]))
     run(Convergence(bot.ctx).run_once())
     clock.advance(retry_wait(1) + 1)

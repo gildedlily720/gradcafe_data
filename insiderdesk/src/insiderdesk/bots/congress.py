@@ -440,6 +440,7 @@ class _Listing:
     since: str | None  # the first filing date that listing covered
     # report id -> (first_seen_at, visible_at) of a report listed then but left for a later pass
     waiting: dict[str, tuple[str, str | None]] = field(default_factory=dict)
+    read_at: datetime | None = None  # when the pass that read it finished
 
 
 # What a placeholder waits for (``payload["waiting_for"]``); a placeholder without it failed to read.
@@ -1048,6 +1049,7 @@ class CongressRadar(Bot):
             ids=frozenset(str(i) for i in record["ids"]),
             since=since if isinstance(since, str) else None,
             waiting=waiting,
+            read_at=at,
         )
 
     def _first_sight(
@@ -1058,8 +1060,12 @@ class CongressRadar(Bot):
         A report was *seen to appear* (``visible_at`` = now) when a recent listing exists, did not
         have it, and was looking at its filing date already: a listing that started later (the
         look-back window was widened since) says nothing about it. That last condition is a
-        judgement added here. A report with a stored placeholder keeps what it was given at first
-        sight, and so does a report the previous listing left for a later pass.
+        judgement added here, and so is the next: the listing must have been read at most
+        :meth:`_sight_window` ago, since ``visible_at`` can be late by the whole gap between the two
+        listings (after the desk was down for a day, by a day). After a longer gap the report is
+        judged by its filing stamp, as at a first sync. A report with a stored placeholder keeps
+        what it was given at first sight, and so does a report the previous listing left for a later
+        pass.
         """
         if placeholder is not None:
             payload = placeholder.get("payload")
@@ -1071,8 +1077,15 @@ class CongressRadar(Bot):
             listing is not None
             and ref.report_id not in listing.ids
             and (listing.since is None or ref.filing_date is None or ref.filing_date >= listing.since)
+            and (listing.read_at is None or now - listing.read_at <= self._sight_window(ref.source))
         )
         return iso(now), iso(now) if appeared else None
+
+    def _sight_window(self, source: str) -> timedelta:
+        """How long ago the previous listing may have been read for a report missing from it to
+        count as seen to appear now: two polls of the source, and at least an hour, so that a late
+        or failed poll does not lose the moment."""
+        return max(timedelta(hours=1), timedelta(seconds=2 * self._poll_seconds(source)))
 
     def _stamp(
         self,
