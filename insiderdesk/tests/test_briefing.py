@@ -298,6 +298,16 @@ def test_outside_text_cannot_reverse_the_line_or_reach_the_terminal():
     assert "\n" not in cleaned  # one brief line stays one line
 
 
+@pytest.mark.parametrize("mark", ["\u200f", "\u061c", "\u200e"])
+def test_an_invisible_direction_mark_cannot_reorder_the_figures_after_it(mark):
+    """S09: a right-to-left mark (U+200F) or an Arabic letter mark (U+061C) is invisible, yet at the
+    end of an officer title it made the WHY line after it display "+20 $1.25M paid" as
+    "$1.25 20+ ;M paid" (headless Chromium). The left-to-right mark goes with them."""
+    assert esc(f"Chief Executive Officer{mark}") == "Chief Executive Officer"
+    brief = build_brief(scored(insider_signal(role=f"Chief Executive Officer{mark}")))
+    assert mark not in brief and "WHY: +25 buyer is Chief Executive Officer" in brief
+
+
 def test_a_sub_cent_share_price_is_never_shown_as_zero():
     # An OTC purchase at $0.0045 a share: "@ $0.00 avg" and "paid $0.00 a share" would be false.
     lines = build_brief(scored(insider_signal(amount=270_000, shares=60_000_000, price=0.0045))).split("\n")

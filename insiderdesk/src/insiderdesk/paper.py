@@ -55,6 +55,14 @@ from .timeutil import iso, nyse_close_at, parse_date, parse_iso, to_eastern, utc
 
 log = logging.getLogger("insiderdesk.paper")
 
+
+def _for_log(value: Any) -> str:
+    """``value`` for one log line: a line break or another unprintable character in it is written as
+    an escape (``\\n``, ``\\x1b``), so a market's title or an error from a source cannot start a line
+    of its own in the log (S08)."""
+    return repr(str(value))[1:-1]
+
+
 VENUE_EQUITY = "equity"
 VENUE_POLYMARKET = "polymarket"
 PENDING, OPEN, CLOSED, SKIPPED = "pending", "open", "closed", "skipped"
@@ -376,7 +384,7 @@ class Ledger:
             bench_quote, bars = await self._history(self.http, BENCHMARK, start, today)
             bench_bars = [b for b in bars if is_final(b.day, now)]
         except Exception as exc:  # the comparison is optional: keep pricing the positions
-            log.warning("paper ledger: no %s benchmark this round: %s", BENCHMARK, exc)
+            log.warning("paper ledger: no %s benchmark this round: %s", BENCHMARK, _for_log(exc))
         for p in unbenched:
             self._fill_benchmark(p, bench_bars, out)
 
@@ -392,7 +400,7 @@ class Ledger:
                 continue
             except Exception as exc:
                 out["errors"] += 1
-                log.warning("paper ledger: price lookup failed for %s: %s", ticker, exc)
+                log.warning("paper ledger: price lookup failed for %s: %s", _for_log(ticker), _for_log(exc))
                 continue
             final = [b for b in bars if is_final(b.day, now)]
             for p in group:
@@ -510,7 +518,7 @@ class Ledger:
                 await self._update_market(p, token_top, settlement, out)
             except Exception as exc:
                 out["errors"] += 1
-                log.warning("paper ledger: could not price %s: %s", p.get("label"), exc)
+                log.warning("paper ledger: could not price %s: %s", _for_log(p.get("label")), _for_log(exc))
 
     async def _update_market(
         self, p: dict[str, Any], token_top: TokenTop, settlement: Settlement, out: dict[str, int]

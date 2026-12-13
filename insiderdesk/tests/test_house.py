@@ -1389,7 +1389,8 @@ def test_a_year_with_a_failed_search_and_no_index_yet_is_an_error(
     site: FakeSite, settings: Settings, store: Store
 ):
     clock = Clock(datetime(2027, 1, 2, 12, 0, tzinfo=timezone.utc))
-    site.canned["POST search 2027"] = answer(200, b"<html>Just a moment...</html>", content_type="text/html")
+    # A failed search, not an odd answer: two of those in a row would pause the feed (S39).
+    site.canned["POST search 2027"] = answer(502, b"Bad Gateway", content_type="text/html")
 
     async def scenario(client: HouseClerk, http: Http):
         with pytest.raises(HouseError, match="nothing could be read about 2027.*does not exist yet"):
@@ -1838,6 +1839,40 @@ def test_the_site_s_own_answer_between_two_odd_ones_starts_the_count_again(
         assert len(drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)) == 44
     assert store.kv_get("house:pause") is None
     assert store.kv_get("house:strange")["the member search"]["count"] == 1
+
+
+@pytest.mark.parametrize("odd_year", [2027, 2026])
+def test_in_january_the_other_year_s_table_does_not_start_the_count_again(
+    site: FakeSite, settings: Settings, store: Store, odd_year: int
+):
+    """S39: both years are asked at every poll in January. Before, the table of the year that still
+    read reset the count, so odd answers for the other year never counted as a refusal: a failed
+    search at every poll, and a pass note of "nothing new" while its index still answered."""
+    clock = Clock(datetime(2027, 1, 2, 12, 0, tzinfo=timezone.utc))
+    site.index[2027] = (index_zip(2027, []), "Sat, 02 Jan 2027 09:00:00 GMT")
+    since = date(2026, 12, 1)
+    drive(settings, store, lambda client, http: client.discover(since), clock=clock)
+    site.canned[f"POST search {odd_year}"] = answer(200, CHALLENGE, content_type="text/html")
+    clock.now += timedelta(minutes=10)
+    assert len(drive(settings, store, lambda client, http: client.discover(since), clock=clock)) == 22
+    assert store.kv_get("house:pause") is None  # one odd answer: a failed search, the index still serves
+
+    clock.now += timedelta(minutes=10)
+    with pytest.raises(HostBlocked) as second:
+        drive(settings, store, lambda client, http: client.discover(since), clock=clock)
+    pause = store.kv_get("house:pause")
+    assert (second.value.status, pause["request"], pause["minutes"]) == (200, "the member search", 15)
+    assert pause["strange"].startswith("a page that is not its result table")
+
+    clock.now = _until(pause)  # the other year's table does not clear the record either: the pause doubles
+    with pytest.raises(HostBlocked):
+        drive(settings, store, lambda client, http: client.discover(since), clock=clock)
+    assert (store.kv_get("house:pause")["minutes"], store.kv_get("house:pause")["refusals"]) == (30, 2)
+
+    del site.canned[f"POST search {odd_year}"]
+    clock.now = _until(store.kv_get("house:pause"))
+    assert len(drive(settings, store, lambda client, http: client.discover(since), clock=clock)) == 22
+    assert store.kv_get("house:pause") is None and store.kv_get("house:strange") is None
 
 
 def test_an_answer_that_is_not_the_site_s_own_never_clears_the_record_of_a_refusal(

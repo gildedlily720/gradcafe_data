@@ -1101,7 +1101,9 @@ Other values seen:
 - `"daily"`: weather markets and sports leagues.
 - `"weekly"`: BTC multi-strike markets and the Elon tweet markets.
 - `"monthly"`: best AI company, FOMC.
-- `"annual"`, and series with no recurrence at all.
+- `"annual"` (one series, `ecb-interest-rates`) and series with no `recurrence` at all (two). **Not
+  recorded**: seen only in a live `GET /series?limit=1000&closed=false` answer of 2026-12-13 09:54
+  UTC (50 series), which is not kept in the repository; no fixture holds either.
 
 **A series' recurrence is how often the series posts, not how often a market recurs.**
 - League series are served `"daily"`, although each of their markets is one match. Windows in the
@@ -1121,7 +1123,8 @@ Codes are decoded as:
 How sure:
 - High for `5m`, `15m` and `hourly`: seen live, and the window was checked. Only the BTC up/down
   series were checked.
-- The rest rests on the names and the fixtures.
+- The rest rests on the names and the fixtures; for `"annual"` and a missing recurrence, on the
+  names only (no fixture holds them).
 
 Consequences:
 - WHALE TRACKER excludes a market as recurring intraday (`pm_excluded_market`) only when
@@ -1532,8 +1535,11 @@ The batch routes worked for CTF tokens and V2 position ids in the same call (fou
 Errors: an unknown token is `404` `{"error":"No orderbook exists for the requested token id"}`
 (`clob_price_unknown_token_404.json`); the batch routes called with `GET` are `400`
 `{"error":"Invalid payload"}` (`clob_midpoints_get_400.json`). A closed market's token gives the
-same 404 on `/book`: observed live on 2026-12-13 for a V2 market closed and resolved 7 minutes
-earlier, with the same body. Treat it as "no live price".
+same 404 on `/book`, with the same body: observed live on 2026-12-13 at 09:57:08 UTC for the "Up"
+token of a native V2 market that closed at 09:50 and resolved at 09:50:23
+(`clob_book_closed_v2_404_live.json`, captured after the recon and so not in `exchanges.json`; the
+market is in `gamma_markets_keyset_recurring_live.json`, its resolution in
+`dataapi_resolutions_v2_resolved_live.json`). Treat it as "no live price".
 
 Book object (`clob_book_binary_yes.json`):
 
@@ -1630,6 +1636,13 @@ Everything is UTC. There is no local-time field anywhere.
 Market titles and slugs often contain US Eastern clock times ("11:35PM-11:40PM ET",
 `btc-updown-5m-1797136500`); those are labels, not data. The number at the end of the short-term
 crypto slugs is an epoch second.
+
+A row is served after its block is made: in the 26 Data API answers of `exchanges.json` that carry
+rows with a `timestamp` and a `Date` header (575 rows), the newest row was 2 s or more older than
+the `Date`. The client reads a row whose `timestamp` is more than 300 s after the `Date` of the
+answer that served it as unreadable (`bad_timestamp`, `FUTURE_SLACK_SECONDS`); before, a row of year
+9999 was read, and the whale bot raised at every later run (S13). An answer without a readable
+`Date` (never seen) leaves block times unbounded.
 ## 11. Caching, conditional requests, compression, rate limits, bot defences
 
 ### 11.1 Caching and conditional requests
@@ -2044,7 +2057,7 @@ about it.
 | # | Point | Handling |
 |---|---|---|
 | 18 | Gamma `/markets/keyset`: comma-joined id lists, the `clob_token_ids` filter, the 100-value limit, the 422 for `closed=any` without an identifier | Repeat `condition_ids`, as tested |
-| 19 | CLOB answer for the token of a closed market. *Since observed on `/book`* (section 9): the same 404 for a V2 market closed 7 minutes earlier; other routes not tried | Treat any 404 as "no live price" |
+| 19 | CLOB answer for the token of a closed market. *Since observed on `/book`* (section 9, `clob_book_closed_v2_404_live.json`): the same 404 for a V2 market closed 7 minutes earlier; other routes not tried | Treat any 404 as "no live price" |
 | 20 | The two-segment link was fetched with GET for one market; for two others (a V2 market and a closed market) only the 307 `Location` pointing to it was seen. A profile page URL for a wallet was not probed | Section 7.4; do not link to profiles |
 | 21 | `https://polygonscan.com/tx/<hash>`: the host answered 403 (challenge) to the recon client | Use it as a human link only |
 | 22 | Why zero-volume wallets show large round profits on the finite-window boards | Filter them (section 3.5) |

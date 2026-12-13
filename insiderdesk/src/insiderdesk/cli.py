@@ -36,9 +36,10 @@ TERMINAL_GRACE_SECONDS = 10
 
 
 # --- small text helpers -----------------------------------------------------------------------------
-# What the console never receives: control characters other than newline and tab, and the
-# bidirectional embedding, override and isolate controls (see briefing.UNSAFE_CHARS).
-_TERMINAL_UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+# What the console never receives: control characters other than newline and tab, the
+# bidirectional embedding, override and isolate controls and the direction marks (see
+# briefing.UNSAFE_CHARS).
+_TERMINAL_UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
 # What breaks a line or moves to the next column. Inside one value it would start a line of its own
 # (a forged table row, say), so ``flat`` turns each into a space; ``out`` keeps the layout's own.
 _LINE_BREAKS = re.compile(r"\r\n|[\t\n\v\f\r\x1c-\x1e\x85\u2028\u2029]")

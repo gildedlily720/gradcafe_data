@@ -339,15 +339,16 @@ row's fields plus `matches_fill_log_index`).
 
 ## Live answers captured after the recon
 
-Two whole response bodies, captured on 2026-12-13 by the agent that built `sources/polymarket.py`,
+Three whole response bodies, captured on 2026-12-13 by the agent that built `sources/polymarket.py`,
 with the project's generic User-Agent through insiderdesk's own HTTP layer (no cookie stored or
-sent, no key). They are not in `exchanges.json`, which covers the recon only. Not changed in any
-byte; no profile field occurs in either.
+sent, no key), in one run of twelve requests. They are not in `exchanges.json`, which covers the
+recon only. Not changed in any byte; no profile field occurs in any of them.
 
 | File | Bytes | SHA-256 | Request | Date (UTC) | What it shows |
 |---|---:|---|---|---|---|
 | `gamma_markets_keyset_recurring_live.json` | 54,022 | `0aaa25d1958956140a017176eb293736bf9449b3e479ac80d174efb8e8bc2ad2` | `GET https://gamma-api.polymarket.com/markets/keyset?condition_ids=<7 ids>&closed=any` | 09:51:33 | Series `recurrence` codes (`5m`, `15m`, `hourly`, `daily`, `weekly`, `monthly`) with the markets' own windows (spec 7.2, series recurrence). The source of `synthetic/gamma_markets_keyset_updown_synthetic.json` |
 | `dataapi_resolutions_v2_resolved_live.json` | 1,205 | `a7f9d9639abb4c1a989079697e3f54b7681cc4fce0207056fd2bb16e029eb4eb` | `GET https://data-api.polymarket.com/v2/resolutions?condition=<3 ids>` | 09:56:58 | A resolved native V2 condition (`payouts` `[1000000, 0]`, `reporter`, `market_type`), an `active` row and a `posed` row whose `last_update_timestamp` is epoch seconds as a string (spec 7.5). Kept until 2026-12-13 as `synthetic/resolutions_v2_resolved_synthetic.json`, a name that wrongly called it hand-made |
+| `clob_book_closed_v2_404_live.json` | 59 | `db4e9a718fd2ff3d1b0075604fb6e2d7208d53ce17e76e47a7e19f9649e35a96` | `GET https://clob.polymarket.com/book?token_id=481298427127375820714202089132872703526274341512967494430262727078691471360` -> 404 | 09:57:08 | No book for the token of a market that closed 7 minutes earlier (spec 9, spec 16 item 19): the "Up" token of "Bitcoin Up or Down - December 13, 4:45AM-4:50AM ET", a native V2 binary market (`endDate` 09:50:00, `closedTime` 09:50:24 in `gamma_markets_keyset_recurring_live.json`; resolved 09:50:23 in `dataapi_resolutions_v2_resolved_live.json`). The body is byte-identical to `clob_price_unknown_token_404.json` |
 
 ### How the golden files were verified
 

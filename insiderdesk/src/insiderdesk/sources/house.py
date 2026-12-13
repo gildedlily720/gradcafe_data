@@ -155,7 +155,7 @@ KV_PAUSE = (
     "house:pause"  # after a refusal: {"at", "until", "minutes", "refusals", "status", "request"[, "strange"]}
 )
 KV_STRANGE = (
-    "house:strange"  # answers that were not the site's own: {request: {"count", "at", "status", "why"}}
+    "house:strange"  # answers not the site's own: {request: {"count", "at", "status", "why"[, "years"]}}
 )
 KV_SEARCH = "house:search:{year}"  # {"sha256", "changed_at", "listed", "rows": [[DocID, year, name, office]]}
 # {"last_modified", "refreshed_at", "listed", "rows": [[DocID, ...]], "dropped": rows a newer index left out}
@@ -578,7 +578,9 @@ class HouseClerk:
         What is odd about a new body is logged once, when it is stored.
         """
         try:
-            resp = await self._send("POST", SEARCH_URL, what=SEARCH, data={SEARCH_FIELD: str(year)})
+            resp = await self._send(
+                "POST", SEARCH_URL, what=SEARCH, data={SEARCH_FIELD: str(year)}, year=year
+            )
             if resp.status != 200:
                 raise HouseError(f"the member search for {year} answered HTTP {resp.status}")
             if len(resp.content) > MAX_SEARCH_BYTES:
@@ -587,6 +589,7 @@ class HouseClerk:
                     SEARCH_URL,
                     resp.status,
                     f"an answer of {len(resp.content):,} bytes, more than the {MAX_SEARCH_BYTES:,} accepted",
+                    year,
                 )
                 raise HouseError(
                     f"the search answer for {year} has {len(resp.content):,} bytes; it is not read"
@@ -603,11 +606,11 @@ class HouseClerk:
                     rows = parse_search(resp.content, year)
                 except HouseError as exc:
                     self._strange(
-                        SEARCH, SEARCH_URL, resp.status, f"a page that is not its result table ({exc})"
+                        SEARCH, SEARCH_URL, resp.status, f"a page that is not its result table ({exc})", year
                     )
                     raise
                 self._store_search(year, now, digest, rows)
-            self._answered(SEARCH)
+            self._answered(SEARCH, year)
         except HostBlocked as exc:
             if exc.status:  # a request was refused: shown in state(); a pause already running is not
                 self._failed(year, "search", now, str(exc))
@@ -1105,6 +1108,7 @@ class HouseClerk:
         data: dict[str, str] | None = None,
         headers: dict[str, str] | None = None,
         ok_statuses: tuple[int, ...] = (),
+        year: int | None = None,
     ) -> Response:
         """The one place a request leaves this module: redirects off, no retries, refusals remembered.
 
@@ -1133,7 +1137,7 @@ class HouseClerk:
             )
             raise HostBlocked(resp.status, url, pause["minutes"] * 60.0, resp.text[:500])
         if resp.status in _REDIRECTS:
-            self._strange(what, url, resp.status, f"a redirect (HTTP {resp.status})")
+            self._strange(what, url, resp.status, f"a redirect (HTTP {resp.status})", year)
             raise HouseError(
                 f"{what} answered HTTP {resp.status}, a redirect; it is not followed ({method} {url})"
             )
@@ -1216,13 +1220,16 @@ class HouseClerk:
         )
         return record
 
-    def _strange(self, what: str, url: str, status: int, why: str) -> None:
+    def _strange(self, what: str, url: str, status: int, why: str, year: int | None = None) -> None:
         """Count an answer to ``what`` that is not the site's own: a redirect, or a body of another kind.
 
         The second such answer in a row to the same kind of request, within a day, is handled as a
         refusal: the pause starts or lengthens and ``HostBlocked`` is raised. A challenge page
         served with HTTP 200 looks like this; none was seen on 2026-12-13, so the rule is inferred.
         The site's own answer to that kind of request starts the count again (:meth:`_answered`).
+        For the search it has to be an answer for the year (``year``) that had the odd one: in
+        January both years are asked at every poll, and before, the table of one year started the
+        count again between two odd answers for the other, so they never counted as a refusal.
         """
         now = self._now()
         record = self._kv_get(KV_STRANGE)
@@ -1230,20 +1237,35 @@ class HouseClerk:
         entry = record.get(what)
         last = parse_iso(entry.get("at")) if isinstance(entry, dict) else None
         count = 1
+        years: list[int] = []
         if last is not None and timedelta(0) <= now - last < PAUSE_MEMORY:
             count = _count(entry.get("count")) + 1
+            years = self._odd_years(entry)
+        if year is not None and year not in years:
+            years.append(year)
         record[what] = {"count": count, "at": iso(now), "status": status, "why": why}
+        if years:
+            record[what]["years"] = sorted(years)
         self._kv_set(KV_STRANGE, record)
         log.warning("House Clerk answered %s with %s (%s in a row)", what, why, count)
         if count >= STRANGE_IN_A_ROW:
             pause = self._refused(status, what, None, strange=why)
             raise HostBlocked(status, url, pause["minutes"] * 60.0, why)
 
-    def _answered(self, what: str) -> None:
+    def _answered(self, what: str, year: int | None = None) -> None:
         """The site gave its own answer to ``what``: the count of answers that were not its own starts
-        again, and the record of a refusal of that kind of request is cleared."""
+        again, and the record of a refusal of that kind of request is cleared. A search answer for
+        ``year`` does neither while the count, less than a day old, holds odd answers for another
+        year (see :meth:`_strange`)."""
         strange = self._kv_get(KV_STRANGE)
         if isinstance(strange, dict) and what in strange:
+            entry = strange[what]
+            last = parse_iso(entry.get("at")) if isinstance(entry, dict) else None
+            if year is not None and last is not None and timedelta(0) <= self._now() - last < PAUSE_MEMORY:
+                others = [odd for odd in self._odd_years(entry) if odd != year]
+                if others:
+                    self._kv_set(KV_STRANGE, {**strange, what: {**entry, "years": others}})
+                    return
             rest = {key: value for key, value in strange.items() if key != what}
             if rest:
                 self._kv_set(KV_STRANGE, rest)
@@ -1253,6 +1275,12 @@ class HouseClerk:
         if isinstance(pause, dict) and pause.get("request") == what:
             self._kv_delete(KV_PAUSE)
             log.info("House Clerk answered %s again; the record of its refusal is cleared", what)
+
+    @staticmethod
+    def _odd_years(entry: dict[str, Any]) -> list[int]:
+        """The years whose search answers are in a count of answers that were not the site's own."""
+        years = entry.get("years")
+        return [year for year in years if isinstance(year, int)] if isinstance(years, list) else []
 
     def _active_pause(self) -> dict[str, Any] | None:
         """The pause left by a refusal, while it has not run out."""

@@ -8,6 +8,7 @@ strings in them are blanked before commit). Hand-made cases are in
 from __future__ import annotations
 
 import calendar
+import hashlib
 import json
 import time
 from dataclasses import fields, is_dataclass
@@ -508,6 +509,52 @@ def test_wallet_fills_says_when_the_data_api_made_its_oldest_page(settings):
     assert result.answered_at == calendar.timegm((2026, 12, 13, 4, 40, 39))  # the clock, last page
 
 
+@respx.mock
+def test_wallet_fills_does_not_read_a_block_time_after_the_data_api_clock(settings):
+    """S13: a row dated after the Data API's own clock was read like any other, up to year 9999 (the
+    whale bot then raised at every run). Captured page 1 with three rows moved: one to the bound,
+    FUTURE_SLACK_SECONDS after the Date of the answer (read), one a week after it and one to year
+    9999 (unreadable). Without a Date header nothing is bounded."""
+    clock = calendar.timegm((2026, 12, 13, 4, 40, 38))
+    week, year_9999 = clock + 7 * 86400, 253402300000
+    text = (PM / "dataapi_activity_trade_page1_limit5.json").read_text()
+    for old, new in ((1797136802, year_9999), (1797136801, week), (1797136783, clock + 300)):
+        text = text.replace(f'"timestamp":{old},', f'"timestamp":{new},', 1)
+    dated = httpx.Response(200, text=text, headers={"date": "Sun, 13 Dec 2026 04:40:38 GMT"})
+    undated = httpx.Response(200, text=text)
+    respx.get(DATA + "/activity").mock(side_effect=[dated, last_page(), undated, last_page()])
+    result = call(settings, pm.wallet_fills, RANK4, start=1797136700, limit=5)
+    assert [(row.reason, row.timestamp, row.detail) for row in result.unreadable] == [
+        ("bad_timestamp", week, f"timestamp {week} is 604800 s after the Data API's clock"),
+        (
+            "bad_timestamp",
+            year_9999,
+            f"timestamp {year_9999} is {year_9999 - clock} s after the Data API's clock",
+        ),
+    ]
+    assert [fill.timestamp for fill in result.fills] == [1797136787, 1797136787, clock + 300]
+    assert len(call(settings, pm.wallet_fills, RANK4, start=1797136700, limit=5).fills) == 5
+    assert pm.FUTURE_SLACK_SECONDS == 300
+
+
+def test_newest_trade_does_not_take_a_block_time_after_the_data_api_clock(settings):
+    """S13: a newest row in year 9999 made the wallet look active until then."""
+    rows = json.loads((PM / "dataapi_activity_rank1_dormant_50.json").read_text())["data"]
+    trade = dict(next(row for row in rows if row.get("type") == "TRADE"), timestamp=253402300000)
+    answer = httpx.Response(
+        200,
+        json={"data": [trade], "pagination": {"has_more": True, "next_cursor": "x"}},
+        headers={"date": "Sun, 13 Dec 2026 04:40:38 GMT"},
+    )
+    with respx.mock() as mock:
+        mock.get(DATA + "/activity").mock(return_value=answer)
+        got = call(settings, pm.newest_trade, trade["proxy_wallet"])
+    assert got.traded_at is None
+    assert got.failed == "the newest row could not be read (bad_timestamp)"
+    # The row is handed on as unreadable (OPS-5), so it is recorded once instead of disappearing.
+    assert got.unreadable is not None and got.unreadable.reason == "bad_timestamp"
+
+
 # --- wallet fills: the key ---------------------------------------------------------------------------
 @respx.mock
 def test_ext_id_is_the_same_across_a_page_boundary_and_identical_rows_get_ordinals(settings):
@@ -927,6 +974,33 @@ def test_recurring_seconds_of(code, seconds):
     assert pm.recurring_seconds_of(code) == seconds
 
 
+def test_the_spec_marks_the_series_recurrences_that_no_fixture_holds():
+    """S27: polymarket.md listed "annual" and series without a recurrence among the values seen, with
+    no record behind them: no fixture holds either (only a live answer that is not kept). The spec
+    says so now; a fixture that holds one must come with a change of that line."""
+    seen: set[Any] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for series in node.get("series") if isinstance(node.get("series"), list) else ():
+                if isinstance(series, dict):
+                    seen.add(series.get("recurrence"))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    for path in PM.rglob("*.json"):
+        walk(json.loads(path.read_text(encoding="utf-8")))
+    assert {"5m", "15m", "hourly", "daily", "weekly", "monthly"} <= seen
+    assert "annual" not in seen and None not in seen
+    spec = (FIXTURES.parent.parent / "docs" / "sources" / "polymarket.md").read_text(encoding="utf-8")
+    start = spec.index('- `"annual"`')
+    claim = " ".join(spec[start : spec.index("\n\n", start)].split())
+    assert "**Not recorded**" in claim and "no fixture holds either" in claim
+
+
 # --- CLOB prices -------------------------------------------------------------------------------------
 BOOK_TOKEN = "19830138103155427354579425893303398904208550475895360582465715721785944321950"
 
@@ -952,6 +1026,24 @@ def test_top_of_book_empty_side_and_no_orderbook(settings):
         )
         assert call(settings, pm.top_of_book, BOOK_TOKEN) == (Decimal("0.096"), None)
         assert call(settings, pm.ledger_token_top, "1") == (None, None)
+
+
+def test_the_closed_market_book_404_the_spec_cites_is_on_record_and_reads_as_no_price(settings):
+    """S26: polymarket.md said a /book 404 for a closed V2 market was observed live, but neither a
+    fixture nor exchanges.json held that answer (its six 404s are other routes). The body is kept
+    now, its request in the MANIFEST and the market in the two other live captures of that run."""
+    record = PM / "clob_book_closed_v2_404_live.json"
+    token = "481298427127375820714202089132872703526274341512967494430262727078691471360"
+    manifest = (PM / "MANIFEST.md").read_text(encoding="utf-8")
+    row = next(line for line in manifest.splitlines() if line.startswith(f"| `{record.name}` |"))
+    assert hashlib.sha256(record.read_bytes()).hexdigest() in row and f"/book?token_id={token}` -> 404" in row
+    assert token in (PM / "gamma_markets_keyset_recurring_live.json").read_text(encoding="utf-8")
+    spec = (FIXTURES.parent.parent / "docs" / "sources" / "polymarket.md").read_text(encoding="utf-8")
+    for claim in ("A closed market's token gives the", "| 19 | CLOB answer for the token of a closed market"):
+        assert record.name in spec[spec.index(claim) : spec.index(claim) + 400]
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(CLOB + "/book").mock(return_value=served(record, 404))
+        assert call(settings, pm.top_of_book, token) == (None, None)
 
 
 def test_top_of_book_refuses_what_it_cannot_read(settings):

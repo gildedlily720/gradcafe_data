@@ -20,10 +20,12 @@ MAX_BRIEF = 1900  # Discord rejects message content over 2000 characters
 _MD_SPECIAL = re.compile(r"([\\*_~`|<\[\]])")
 ZWSP = "\u200b"  # zero-width space: breaks a mention or an auto-link without changing how the text reads
 # Never carried from outside text into a brief, the console or the terminal: C0 and C1 control characters
-# (an escape sequence could restyle or rewrite the reader's terminal) and the Unicode bidirectional
+# (an escape sequence could restyle or rewrite the reader's terminal), the Unicode bidirectional
 # embedding, override and isolate controls (a right-to-left override inside a market title would make
-# everything after it on the line, the amount included, display reversed).
-UNSAFE_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+# everything after it on the line, the amount included, display reversed) and the three invisible
+# direction marks U+200E, U+200F and U+061C (S09: a right-to-left mark at the end of an officer title
+# made "+20 $1.25M paid" after it display as "$1.25 20+ ;M paid" in a browser).
+UNSAFE_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
 
 
 def esc(text: Any) -> str:

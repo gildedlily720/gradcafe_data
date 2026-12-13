@@ -482,6 +482,13 @@ def test_console_output_never_carries_terminal_controls_or_direction_overrides(c
     assert "\tcol\nnext" in printed  # tab and newline are layout, not controls
 
 
+def test_console_output_never_carries_an_invisible_direction_mark(capsys):
+    """S09: U+200F, U+061C and U+200E reorder the figures next to them as the controls above do."""
+    cli.out("buyer is Chief Executive Officer\u200f +20 $1.25M paid \u061c\u200e")
+    printed = capsys.readouterr().out
+    assert printed == "buyer is Chief Executive Officer\ufffd +20 $1.25M paid \ufffd\ufffd\n"
+
+
 def test_a_value_with_line_breaks_or_tabs_keeps_to_its_own_cell():
     """Outside text in a cell cannot start a row or a column of its own; the table keeps its layout."""
     text = cli.table(

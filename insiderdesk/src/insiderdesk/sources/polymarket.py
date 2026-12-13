@@ -66,8 +66,9 @@ Verified, and by what
   15 minutes, 1 hour) and four other markets: see :func:`recurring_seconds_of`.
 * CLOB book: ``clob_book_binary_yes.json``; live on 2026-12-13 a V2 book (``"version": "v2"``)
   and, for the token of a market that had closed and resolved seven minutes earlier, a 404 with
-  the same body as for an unknown token (spec 16 item 19, now observed once). Only that exact
-  body means "no book"; any other 404 is a :class:`PolymarketError`.
+  the same body as for an unknown token (spec 16 item 19, observed once:
+  ``clob_book_closed_v2_404_live.json``). Only that exact body means "no book"; any other 404 is a
+  :class:`PolymarketError`.
 
 Measured on 2026-12-13 only; re-measure after the NEX launch of 2026-12-14 (spec 14)
 -------------------------------------------------------------------------------------
@@ -146,6 +147,11 @@ MIN_FILL_AMOUNT = Decimal("0.000001")
 MAX_FILL_AMOUNT = Decimal("1000000000000")
 MIN_FILL_PRICE = Decimal("0.0000000001")
 MAX_BOARD_AMOUNT = Decimal("1000000000000")  # a leaderboard profit or volume of a trillion is not real
+# A block is served after it is made: in the 26 recon answers with rows and a Date header, the newest
+# row was 2 s or more older than the Date. A row whose block time is later than the Data API's clock
+# (that Date) by more than this is unreadable (bad_timestamp). Before, a row of year 9999 was read,
+# and the whale bot raised at every later run (S13).
+FUTURE_SLACK_SECONDS = 300
 
 SORT_BY = ("PNL", "VOLUME")  # spec 3.1
 ACTIVITY_TYPES = frozenset(
@@ -604,8 +610,9 @@ class Unreadable:
     ``unknown_type``, ``no_transaction_hash``, ``bad_transaction_hash``, ``bad_wallet``,
     ``bad_side``, ``bad_token_id``, ``bad_condition_id``, ``bad_timestamp``, ``bad_size``,
     ``bad_price``, ``bad_usdc_size``, ``bad_outcome_index``, ``outcome_index_conflict``,
-    ``combo_signs_disagree`` and ``bad_text``. ``wallet``, ``tx_hash`` and ``timestamp`` are filled
-    only when the served value is well formed.
+    ``combo_signs_disagree`` and ``bad_text``. ``bad_timestamp`` also covers a block time more than
+    ``FUTURE_SLACK_SECONDS`` after the Data API's clock. ``wallet``, ``tx_hash`` and ``timestamp``
+    are filled only when the served value is well formed.
     """
 
     key: str
@@ -668,7 +675,7 @@ def _combo_check(system: str, condition: str, served_index: Any, slug: str, is_c
         raise _Bad("combo_signs_disagree", "combo token but is_combo false")
 
 
-def _read_row(row: Any, typed: bool) -> tuple[tuple[str, ...], dict[str, Any]]:
+def _read_row(row: Any, typed: bool, clock: int | None = None) -> tuple[tuple[str, ...], dict[str, Any]]:
     """One row -> (the key parts without the ordinal, the other Fill fields). Raises :class:`_Bad`."""
     if not isinstance(row, dict):
         raise _Bad("not_an_object", f"a row is {type(row).__name__}, not an object")
@@ -704,6 +711,10 @@ def _read_row(row: Any, typed: bool) -> tuple[tuple[str, ...], dict[str, Any]]:
     traded_at = _utc_from_epoch(timestamp) if timestamp is not None and timestamp > 0 else None
     if timestamp is None or traded_at is None:
         raise _Bad("bad_timestamp", f"timestamp {_shown(row.get('timestamp'))}")
+    if clock is not None and timestamp > clock + FUTURE_SLACK_SECONDS:
+        raise _Bad(
+            "bad_timestamp", f"timestamp {timestamp} is {timestamp - clock} s after the Data API's clock"
+        )
     size, price = _number(row.get("size")), _number(row.get("price"))
     if size is None or not MIN_FILL_AMOUNT <= size[0] < MAX_FILL_AMOUNT:
         raise _Bad(
@@ -784,12 +795,16 @@ def _unreadable(row: Any, reason: str, detail: str, ordinal_of: dict[str, int]) 
     )
 
 
-def read_fills(rows: Sequence[Any], *, typed: bool = True) -> tuple[list[Fill], list[Unreadable]]:
+def read_fills(
+    rows: Sequence[Any], *, typed: bool = True, clock: int | None = None
+) -> tuple[list[Fill], list[Unreadable]]:
     """Normalize served rows, in served order; pure. Never raises for a row.
 
     ``typed=True`` reads ``/v2/activity`` rows: every row must be ``type`` ``TRADE``. ``typed=False``
     reads ``/v2/trades`` rows, which have no ``type`` and no ``usdc_size`` (spec 4.2). Pass every
-    row of one poll at once: the ordinal ``n`` of the fill key is counted over them.
+    row of one poll at once: the ordinal ``n`` of the fill key is counted over them. ``clock``, the
+    Data API's clock as it answered (:func:`answer_time`), makes a row whose block time is more than
+    ``FUTURE_SLACK_SECONDS`` after it unreadable; without it, block times are not bounded.
     """
     fills: list[Fill] = []
     unreadable: list[Unreadable] = []
@@ -797,7 +812,7 @@ def read_fills(rows: Sequence[Any], *, typed: bool = True) -> tuple[list[Fill], 
     bad_ordinal_of: dict[str, int] = {}
     for row in rows:
         try:
-            group, fields = _read_row(row, typed)
+            group, fields = _read_row(row, typed, clock)
         except _Bad as bad:
             unreadable.append(_unreadable(row, bad.reason, bad.detail, bad_ordinal_of))
             continue
@@ -830,8 +845,10 @@ async def wallet_fills(http: Http, wallet: str, *, start: int, limit: int = 500)
     &start=<start>&limit=<limit>``, then ``&cursor=<next_cursor>`` with every filter re-sent (the
     feed's cursor holds no filter, spec 2.1) until ``has_more`` is false. Ordinals are counted after
     all pages are merged, so a fill gets the same ``ext_id`` whatever page it came on. A row that
-    cannot be read lands in ``unreadable``. A row older than ``start`` (the filter was not
-    honoured) is read like the others and counted in ``before_start``: the caller decides.
+    cannot be read lands in ``unreadable``, also one whose block time is more than
+    ``FUTURE_SLACK_SECONDS`` after the last readable ``Date`` of the pages (none is bounded when no
+    page had one). A row older than ``start`` (the filter was not honoured) is read like the others
+    and counted in ``before_start``: the caller decides.
     """
     address = _wallet(wallet)
     if not isinstance(start, int) or isinstance(start, bool) or start < 0:
@@ -871,7 +888,7 @@ async def wallet_fills(http: Http, wallet: str, *, start: int, limit: int = 500)
     # All rows of a transaction share one timestamp and every ordinal is counted within one
     # transaction, so a row older than start does not change the key of any other row.
     ordered = sorted(rows, key=_served_time)
-    fills, unreadable = read_fills(ordered, typed=True)
+    fills, unreadable = read_fills(ordered, typed=True, clock=answered)
     return WalletFills(
         wallet=address,
         start=start,
@@ -925,7 +942,7 @@ async def newest_trade(http: Http, wallet: str) -> NewestTrade:
         return NewestTrade(failed="the answer has no 'data' array")
     if not rows:
         return NewestTrade()
-    fills, unreadable = read_fills(rows[:1], typed=True)
+    fills, unreadable = read_fills(rows[:1], typed=True, clock=answer_time(response))
     if not fills:
         row = unreadable[0] if unreadable else None
         reason = row.reason if row is not None else "unreadable"
@@ -1316,9 +1333,9 @@ async def top_of_book(http: Http, token_id: str) -> tuple[Decimal | None, Decima
     A 404 with the documented body (``{"error": "No orderbook exists for the requested token id"}``)
     means no live price and gives ``(None, None)``: served for an unknown token (spec 9,
     ``clob_price_unknown_token_404.json``, captured on ``/price``) and, live on 2026-12-13 on
-    ``/book``, for the token of a V2 market seven minutes after it closed and resolved (the spec had
-    not tested a closed market). A 404 with any other body is a :class:`PolymarketError`: a moved
-    route must not read as "no price".
+    ``/book``, for the token of a V2 market seven minutes after it closed and resolved
+    (``clob_book_closed_v2_404_live.json``). A 404 with any other body is a
+    :class:`PolymarketError`: a moved route must not read as "no price".
     """
     tid = _token(token_id)
     route = "clob /book"

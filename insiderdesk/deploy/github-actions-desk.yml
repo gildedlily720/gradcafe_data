@@ -20,8 +20,15 @@
 #   - The database travels between runs in the Actions cache. GitHub drops caches that are not
 #     used for seven days; if that happens the next run starts fresh, loads recent filings as
 #     context and alerts on nothing old.
-#   - The Senate feed stays off. Enabling it means accepting the Senate eFD agreement yourself:
-#     read docs/SENATE_AGREEMENT.md first, then add SENATE_EFD_ACCEPT_AGREEMENT: "true" below.
+#   - The Senate feed stays off here, and SENATE_EFD_ACCEPT_AGREEMENT is pinned to "false" below:
+#     with it on, the database would hold the eFD session cookie, and the Actions cache is not
+#     private. A workflow run for a pull request can restore the caches of the branch it targets,
+#     with workflow code the pull request chose, and on a public repository anyone can open one,
+#     from a fork too (GitHub's documentation of the cache warns of this). For the Senate feed, run
+#     the desk on a machine of your own (docs/SENATE_AGREEMENT.md first; then deploy/Dockerfile or
+#     deploy/insiderdesk.service). This job itself never runs for a pull request.
+#   - For the same reason, treat the rest of the database (what the desk read and decided, built
+#     from public records) as readable by anyone who can open a pull request.
 #   - On a public repository the run log is public. The desk never prints the contact address or
 #     the webhook, but the log does show counts and the names that appear in public filings.
 #
@@ -45,6 +52,8 @@ concurrency:
 
 jobs:
   once:
+    # Never for a pull request: its run must not restore the database or save one (see the header).
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -54,6 +63,8 @@ jobs:
       INSIDERDESK_DB: ${{ github.workspace }}/insiderdesk/var/insiderdesk.db
       SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
       DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+      # Off for good in this workflow: the session cookie would sit in the Actions cache (header).
+      SENATE_EFD_ACCEPT_AGREEMENT: "false"
     steps:
       - uses: actions/checkout@v7
 

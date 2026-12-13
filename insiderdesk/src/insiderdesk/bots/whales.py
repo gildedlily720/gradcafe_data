@@ -1022,11 +1022,19 @@ class WhaleTracker(Bot):
         """One activity request per tracked wallet (all pages), and per wallet still inside its extra
         window after leaving the list. A failing wallet is counted and skipped, its last poll time
         unchanged; a refusal stops the round. The last successful poll of every wallet is one kv
-        record, written even when the round stops early."""
+        record, written even when the round stops early. A wallet polled no more keeps its entry
+        until that is older than the window (a poll would then start cold without it): before, every
+        wallet ever polled stayed in the record (S38)."""
         tracked = [row["address"] for row in self.store.tracked_whales()]
         wallets = tracked + [address for address in self._departed(now) if address not in set(tracked)]
         stored = self.store.kv_get(KV_POLLS)
-        polls: dict[str, Any] = dict(stored) if isinstance(stored, dict) else {}
+        window, polled_now = float(self.settings.whale_window_seconds), set(wallets)
+        polls: dict[str, Any] = {}
+        for address, record in (stored if isinstance(stored, dict) else {}).items():
+            at = record.get("at") if isinstance(record, dict) else None
+            age = _age(at, now) if isinstance(at, str) else None
+            if address in polled_now or (age is not None and age <= window):
+                polls[address] = record
         unreadable: list[tuple[str, str, bool]] = []
         already = len(run.new_rows)
         polled = failed = waiting = late = 0

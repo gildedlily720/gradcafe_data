@@ -207,6 +207,15 @@ def test_readme_documents_every_command():
     assert not missing, f"README.md does not document: {', '.join(missing)}"
 
 
+def test_readme_names_the_credentials_the_desk_keeps():
+    """S28: the README said the desk "holds no keys", but it keeps a Discord webhook URL, may keep a
+    keyed Polygon RPC address and keeps the Senate eFD session cookie in its database."""
+    opening = " ".join(README.read_text().split("## Read this first")[0].split())
+    assert "holds no keys" not in opening
+    for kept in ("Discord webhook URL", "Polygon RPC address", "eFD session cookie"):
+        assert kept in opening, kept
+
+
 def test_readme_links_point_at_files_that_exist():
     text = README.read_text()
     for target in re.findall(r"\]\(([^)#]+)\)", text):

@@ -614,6 +614,33 @@ def test_market_position_pays_the_ask_is_marked_at_the_bid_and_settles_at_the_pa
     assert view["value_usd"] == pytest.approx(178.57, abs=0.01)
 
 
+def test_outside_text_cannot_forge_a_line_of_the_log(settings, store, caplog):
+    """S08: the label (a market's question and outcome, as served) and the error text were logged
+    with %s, so a line break in either started a line of its own in the log."""
+    forged = "\n2026-12-12 15:05:00,000 ERROR   insiderdesk.engine: forged line"
+    clock = Clock("2026-12-12T15:05:00")
+    alert_for(store, whale_signal(outcome="Yes" + forged + "\u2028\x1b[2J"), iso(clock.now))
+    alert_for(store, insider_signal(), "2026-12-07T15:00:00Z")
+
+    async def token_top(http, token_id):
+        raise RuntimeError("book unreadable" + forged)
+
+    async def settlement(http, condition_id, token_id):
+        return None
+
+    async def history(http, ticker, start, end):
+        raise RuntimeError("benchmark unreadable" + forged)
+
+    caplog.set_level("WARNING", logger="insiderdesk.paper")
+    run(ledger(settings, store, clock, token_top=token_top, settlement=settlement, history=history).refresh())
+    lines = [record.getMessage() for record in caplog.records if record.name == "insiderdesk.paper"]
+    assert any(line.startswith("paper ledger: could not price Yes\\n2026-12-12") for line in lines), lines
+    assert any(line.startswith("paper ledger: no SPY benchmark this round: benchmark") for line in lines)
+    assert any(line.startswith("paper ledger: price lookup failed for ACME: benchmark") for line in lines)
+    for line in lines:
+        assert line.isprintable() and "forged line" in line, line
+
+
 def test_market_that_resolved_before_entry_is_skipped_not_backdated(settings, store):
     clock = Clock("2026-12-12T15:05:00")
     alert_for(store, whale_signal(), iso(clock.now))

@@ -1292,6 +1292,48 @@ def test_a_wallet_that_left_the_list_is_polled_for_one_more_window(desk):
     assert [w["address"] for w in desk.store.tracked_whales()] == [A, B]
 
 
+def test_fills_dated_after_the_data_api_clock_are_unreadable_and_open_no_cluster(desk):
+    """Hand-built (S13): three buys dated a week after the Data API's clock (its Date header), then
+    three in year 9999. Before, the first were stored live, gave a signal dated a week ahead and
+    kept its cluster open (its book asked for at every run) all week; the second made this run and
+    every later one raise (year 10000 is out of range). Now each row is unreadable (bad_timestamp)."""
+    started(desk)
+    for when in (desk.ts + 7 * 86400, 253402300000):
+        rows = [fill(wallet, when + i * 60) for i, wallet in enumerate((A, B, C))]
+        for wallet, row in zip((A, B, C), rows, strict=True):
+            desk.service.pages[wallet] = page([row]).text
+        stats = desk.run(after=150)
+        assert (stats.signals, stats.errors) == (0, 0)
+    assert desk.rows() == [] and desk.signals() == []
+    assert not desk.store.kv_get(KV_CLUSTERS) and desk.service.count["book"] == 0
+    assert desk.bot.describe()["unreadable_rows"] == {"bad_timestamp": 6}
+    desk.run(after=150)  # the next run goes through too
+
+
+def test_the_poll_record_of_a_wallet_polled_no_more_is_dropped_once_it_is_cold(desk):
+    """Hand-built (S38): the record of the last poll was kept for every wallet ever polled, and
+    rewritten every round; the doctor kept counting what the last poll of a long-gone wallet said.
+    A wallet that left the list and its extra window loses its record once that is older than the
+    window, when a poll would start cold without it anyway."""
+    desk.settings.whale_leaderboard_refresh_seconds = 300
+    started(desk)
+    desk.service.pages[C] = page([fill(C, desk.ts - 2000)]).text  # served whatever start says (ACC-8)
+    desk.service.board = board_of(A, B)
+    desk.run(after=300)  # rebuilt: C leaves now, and is polled for one more window
+    desk.run(after=600)
+    assert desk.store.kv_get(KV_POLLS)[C]["before_start"] == 1
+
+    def doctor_says() -> str:
+        return {check.name: check for check in run(desk.bot.doctor())}["activity rows"].detail
+
+    assert "the last poll of 1 wallet served rows older than the requested start" in doctor_says()
+    desk.run(after=301)  # C is polled no more; its last poll, 301 s old, could still start a warm one
+    assert sorted(desk.store.kv_get(KV_POLLS)) == sorted([A, B, C])
+    desk.run(after=600)  # 901 s old: dropped
+    assert sorted(desk.store.kv_get(KV_POLLS)) == sorted([A, B])
+    assert "older than the requested start" not in doctor_says()
+
+
 def test_a_wallet_that_left_the_list_still_counts_in_a_cluster_and_is_marked(desk):
     """Hand-built: C leaves the list at a refresh, then completes a cluster inside its extra window.
     T counts it (3 of 3, never 3 of 2); its standing is that of the last list it was on."""

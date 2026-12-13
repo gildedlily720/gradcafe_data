@@ -15,8 +15,11 @@ Around them: a funnel that accounts for **every** record scanned (kept or killed
 terminal in the browser, a paper ledger that tracks what a fixed stake on every brief would have
 done against SPY, and a command line.
 
-insiderdesk only **reads public records**. It has no brokerage connection, holds no keys, and
-cannot place a trade.
+insiderdesk only **reads public records**. It has no brokerage connection, no wallet and no trading
+keys, and cannot place a trade. It does keep credentials, and they are worth protecting: the
+Discord webhook URL (anyone who has it can post to your channel), the Polygon RPC address if you
+set one (such addresses often carry an API key) and, once the Senate feed is on, the eFD session
+cookie in the database.
 
 ## Read this first
 
@@ -330,7 +333,9 @@ All settings are environment variables, read from the real environment first and
 - **GitHub Actions**: [deploy/github-actions-desk.yml](deploy/github-actions-desk.yml) is an
   opt-in template that runs `insiderdesk once` every 15 minutes. It does nothing until you copy it
   into `.github/workflows/` and add your secrets. It suits FORM 4 WATCH and CONGRESS RADAR; WHALE
-  TRACKER needs the minute-level polling of a real process.
+  TRACKER needs the minute-level polling of a real process. It keeps the Senate feed off: the
+  database travels in the Actions cache, which a pull request can restore, so it must never hold
+  the eFD session cookie.
 
 None of the three has been run as a deployment yet. The package they install has been checked: a
 wheel built from this directory and installed into an empty environment passes

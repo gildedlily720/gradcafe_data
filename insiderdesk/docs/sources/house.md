@@ -1835,8 +1835,13 @@ below; the rest of 12.1 stands.
    be read (or is over the size limit), a PTR answer that is not a PDF, and a redirect of any
    request are counted per kind of request; the second in a row within a day is handled as a
    refusal (point 4). Such an answer never clears a pause. The site's own answer of that kind resets
-   the count. An index answer that is not the ZIP stays with the index back-off. What a challenge
-   page from this site looks like is still unknown (section 10, point 8): this rule is inferred.
+   the count; for the search, only an answer for the year that had the odd one. In January both
+   years are asked at every poll, and before, the table of one year reset the count between two odd
+   answers for the other, which therefore never counted as a refusal: a failed search at every poll
+   and a pass note of "nothing new" while that year's index still answered (S39, reproduced with a
+   challenge page for one year). An index answer that is not the ZIP stays with the index back-off.
+   What a challenge page from this site looks like is still unknown (section 10, point 8): this
+   rule is inferred.
 6. **Filing dates lost with an index row (F2).** Reproduced: on a new desk whose first index read
    failed, discover returned 512 undated references instead of 66; an index listing half the PTRs
    gave 256 undated references, and one unreadable index row turned that old PTR into an undated
