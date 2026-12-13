@@ -3,7 +3,7 @@
 #   git clone <your fork> ~/insiderdesk-repo && cd ~/insiderdesk-repo/insiderdesk
 #   python3 -m venv .venv && .venv/bin/pip install .
 #   cp .env.example .env                      # fill in SEC_USER_AGENT etc.; chmod 600 .env
-#   mkdir -p var                              # the database folder: it must exist before the unit starts
+#   mkdir -p -m 700 var                       # the database folder: it must exist before the unit starts
 #   mkdir -p ~/.config/systemd/user
 #   cp deploy/insiderdesk.service ~/.config/systemd/user/
 #   # edit the four paths below if your checkout lives somewhere else
@@ -14,6 +14,9 @@
 #
 # The terminal listens on 127.0.0.1:8765 by default. To look at it from another machine use an SSH
 # tunnel (ssh -L 8765:127.0.0.1:8765 you@server); it has no login and should not face the internet.
+#
+# UMask=0077 keeps every file the desk creates readable by you only: the database holds the Senate
+# session cookie and everything the desk has recorded.
 #
 # The sandbox lines at the end of [Service] make the whole home folder read-only except var/, which
 # is why var/ must exist first (without it the unit fails with status 226/NAMESPACE). A user unit
@@ -34,6 +37,7 @@ ExecStart=%h/insiderdesk-repo/insiderdesk/.venv/bin/insiderdesk run
 Restart=on-failure
 RestartSec=20
 TimeoutStopSec=25
+UMask=0077
 # The desk only needs to write its database folder.
 NoNewPrivileges=true
 PrivateTmp=true

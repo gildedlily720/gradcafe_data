@@ -147,6 +147,12 @@ ENV_VARS: dict[str, tuple[str, str]] = {
     "INSIDERDESK_HOME": ("", "Folder holding a .env file with the variables above."),
     "INSIDERDESK_HOST": ("127.0.0.1", "Bind address of the terminal web UI."),
     "INSIDERDESK_PORT": ("8765", "Port of the terminal web UI."),
+    "INSIDERDESK_ALLOWED_HOSTS": (
+        "",
+        "Comma-separated host names the terminal also answers to, besides 127.0.0.1, localhost, [::1] and "
+        "INSIDERDESK_HOST: the name in the address bar when it is reached through your own proxy. Any other "
+        "Host header gets 400, which keeps DNS rebinding out.",
+    ),
     "INSIDERDESK_BOTS": (
         "",
         "Comma-separated subset of bots to run (form4,congress,whales,convergence,brief). Empty = all.",
@@ -324,6 +330,7 @@ class Settings:
     db_path: Path = field(default_factory=lambda: PROJECT_DIR / "var" / "insiderdesk.db")
     host: str = "127.0.0.1"
     port: int = 8765
+    allowed_hosts: tuple[str, ...] = ()
     bots: tuple[str, ...] = ()
     log_level: str = "INFO"
 
@@ -396,6 +403,9 @@ class Settings:
             db_path=Path(db).expanduser() if db else PROJECT_DIR / "var" / "insiderdesk.db",
             host=text("INSIDERDESK_HOST") or "127.0.0.1",
             port=_num(env, "INSIDERDESK_PORT", int, 1),
+            allowed_hosts=tuple(
+                h.strip().lower() for h in text("INSIDERDESK_ALLOWED_HOSTS").split(",") if h.strip()
+            ),
             bots=bots,
             log_level=text("INSIDERDESK_LOG_LEVEL").upper() or "INFO",
         )

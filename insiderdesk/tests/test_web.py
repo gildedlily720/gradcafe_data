@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from factories import form4_filing
 from helpers import no_sleep, run
+from insiderdesk.config import Settings
 from insiderdesk.engine import Engine
 from insiderdesk.http import Http
 from insiderdesk.web import app as web
@@ -17,6 +18,7 @@ from seeding import seed
 
 SECRET_WEBHOOK = "https://discord.com/api/webhooks/123456789012345678/SECRET-token_value"
 SECRET_CONTACT = "ops@example.org"
+LOCAL = "http://127.0.0.1"  # the terminal answers only to the names it is reached by (see below)
 
 
 @pytest.fixture
@@ -24,7 +26,7 @@ def client(settings, store, capsys):
     settings.discord_webhook_url = ""
     seed(settings, store)
     capsys.readouterr()  # swallow the console briefs
-    return TestClient(create_app(settings, store))
+    return TestClient(create_app(settings, store), base_url=LOCAL)
 
 
 def test_overview_numbers_come_from_the_stored_records(client):
@@ -151,6 +153,67 @@ def test_the_api_is_read_only_and_sets_safe_headers(client):
     assert page.status_code == 200 and "text/html" in page.headers["content-type"]
 
 
+@pytest.mark.parametrize(
+    "host",
+    [
+        "rebind.attacker.example",
+        "rebind.attacker.example:8765",
+        "127.0.0.1.attacker.example:8765",
+        "localhost.attacker.example",
+        "testserver",
+        "[::2]:8765",
+        "127.0.0.1:port",
+        "",
+    ],
+)
+def test_a_request_under_any_other_host_name_is_refused(settings, store, host):
+    """DNS rebinding: a page on another site makes the browser send requests to this machine under
+    that site's own name, and read the answers as its own. Under any name the terminal is not reached
+    by, every path answers 400 and shows nothing."""
+    seed(settings, store)
+    client = TestClient(create_app(settings, store), base_url=LOCAL)
+    for path in ("/api/signals", "/api/overview?window=all", "/api/state", "/", "/healthz", "/static/app.js"):
+        response = client.get(path, headers={"Host": host})
+        assert response.status_code == 400, path
+        assert response.text == "Invalid host header", path
+        assert response.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.parametrize(
+    ("bind", "host"),
+    [
+        ("127.0.0.1", "127.0.0.1:8765"),
+        ("127.0.0.1", "localhost:8765"),
+        ("127.0.0.1", "LOCALHOST"),
+        ("127.0.0.1", "[::1]:8765"),
+        ("127.0.0.1", "[::1]"),
+        ("0.0.0.0", "127.0.0.1:8765"),  # Docker: bound to every address, reached through the published port
+        ("0.0.0.0", "localhost:8765"),
+        ("192.168.1.20", "192.168.1.20:8765"),  # the address it was bound to
+        ("::1", "[::1]:9000"),
+        ("127.0.0.1", "desk.example.net"),  # INSIDERDESK_ALLOWED_HOSTS, e.g. behind the operator's proxy
+        ("127.0.0.1", "Desk.Example.Net:443"),
+        ("127.0.0.1", "[fd00::5]:8765"),
+    ],
+)
+def test_the_terminal_answers_to_its_local_names_its_bind_address_and_the_configured_names(
+    settings, store, bind, host
+):
+    settings.host = bind
+    settings.allowed_hosts = ("desk.example.net", "[fd00::5]")
+    client = TestClient(create_app(settings, store), base_url=LOCAL)
+    for path in ("/healthz", "/api/state", "/"):
+        assert client.get(path, headers={"Host": host}).status_code == 200, (path, host)
+
+
+def test_allowed_host_names_are_read_from_the_environment():
+    loaded = Settings.load(
+        {"INSIDERDESK_ALLOWED_HOSTS": " desk.example.net, Other.Example.org:8443 ,,"}, use_files=False
+    )
+    assert loaded.allowed_hosts == ("desk.example.net", "other.example.org:8443")
+    assert Settings.load({}, use_files=False).allowed_hosts == ()
+
+
 def test_no_endpoint_leaks_the_contact_address_the_webhook_or_the_session_store(settings, store, capsys):
     settings.sec_user_agent = f"Test Operator {SECRET_CONTACT}"
     seed(settings, store)
@@ -159,7 +222,7 @@ def test_no_endpoint_leaks_the_contact_address_the_webhook_or_the_session_store(
     store.kv_set("senate_efd_session", {"sessionid": "SECRET-cookie-value", "csrftoken": "SECRET-csrf"})
     http = Http(settings, store, sleep=no_sleep)
     engine = Engine(settings, store=store, http=http, bots={})
-    client = TestClient(create_app(settings, store, engine))
+    client = TestClient(create_app(settings, store, engine), base_url=LOCAL)
     signal_id = client.get("/api/signals").json()["items"][0]["id"]
     paths = ["/api/overview?window=all", "/api/tape", "/api/signals", f"/api/signals/{signal_id}", "/api/alerts",
              "/api/paper", "/api/whales", "/api/rubric", "/api/state", "/healthz", "/"]  # fmt: skip

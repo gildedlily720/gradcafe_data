@@ -15,7 +15,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -61,6 +61,7 @@ CSP = (
     "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
     "base-uri 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
 )  # the Trusted Types directives repeat the page's own meta tag, so the header alone also enforces them
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")  # always answered to, whatever the bind address
 
 
 # --- helpers --------------------------------------------------------------------------------------
@@ -440,9 +441,43 @@ def state_token(store: Store) -> dict[str, Any]:
 
 
 # --- app ------------------------------------------------------------------------------------------
+def host_name(header: str | None) -> str | None:
+    """The name in a Host header (``name``, ``name:port``, ``[v6]`` or ``[v6]:port``), lower-cased and
+    without brackets; None when the header is missing or cannot be read."""
+    value = (header or "").strip().lower()
+    if value.startswith("["):
+        name, closed, rest = value[1:].partition("]")
+        port_ok = not rest or (rest[0] == ":" and rest[1:].isdigit())
+        return name if closed and port_ok and name else None
+    name, colon, port = value.partition(":")
+    return name if name and (not colon or port.isdigit()) else None
+
+
+def allowed_hosts(settings: Settings) -> frozenset[str]:
+    """The names the terminal answers to: 127.0.0.1, localhost, [::1], the address it is bound to and
+    ``INSIDERDESK_ALLOWED_HOSTS``. A port in a configured name is ignored, brackets are optional."""
+    names = set(LOCAL_HOSTS)
+    for configured in (settings.host, *settings.allowed_hosts):
+        value = configured.strip().lower()
+        name = value if value.count(":") > 1 and not value.startswith("[") else host_name(value)  # bare IPv6
+        if name:
+            names.add(name)
+    return frozenset(names)
+
+
 class _Headers(BaseHTTPMiddleware):
+    def __init__(self, app: Any, allowed: frozenset[str]) -> None:
+        super().__init__(app)
+        self.allowed = allowed
+
     async def dispatch(self, request, call_next):
-        response = await call_next(request)
+        if host_name(request.headers.get("host")) in self.allowed:
+            response = await call_next(request)
+        else:
+            # DNS rebinding: a page on another site can make the browser send its requests here under
+            # a name that site controls, and read the answers as its own. Such a request carries that
+            # name in its Host header, so it is refused before any route runs.
+            response = PlainTextResponse("Invalid host header", status_code=400)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("Content-Security-Policy", CSP)
@@ -456,10 +491,11 @@ def create_app(
 ) -> FastAPI:
     """Build the terminal app. Pass the running ``engine`` to show live bot state; without it the
     app still serves everything recorded in the database (``insiderdesk serve``). ``demo`` marks a
-    database of fictional sample records (``insiderdesk demo``) so the page can say so."""
+    database of fictional sample records (``insiderdesk demo``) so the page can say so. A request
+    under a host name outside :func:`allowed_hosts` gets 400."""
     store = store or (engine.store if engine is not None else Store(settings.db_path))
     app = FastAPI(title="insiderdesk", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
-    app.add_middleware(_Headers)
+    app.add_middleware(_Headers, allowed=allowed_hosts(settings))
 
     @app.get("/healthz")
     def healthz() -> dict[str, Any]:

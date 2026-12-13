@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sqlite3
+import stat
 import threading
 import uuid
 from collections.abc import Iterable, Sequence
@@ -370,6 +372,26 @@ def _rows(rows: Iterable[sqlite3.Row]) -> list[dict[str, Any]]:
     return [r for r in (_row(x) for x in rows) if r is not None]
 
 
+def _make_private(path: Path) -> None:
+    """Create the database file readable and writable by its owner only, and take the group and
+    other bits off an existing one and its -wal and -shm files. SQLite gives the -wal and -shm files
+    it creates the mode of the database file. A file this process may not change (owned by someone
+    else, on a read-only disk) is left as it is, and a path it cannot create is left to SQLite to
+    report."""
+    try:
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except OSError:  # it exists already, or SQLite will say why it cannot be opened
+        pass
+    for name in (path.name, f"{path.name}-wal", f"{path.name}-shm"):
+        candidate = path.with_name(name)
+        try:
+            mode = stat.S_IMODE(candidate.stat().st_mode)
+            if mode & 0o077:
+                candidate.chmod(mode & 0o700)
+        except OSError:
+            continue
+
+
 class Store:
     def __init__(self, path: str | Path):
         self._memory = str(path) == ":memory:"
@@ -378,7 +400,11 @@ class Store:
             self._uri = f"file:insiderdesk-{uuid.uuid4().hex}?mode=memory&cache=shared"
         else:
             self.path = Path(path)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            # The database holds the Senate session cookie and the desk's records: only its owner may
+            # read it. A folder made here is private too; an existing one (a home folder, /tmp) is not
+            # changed.
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _make_private(self.path)
             self._uri = ""
         self._local = threading.local()
         self._all: list[sqlite3.Connection] = []

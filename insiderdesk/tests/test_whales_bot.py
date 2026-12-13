@@ -19,9 +19,11 @@ import copy
 import json
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from email.utils import format_datetime
 from typing import Any
 
 import httpx
@@ -210,11 +212,16 @@ class Service:
     """Hand-built stand-in for the Data API, Gamma, the CLOB and the Polygon node (respx side effects).
 
     A poll answers the TRADE rows of ``trades[wallet]`` at or after ``start``, oldest first;
-    ``pages`` replaces that answer with a raw page. The activity probe (``sort_direction=DESC``)
+    ``pages`` replaces that answer with a raw page. With ``unreachable`` set, no Data API request
+    gets an HTTP answer (the connection fails). The activity probe (``sort_direction=DESC``)
     answers ``probe_status[wallet]`` when set, else ``probe[wallet]`` when set, else the wallet's
     newest TRADE row. Gamma answers ``markets``
     (every raw capture by default); the CLOB answers ``books`` or the documented 404; the node
-    answers ``receipts`` (``None`` for a transaction it does not know)."""
+    answers ``receipts`` (``None`` for a transaction it does not know). Every Data API answer
+    carries a ``Date`` header on the Data API's clock, which is block time: the desk's clock
+    (``clock``, set by :class:`Desk`) less ``skew``, the seconds the desk's clock runs ahead. With
+    ``age`` set, every Data API answer is a CDN copy made ``age`` seconds before its ``Date`` (the
+    ``Age`` header), and a poll holds no row newer than that."""
 
     def __init__(self) -> None:
         self.board: list[dict[str, Any]] = []
@@ -231,6 +238,10 @@ class Service:
         self.books: dict[str, dict[str, Any]] = {}
         self.receipts: dict[str, dict[str, Any] | None] = {}
         self.rpc_status = 200
+        self.unreachable = False
+        self.clock: Clock | None = None
+        self.skew = 0
+        self.age = 0
         self.polls: list[tuple[str, int]] = []
         self.probes: list[str] = []
         self.count: Counter[str] = Counter()
@@ -240,15 +251,34 @@ class Service:
             self.trades.setdefault(row["proxy_wallet"], []).append(row)
 
     def install(self, mock: respx.MockRouter) -> None:
-        mock.get(pm.DATA_API + "/leaderboard").mock(side_effect=self._board)
-        mock.get(pm.DATA_API + "/activity").mock(side_effect=self._activity)
-        mock.get(pm.DATA_API + "/tokens").mock(side_effect=self._tokens)
-        mock.get(pm.DATA_API + "/status").mock(side_effect=self._status)
+        mock.get(pm.DATA_API + "/leaderboard").mock(side_effect=self._dated(self._board))
+        mock.get(pm.DATA_API + "/activity").mock(side_effect=self._dated(self._activity))
+        mock.get(pm.DATA_API + "/tokens").mock(side_effect=self._dated(self._tokens))
+        mock.get(pm.DATA_API + "/status").mock(side_effect=self._dated(self._status))
         mock.get(pm.GAMMA_API + "/markets/keyset").mock(side_effect=self._gamma)
         mock.get(pm.CLOB_API + "/book").mock(side_effect=self._book)
         mock.post(DEFAULT_RPC_URL).mock(side_effect=self._rpc)
 
+    def _dated(
+        self, answer: Callable[[httpx.Request], httpx.Response]
+    ) -> Callable[[httpx.Request], httpx.Response]:
+        def dated(request: httpx.Request) -> httpx.Response:
+            response = answer(request)
+            if self.clock is not None:
+                moment = self.clock.now - timedelta(seconds=self.skew)
+                response.headers["date"] = format_datetime(moment, usegmt=True)
+            if self.age:
+                response.headers["age"] = str(self.age)
+            return response
+
+        return dated
+
+    def _reach(self, request: httpx.Request) -> None:
+        if self.unreachable:
+            raise httpx.ConnectError("All connection attempts failed", request=request)
+
     def _board(self, request: httpx.Request) -> httpx.Response:
+        self._reach(request)
         self.count["board"] += 1
         if self.board_status != 200:
             return httpx.Response(self.board_status, text="board unavailable")
@@ -257,6 +287,7 @@ class Service:
         return page(self.board[: int(request.url.params["limit"])])
 
     def _activity(self, request: httpx.Request) -> httpx.Response:
+        self._reach(request)
         params = request.url.params
         wallet = params["user"]
         if params.get("sort_direction") == "DESC":
@@ -276,7 +307,12 @@ class Service:
             return httpx.Response(status, text="not now")
         if wallet in self.pages:
             return httpx.Response(200, text=self.pages[wallet])
-        rows = [row for row in self._typed(wallet, params) if row["timestamp"] >= start]
+        made = int(self.clock.now.timestamp()) - self.skew - self.age if self.clock else None
+        rows = [
+            row
+            for row in self._typed(wallet, params)
+            if row["timestamp"] >= start and (made is None or row["timestamp"] <= made)
+        ]
         return page(sorted(rows, key=lambda row: row["timestamp"]))
 
     def _typed(self, wallet: str, params: Any) -> list[dict[str, Any]]:
@@ -292,6 +328,7 @@ class Service:
         )
 
     def _status(self, request: httpx.Request) -> httpx.Response:
+        self._reach(request)
         self.count["status"] += 1
         return httpx.Response(200, text=(POLY / "dataapi_status.json").read_text(encoding="utf-8"))
 
@@ -342,6 +379,7 @@ class Desk:
     def __init__(self, settings: Any, store: Any, service: Service, start: datetime = T0) -> None:
         self.settings, self.store, self.service = settings, store, service
         self.clock = Clock(start)
+        service.clock = self.clock
         self.https: list[Http] = []
         self.bot = self.restart()
 
@@ -692,8 +730,9 @@ def test_a_board_row_the_parser_cannot_read_is_counted_and_the_list_is_built_fro
     settings, store, service
 ):
     """Raw fixture: the all-time profit board with its rank-3 row's pnl changed by hand to null. The
-    row is reported and counted, never raised; the list is built from the other rows, whose served
-    ranks do not move."""
+    row is reported and counted in the build record, never raised; the list is built from the other
+    rows, whose served ranks do not move. A board row is no record of the funnel, so the run does
+    not count it as unparsed (ACC-6)."""
     settings.polygon_rpc_url = "none"
     settings.whale_active_days = 0
     body = load("dataapi_leaderboard_all_pnl_top50.json")
@@ -708,7 +747,7 @@ def test_a_board_row_the_parser_cannot_read_is_counted_and_the_list_is_built_fro
     build = store.kv_get(KV_BUILD)
     assert (build["board_rows"], build["board_unreadable"], build["rows_scanned"]) == (50, 1, 49)
     assert [w["rank"] for w in store.tracked_whales()] == [r.rank for r in board if r.rank not in below | {3}]
-    assert stats.unparsed == 1 and stats.errors == 0 and "1 unreadable board row left out" in stats.note
+    assert stats.unparsed == 0 and stats.errors == 0 and "1 unreadable board row left out" in stats.note
 
 
 def test_a_board_without_one_readable_row_keeps_the_previous_list(desk):
@@ -750,13 +789,88 @@ def test_a_cold_poll_stores_history_and_a_warm_poll_stores_live_rows(desk):
     assert desk.service.polls[3:] == [(w, T0S - 120) for w in (A, B, C)]  # warm: 120 s overlap
     assert [row["is_backfill"] for row in desk.rows()] == [1, 1, 0] and second.scanned == 1
     assert len(desk.rows()) == 3  # B's fill was read again inside the overlap: not stored twice
-    assert desk.store.kv_get(KV_POLLS)[A] == {"at": iso(desk.clock.now), "resume_from": None}
+    assert desk.store.kv_get(KV_POLLS)[A] == {
+        "at": iso(desk.clock.now),
+        "resume_from": None,
+        "served_at": desk.ts,
+        "ahead": 0,
+    }
 
     desk.service.add(fill(C, T0S + 1000))
     third = desk.run(after=1060)  # the last poll is older than the window: cold again
     assert desk.service.polls[-1] == (C, desk.ts - 900)
     assert desk.rows(address=C)[0]["is_backfill"] == 1 and third.scanned == 0
     assert "3 polled cold: last polled more than the 900 s window ago" in third.note
+
+
+def test_polls_are_anchored_on_the_data_api_clock_when_this_machine_runs_ahead(settings, store, service):
+    """Hand-built (TIME-3): this machine's clock runs 300 s ahead of block time, which is the clock
+    of the Data API's Date header. Warm polls start 120 s before the last poll on the Data API's
+    clock (not on the machine's, which would start after every new fill), so each fill is read and
+    stored live, the cluster gives a live signal, and the run note and the doctor say how far this
+    machine's clock is off."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_active_days = 0
+    service.board = board_of(A, B, C)
+    service.skew = 300
+    desk = Desk(settings, store, service, start=T0 + timedelta(seconds=300))
+    desk.run()  # block time T0: the list is built and every wallet polled cold
+    three_buys(desk, T0S + 10, gap=20)
+    stats = desk.run(after=60)
+    assert service.polls[3:] == [(w, T0S - 120) for w in (A, B, C)]
+    assert [(row["address"], row["is_backfill"]) for row in desk.rows()] == [(A, 0), (B, 0), (C, 0)]
+    (signal,) = desk.signals()
+    assert signal["is_backfill"] == 0 and stats.signals == 1
+    assert "this machine's clock runs 300 s ahead of the Data API's: polls go by the Data API's" in stats.note
+    clock = {check.name: check for check in run(desk.bot.doctor())}["clock"]
+    desk.close()
+    assert clock.ok is False and clock.detail.startswith(
+        "this machine's clock runs 300 s ahead of the Data API's"
+    )
+
+
+def test_a_machine_clock_behind_the_data_api_loses_no_row_and_is_reported(desk):
+    """Hand-built (TIME-3): this machine's clock runs 300 s behind the Data API's. Warm polls start
+    120 s before the last poll on this machine's clock, earlier than they need to, so every fill is
+    read and stored live; nothing is set forward, and the doctor says how far the clock is off."""
+    desk.service.skew = -300
+    started(desk)
+    three_buys(desk, T0S + 300 + 10, gap=20)  # block time is 300 s ahead of this machine's clock
+    stats = desk.run(after=60)
+    assert desk.service.polls[3:] == [(w, T0S - 120) for w in (A, B, C)]
+    assert [(row["address"], row["is_backfill"]) for row in desk.rows()] == [(A, 0), (B, 0), (C, 0)]
+    assert stats.signals == 1 and "clock" not in stats.note
+    clock = {check.name: check for check in run(desk.bot.doctor())}["clock"]
+    assert (clock.ok, clock.detail) == (
+        False,
+        "this machine's clock runs 300 s behind the Data API's: polls start earlier than they need to, "
+        "and rows stay live up to 300 s too long; set this machine's clock right (NTP)",
+    )
+
+
+def test_a_cached_copy_is_read_again_from_the_moment_it_was_made_and_not_taken_for_clock_skew(
+    settings, store, service
+):
+    """Hand-built (TIME-3): every Data API answer is a CDN copy made 200 s before its Date, which is
+    longer than the 120 s overlap. Each warm poll starts 120 s before the last copy was made, not
+    before this machine's last poll, so the fills a copy did not hold yet are read from the next
+    one, live; and the clocks agree, so the copy's age is not taken for clock skew."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_active_days = 0
+    service.board = board_of(A, B, C)
+    service.age = 200
+    desk = Desk(settings, store, service)
+    desk.run()  # the list is built and every wallet polled cold
+    three_buys(desk, T0S + 10, gap=20)
+    notes = [desk.run(after=60).note for _ in range(5)]
+    assert service.polls[3:6] == [(w, T0S - 200 - 120) for w in (A, B, C)]
+    assert [(row["address"], row["is_backfill"]) for row in desk.rows()] == [(A, 0), (B, 0), (C, 0)]
+    (signal,) = desk.signals()
+    assert signal["is_backfill"] == 0
+    assert not any("clock" in note for note in notes)
+    clock = {check.name: check for check in run(desk.bot.doctor())}["clock"]
+    desk.close()
+    assert (clock.ok, clock.detail) == (True, "within 30 s of the Data API's (0 s apart)")
 
 
 def test_a_999_row_is_resolved_by_the_token_lookup_or_deferred_never_stored_as_999(desk):
@@ -817,7 +931,42 @@ def test_a_row_deferred_by_a_cold_poll_stays_history_when_a_warm_poll_stores_it(
     assert second.scanned == 0 and "1 new fill (0 live, 1 history)" in second.note
     [signal] = desk.signals()  # completed by C's fill, which happened before the desk was watching
     assert signal["is_backfill"] == 1 and signal["published_at"] == at(T0S - 5)
-    assert desk.store.kv_get(KV_POLLS)[C] == {"at": iso(desk.clock.now), "resume_from": None}
+    assert desk.store.kv_get(KV_POLLS)[C] == {
+        "at": iso(desk.clock.now),
+        "resume_from": None,
+        "served_at": desk.ts,
+        "ahead": 0,
+    }
+
+
+def test_a_row_a_warm_poll_deferred_stays_live_when_its_outcome_is_known_after_the_window(desk):
+    """Hand-built (ACC-5): B and C buy once the desk is watching; A's buy, 40 s after the first poll,
+    is served with 999 for a CTF token the lookup learns only 980 s after that poll. A warm poll saw
+    the row young, so it is stored live although it is older than the window by then (the give-up
+    path agrees: a row given up after waiting is live too), and the cluster it completes is live."""
+    tokens = load("dataapi_tokens_for_ctf_rows_with_outcome_index_999.json")["data"]
+    unknown = "123456789012345678901234567890"
+    started(desk)
+    t = desk.ts
+    late = fill(A, t + 40, token=unknown, index=999, outcome="", event_slug="")
+    desk.service.add(fill(B, t + 20), fill(C, t + 30), late)
+    desk.run(after=60)  # A's row is deferred
+    for _ in range(7):
+        desk.run(after=120)  # still unknown: deferred again, read again from its timestamp
+    waiting = desk.store.kv_get(KV_POLLS)[A]
+    desk.service.token_rows.append(
+        dict(tokens[0], token_id=unknown, condition_id=OPEN, outcome_index=0, opposite_token_id=None)
+    )
+    healed = desk.run(after=80)  # 980 s after the first poll: the row is 940 s old
+    assert [(row["address"], row["is_backfill"]) for row in desk.rows()] == [(B, 0), (C, 0), (A, 0)]
+    assert healed.scanned == 1 and "1 new fill (1 live, 0 history)" in healed.note
+    (signal,) = desk.signals()
+    assert (signal["is_backfill"], signal["published_at"]) == (0, at(t + 40))
+    assert desk.store.funnel()["by_source"]["polymarket"]["scanned"] == 3
+    # The poll record kept the row's standing while it waited, and forgets it once it is stored.
+    assert waiting["resume_from"] == late["timestamp"] and "cold_rows" not in waiting
+    assert [key.split(":")[0] for key in waiting.get("live_rows", [])] == [late["transaction_hash"]]
+    assert "live_rows" not in desk.store.kv_get(KV_POLLS)[A]
 
 
 def test_a_row_whose_outcome_stays_unknown_past_the_window_is_counted_not_stored(desk):
@@ -848,7 +997,7 @@ def test_rows_in_a_schema_the_desk_has_not_seen_fill_the_funnel_as_unreadable(de
     desk.service.add(*(fill(w, start + i * 20, settlement_id=f"s{i}") for i, w in enumerate((A, B, C))))
     stats = desk.run(after=90)
     assert desk.rows() == [] and desk.signals() == []
-    assert stats.unparsed == 3 and "3 unreadable rows counted" in stats.note
+    assert (stats.scanned, stats.unparsed) == (3, 3) and "3 unreadable rows counted" in stats.note
     funnel = desk.store.funnel()
     polymarket = funnel["by_source"]["polymarket"]
     assert (polymarket["scanned"], polymarket["unparsed"], polymarket[KEPT], polymarket[KILLED]) == (
@@ -863,8 +1012,25 @@ def test_rows_in_a_schema_the_desk_has_not_seen_fill_the_funnel_as_unreadable(de
     assert again.unparsed == 0 and desk.store.funnel()["by_source"]["polymarket"]["scanned"] == 3
     check = {check.name: check for check in run(desk.bot.doctor())}["activity rows"]
     assert check.ok is False and check.detail.startswith(
-        "3 unreadable rows recorded (unknown_field 3); 3 of them"
+        "3 unreadable rows recorded: 3 counted in the funnel (unknown_field 3); 3 of them"
     )
+
+
+def test_a_fill_with_an_amount_no_fill_can_have_is_unreadable_and_never_scored(desk):
+    """Hand-built (SEC-4): B's fill is served with the bare JSON number 1E+999 as its size (a finite
+    Decimal, but inf as a float). It is recorded as an unreadable row (bad_size) and counted in the
+    funnel; no infinite amount is stored and no cluster is built on it."""
+    started(desk)
+    rows = three_buys(desk, desk.ts + 10)
+    rows[1]["size"] = Decimal("1E+999")
+    del rows[1]["usdc_size"]
+    stats = desk.run(after=150)
+    assert [row["address"] for row in desk.rows()] == [A, C]
+    assert desk.signals() == [] and stats.signals == 0
+    assert desk.bot.describe()["unreadable_rows"] == {"bad_size": 1}
+    funnel = desk.store.funnel()["by_source"]["polymarket"]
+    assert (funnel["scanned"], funnel["unparsed"]) == (3, 1)
+    assert desk.store.scalar("SELECT MAX(size) FROM whale_trades") == 200
 
 
 def test_one_failing_wallet_does_not_stop_the_round(desk):
@@ -874,12 +1040,28 @@ def test_one_failing_wallet_does_not_stop_the_round(desk):
     desk.service.add(fill(A, desk.ts + 10), fill(C, desk.ts + 20))
     desk.service.poll_status[B] = 500
     stats = desk.run(after=60)
-    assert stats.errors == 1 and "polled 2 of 3 wallets (1 failed)" in stats.note
+    assert stats.errors == 1 and "polled 2 of 3 wallets (1 failed: HTTP 500)" in stats.note
     assert {row["address"] for row in desk.rows()} == {A, C}
     assert desk.store.kv_get(KV_POLLS)[B] == before  # its last successful poll is unchanged
     del desk.service.poll_status[B]
     desk.run(after=60)
     assert desk.service.polls[-2] == (B, T0S - 120)  # still counted from its last successful poll
+
+
+def test_requests_that_get_no_answer_are_reported_with_their_reason(desk):
+    """Hand-built (DOC-7): the Data API cannot be reached at all, so no request gets an HTTP answer
+    (status 0). The run note and the doctor name the reason, never a bare HTTP 0."""
+    started(desk)
+    desk.service.unreachable = True
+    stats = desk.run(after=3600)  # the hourly refresh asks for the board first
+    why = "no answer: ConnectError: All connection attempts failed"
+    assert f"leaderboard not fetched ({why}): the previous list is kept" in stats.note
+    assert f"polled 0 of 3 wallets (3 failed, the last: {why})" in stats.note
+    checks = {check.name: check for check in run(desk.bot.doctor())}
+    assert checks["Polymarket Data API"].detail == f"status not read: {why}"
+    assert checks["leaderboard"].detail == f"not read: {why}"
+    assert f"leaderboard not fetched: {why}" in checks["tracked list"].detail
+    assert "HTTP 0" not in stats.note + "".join(check.detail for check in checks.values())
 
 
 def test_a_refusal_stops_the_round_at_once_and_keeps_what_was_stored(desk):
@@ -941,15 +1123,43 @@ def test_rows_the_parser_does_not_understand_are_counted_once(settings, store, s
     stamps = [r["timestamp"] for r in load("synthetic/activity_unreadable_rows_synthetic.json")["data"]
               if isinstance(r, dict) and isinstance(r.get("timestamp"), int)]  # fmt: skip
     desk = Desk(settings, store, service, start=datetime.fromtimestamp(max(stamps) + 60, timezone.utc))
-    first = desk.run()
-    assert first.unparsed == 12 and first.errors == 0 and "12 unreadable rows counted" in first.note
+    first = desk.run()  # cold: history, which no run counts (ACC-6); the note names the rows
+    assert (first.scanned, first.unparsed, first.errors) == (0, 0, 0)
+    assert "12 unreadable history rows recorded" in first.note
     assert len(desk.rows()) == 1 and desk.rows()[0]["is_backfill"] == 1
     second = desk.run(after=60)
     desk.close()
-    assert second.unparsed == 0 and len(desk.rows()) == 1  # the same rows: counted once
-    assert sum(desk.bot.describe()["unreadable_rows"].values()) == 12
+    assert "unreadable" not in second.note and len(desk.rows()) == 1  # the same rows: recorded once
+    assert sum(desk.bot.describe()["unreadable_history_rows"].values()) == 12
+    assert desk.bot.describe()["unreadable_rows"] == {}
     assert store.funnel()["by_source"]["polymarket"]["scanned"] == 0  # a cold poll reads history only
     assert store.history_counts()["by_source"]["polymarket"] == 13  # the fill and the 12 rows
+
+
+def test_a_fill_served_again_older_than_start_is_not_counted_twice(desk):
+    """Hand-built (ACC-8): the Data API stops honouring ``start`` and serves A's page on every poll:
+    a fill of 10 s after the first poll and one of 2,000 s before it. The fill already stored keeps
+    its key when it is served older than start, so it is neither stored nor counted again; the old
+    one, older than the window, is left out. The run note and the doctor say the filter was not
+    honoured."""
+    started(desk)
+    old, row = fill(A, desk.ts - 2000), fill(A, desk.ts + 10)
+    desk.service.pages[A] = page([old, row]).text  # served whatever start says
+    for _ in range(5):
+        stats = desk.run(after=60)
+    assert desk.service.polls[-3][1] > row["timestamp"]  # the last polls asked for a later start
+    assert [r["ext_id"].split(":")[0] for r in desk.rows()] == [row["transaction_hash"]]
+    assert desk.store.scalar("SELECT COUNT(*) FROM unreadable_rows") == 0
+    funnel = desk.store.funnel()["by_source"]["polymarket"]
+    assert (funnel["scanned"], funnel["unparsed"]) == (1, 0) and stats.scanned == 0
+    assert (
+        "2 rows served older than the requested start (the start filter was not honoured), "
+        "1 of them older than the window left out"
+    ) in stats.note
+    check = {check.name: check for check in run(desk.bot.doctor())}["activity rows"]
+    assert check.ok is False and "the last poll of 1 wallet served rows older than the requested start" in (
+        check.detail
+    )
 
 
 # --- the cluster rule (rule D), pure -----------------------------------------------------------------
@@ -1466,6 +1676,71 @@ def test_a_rejected_market_kills_the_cluster_rows_and_emits_nothing(desk, case, 
     assert desk.service.count["gamma"] == 1  # decided once: not asked again
 
 
+def test_run_stats_count_one_outcome_per_new_live_record_as_the_funnel_does(settings, store, service):
+    """Hand-built (ACC-6): at the first (cold) poll a history fill and a history row in a schema the
+    desk has not seen; then a cluster of three, a sell and a live row in that schema; the same rows
+    again; then an hourly refresh whose board has a row the parser cannot read. Each new live record
+    is one outcome of the run that first records it, so scanned = kept + killed + unparsed (+ error
+    fills) in every run, and the totals of the runs equal the funnel. History rows and board rows
+    are no outcome of a run: the note, describe() and the doctor report them apart."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_active_days = 0
+    service.board = board_of(A, B, C)
+    service.add(fill(A, T0S - 300), fill(B, T0S - 200, settlement_id="s0"))  # before the desk watched
+    desk = Desk(settings, store, service)
+    runs = [desk.run()]
+    start = desk.ts + 10
+    three_buys(desk, start)
+    service.add(fill(A, start + 100, side="SELL", shares="10"), fill(C, start + 110, settlement_id="s1"))
+    runs.append(desk.run(after=150))
+    runs.append(desk.run(after=60))  # the same rows again, inside the overlap: nothing new
+    service.board.append({"rank": 4, "user_id": "0x12", "pnl": Decimal("1"), "volume": Decimal("10")})
+    runs.append(desk.run(after=3600))  # the hourly refresh
+    check = {check.name: check for check in run(desk.bot.doctor())}["activity rows"]
+    desk.close()
+    for stats in runs:
+        assert stats.errors == 0 and stats.scanned == stats.kept + stats.killed + stats.unparsed, stats
+    assert [(r.scanned, r.kept, r.killed, r.unparsed) for r in runs] == [
+        (0, 0, 0, 0),
+        (5, 3, 1, 1),
+        (0,) * 4,
+        (0,) * 4,
+    ]
+    funnel = store.funnel()["by_source"]["polymarket"]
+    for counted in ("scanned", "kept", "killed", "unparsed"):
+        assert funnel[counted] == sum(getattr(stats, counted) for stats in runs), counted
+    assert funnel["reasons"] == {"pm_not_buy": 1, "pm_unreadable_row": 1}
+    assert "1 unreadable history row recorded" in runs[0].note
+    assert "1 unreadable row counted" in runs[1].note
+    assert "1 unreadable board row left out" in runs[3].note
+    info = desk.bot.describe()
+    assert (info["unreadable_rows"], info["unreadable_history_rows"]) == (
+        {"unknown_field": 1},
+        {"unknown_field": 1},
+    )
+    assert store.history_counts()["by_source"]["polymarket"] == 2  # the history fill and row
+    assert check.detail.startswith(
+        "2 unreadable rows recorded: 1 counted in the funnel (unknown_field 1), 1 history, outside it "
+        "(unknown_field 1); 2 of them, in the last day"
+    )
+
+
+def test_a_fill_a_later_run_keeps_is_counted_once_and_named_in_the_note(desk):
+    """Hand-built (ACC-6): A and B buy (no cluster yet: killed, pm_no_cluster); C's buy at the next
+    run completes the cluster. The earlier fills are counted by the run that stored them; the run
+    that keeps them says so in its note instead of counting them again."""
+    started(desk)
+    three_buys(desk, desk.ts + 10, wallets=(A, B), gap=20)
+    one = desk.run(after=60)
+    assert (one.scanned, one.kept, one.killed, one.kill_reasons) == (2, 0, 2, {"pm_no_cluster": 2})
+    desk.service.add(fill(C, desk.ts + 10))
+    two = desk.run(after=60)
+    assert (two.scanned, two.kept, two.killed, two.signals) == (1, 1, 0, 1)
+    assert "2 live fills of earlier runs changed: 2 now kept" in two.note
+    funnel = desk.store.funnel()["by_source"]["polymarket"]
+    assert funnel["scanned"] == one.scanned + two.scanned and funnel[KEPT] == 3
+
+
 # --- on-chain confirmation (rule F) ----------------------------------------------------------------
 def test_confirmed_fills_give_a_verified_signal_with_on_chain_amounts_and_taker_flags(
     settings, store, service
@@ -1559,7 +1834,9 @@ def test_a_cluster_the_chain_contradicts_is_not_emitted_until_the_chain_agrees(d
     desk.service.receipts = {row["transaction_hash"]: receipt(row) for row in rows}
     desk.service.receipts[rows[1]["transaction_hash"]] = receipt(rows[1], shares="190")
     stats = desk.run(after=150)
-    assert desk.signals() == [] and (stats.signals, stats.errors, stats.killed, stats.kept) == (0, 1, 0, 0)
+    # The run's three new fills end it as errors: each is one error of the run (ACC-6).
+    assert desk.signals() == []
+    assert (stats.scanned, stats.signals, stats.errors, stats.killed, stats.kept) == (3, 0, 3, 0, 0)
     assert [row["disposition"] for row in desk.rows()] == [ERROR] * 3
     assert all(
         "not emitted: the chain contradicts 1 of 3 fill(s)" in r["details"]["cluster_note"]
@@ -1570,9 +1847,8 @@ def test_a_cluster_the_chain_contradicts_is_not_emitted_until_the_chain_agrees(d
 
     desk.service.receipts[rows[1]["transaction_hash"]] = receipt(rows[1])  # checked again while open
     again = desk.run(after=60)
-    assert (
-        again.signals == 1 and again.kept == 3 and [row["disposition"] for row in desk.rows()] == [KEPT] * 3
-    )
+    assert again.signals == 1 and [row["disposition"] for row in desk.rows()] == [KEPT] * 3
+    assert again.kept == 0 and "3 live fills of earlier runs changed: 3 now kept" in again.note
     assert desk.signals()[0]["details"]["onchain_verified"] is True
     assert all(row["details"]["cluster_note"] is None for row in desk.rows())
 
@@ -1594,6 +1870,7 @@ def test_a_signal_emitted_unconfirmed_and_then_contradicted_is_marked_false_not_
     stats = desk.run(after=60)
     (signal,) = desk.signals()
     assert (signal["id"], signal["rescore"], stats.signals, stats.errors) == (first["id"], 1, 0, 1)
+    assert "3 live fills of earlier runs changed: 3 now error" in stats.note
     assert signal["details"]["onchain_verified"] is False
     assert signal["details"]["onchain_reason"].startswith("the chain contradicts 1 of 3 fill(s)")
     assert [row["disposition"] for row in desk.rows()] == [ERROR] * 3
@@ -1624,7 +1901,7 @@ def test_a_contradicted_cluster_that_grows_is_never_published_with_its_new_numbe
     desk.service.receipts[small[1]["transaction_hash"]] = receipt(small[1], shares="190")
     stats = desk.run(after=60)
     (signal,) = desk.signals()
-    assert (stats.signals, stats.errors, signal["rescore"]) == (0, 1, 1)
+    assert (stats.signals, stats.errors, signal["rescore"]) == (0, 3, 1)  # the run's three new fills
     assert (signal["actor"], signal["amount_usd"], signal["quantity"]) == (
         "3 of 6 tracked wallets",
         330.0,
@@ -1751,12 +2028,14 @@ def test_doctor_checks_the_source_the_board_the_node_and_the_build_without_writi
     checks = run(desk.bot.doctor())
     assert [(c.name, c.ok) for c in checks] == [
         ("Polymarket Data API", True),
+        ("clock", True),
         ("leaderboard", True),
         ("on-chain confirmation", None),
         ("tracked list", None),
         ("activity rows", None),
         ("settings", True),
     ]
+    checks.pop(1)  # the clock: its Date header is the desk's clock (TIME-3)
     assert checks[0].detail == "serving 3 s behind the chain"
     assert checks[1].detail == (
         "all profit board answered: first 50 rows, 0 zero-volume artefacts, "
@@ -1770,16 +2049,15 @@ def test_doctor_checks_the_source_the_board_the_node_and_the_build_without_writi
 
     desk.settings.polygon_rpc_url = ""  # the default keyless node
     desk.run()  # the list: the 37 wallets of the board that are not below the minimum
-    checks = run(desk.bot.doctor())
+    checks = {check.name: check for check in run(desk.bot.doctor())}
     head = int(RAW_RECEIPT["blockNumber"], 16)  # the hand-built node answers the raw receipt's block
-    assert (checks[2].ok, checks[2].detail) == (
-        True,
-        f"polygon-bor-rpc.publicnode.com answers: block {head:,}",
-    )
-    assert checks[3].ok is True and checks[3].detail.startswith("37 of 50 wallets from 50 of 50 rows")
+    node = checks["on-chain confirmation"]
+    assert (node.ok, node.detail) == (True, f"polygon-bor-rpc.publicnode.com answers: block {head:,}")
+    built = checks["tracked list"]
+    assert built.ok is True and built.detail.startswith("37 of 50 wallets from 50 of 50 rows")
     desk.service.rpc_status = 503
-    checks = run(desk.bot.doctor())
-    assert checks[2].ok is False and "polygon-bor-rpc.publicnode.com" in checks[2].detail
+    node = {check.name: check for check in run(desk.bot.doctor())}["on-chain confirmation"]
+    assert node.ok is False and "polygon-bor-rpc.publicnode.com" in node.detail
 
 
 def test_settings_that_make_every_poll_cold_or_a_cluster_impossible_are_named(desk):

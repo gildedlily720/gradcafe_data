@@ -27,6 +27,7 @@ services:
       - insiderdesk-data:/data
     ports:
       # The terminal has no login: keep it on localhost, or put your own authenticating proxy in front.
+      # A proxy that passes on the name it is reached by needs that name in INSIDERDESK_ALLOWED_HOSTS.
       - "127.0.0.1:8765:8765"
     stop_grace_period: 20s
 

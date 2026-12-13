@@ -30,24 +30,35 @@ OK, FAIL, INFO = "ok  ", "FAIL", "--  "
 
 
 # --- small text helpers -----------------------------------------------------------------------------
-# What the console never receives from a record: control characters other than newline and tab, and
-# the bidirectional embedding, override and isolate controls (see briefing.UNSAFE_CHARS).
+# What the console never receives: control characters other than newline and tab, and the
+# bidirectional embedding, override and isolate controls (see briefing.UNSAFE_CHARS).
 _TERMINAL_UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+# What breaks a line or moves to the next column. Inside one value it would start a line of its own
+# (a forged table row, say), so ``flat`` turns each into a space; ``out`` keeps the layout's own.
+_LINE_BREAKS = re.compile(r"\r\n|[\t\n\v\f\r\x1c-\x1e\x85\u2028\u2029]")
 
 
 def out(text: str = "") -> None:
-    """Print one block. Records carry outside text (names, titles, remarks, whole pages), so a control
-    character or a bidirectional override in it is printed as U+FFFD instead of reaching the terminal."""
+    """Print one block. A control character or a bidirectional control is printed as U+FFFD instead of
+    reaching the terminal. Newlines and tabs pass, because they lay out the block: a value from a
+    record (a name, a title, a remark, an error) goes into a line through :func:`flat`, or into a
+    :func:`table`, so that its own line breaks cannot start a line of their own."""
     print(_TERMINAL_UNSAFE.sub("\ufffd", str(text)), flush=True)
+
+
+def flat(value: Any) -> str:
+    """``value`` as text for one line: each line break or tab in it becomes a space (None is "")."""
+    return _LINE_BREAKS.sub(" ", "" if value is None else str(value))
 
 
 def table(
     rows: Sequence[Sequence[Any]], headers: Sequence[str] | None = None, *, right: Sequence[int] = ()
 ) -> str:
-    """Plain aligned columns. ``right`` lists the column indexes to right-align."""
-    data = [[("" if c is None else str(c)) for c in row] for row in rows]
+    """Plain aligned columns, one line per row: every cell goes through :func:`flat`. ``right`` lists
+    the column indexes to right-align."""
+    data = [[flat(c) for c in row] for row in rows]
     if headers:
-        data.insert(0, [str(h) for h in headers])
+        data.insert(0, [flat(h) for h in headers])
     if not data:
         return ""
     widths = [max(len(row[i]) for row in data if i < len(row)) for i in range(max(len(r) for r in data))]
@@ -164,13 +175,13 @@ def _desk_banner(engine: Any, settings: Settings, url: str | None) -> None:
         bot = engine.bots.get(name)
         if bot is None:
             why = engine.load_errors.get(name, "not selected")
-            out(f"  {BOT_TITLES[name]:<15} off  {why}")
+            out(f"  {BOT_TITLES[name]:<15} off  {flat(why)}")
             continue
         try:
             enabled, why = bot.enabled()
         except Exception as exc:
             enabled, why = False, f"{type(exc).__name__}: {exc}"
-        out(f"  {BOT_TITLES[name]:<15} {'on ' if enabled else 'off'}  {why}".rstrip())
+        out(f"  {BOT_TITLES[name]:<15} {'on ' if enabled else 'off'}  {flat(why)}".rstrip())
     out(f"  database        {settings.db_path}")
     if url:
         out(f"  terminal        {url}")
@@ -318,7 +329,7 @@ async def _once(settings: Settings, bot_names: list[str] | None, *, strict: bool
             )
         )
         for name, err in engine.load_errors.items():
-            out(f"{BOT_TITLES.get(name, name)}: could not load ({err})")
+            out(f"{BOT_TITLES.get(name, name)}: could not load ({flat(err)})")
         if ledger:
             out(f"paper ledger: {', '.join(f'{k} {v}' for k, v in ledger.items() if v) or 'nothing to do'}")
     if not ran:
@@ -489,7 +500,7 @@ def _print_checks(checks: list[tuple[str, Any]]) -> None:
             out("" if group is not None else "")
             out(g.upper() if g == "setup" else g)
             group = g
-        out(f"  {_mark(check.ok)} {check.name:<18} {check.detail}")
+        out(f"  {_mark(check.ok)} {flat(check.name):<18} {flat(check.detail)}")
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -653,12 +664,14 @@ def cmd_alerts(args: argparse.Namespace) -> int:
         return 0
     for a in data["items"]:
         if a["delivered_at"]:
-            delivery = f"sent via {a['channel']} at {a['delivered_at']}"
+            delivery = f"sent via {flat(a['channel'])} at {flat(a['delivered_at'])}"
         else:
-            delivery = f"NOT delivered yet ({a['attempts']} attempts): {a['delivery_error'] or 'waiting'}"
-        out(f"#{a['id']} · signal {a['signal_id']} · created {a['created_at']} · {delivery}")
+            delivery = (
+                f"NOT delivered yet ({a['attempts']} attempts): {flat(a['delivery_error']) or 'waiting'}"
+            )
+        out(f"#{a['id']} · signal {a['signal_id']} · created {flat(a['created_at'])} · {delivery}")
         for line in a["lines"]:
-            out(f"  {line}")
+            out(f"  {flat(line)}")
         out("")
     return 0
 
@@ -678,24 +691,25 @@ def cmd_explain(args: argparse.Namespace) -> int:
     if args.json:
         _dump(data)
         return 0
-    out(f"signal {data['id']} · {data['kind_label']} · {data['subject']} - {data['subject_name']}")
-    out(f"who       {data['actor']}" + (f" ({data['actor_role']})" if data["actor_role"] else ""))
+    title = f"{flat(data['subject'])} - {flat(data['subject_name'])}"
+    out(f"signal {data['id']} · {flat(data['kind_label'])} · {title}")
+    out(f"who       {flat(data['actor'])}" + (f" ({flat(data['actor_role'])})" if data["actor_role"] else ""))
     price = number(data["entry_price"])
     out(
-        f"side      {data['direction']}   size {_size(data) or 'n/a'}"
+        f"side      {flat(data['direction'])}   size {_size(data) or 'n/a'}"
         + (f"   price {price:g}" if price is not None else "")
     )
-    out(f"traded    {data['event_time'] or 'n/a'}   published {data['published_at'] or 'n/a'}")
-    out(f"record    {data['official_url']}")
+    out(f"traded    {flat(data['event_time']) or 'n/a'}   published {flat(data['published_at']) or 'n/a'}")
+    out(f"record    {flat(data['official_url'])}")
     out("")
     if data["score"] is None:
-        out(f"status    {data['status']} (not scored yet)")
+        out(f"status    {flat(data['status'])} (not scored yet)")
     else:
         threshold = data.get("threshold")
         verdict = f" (threshold {threshold:g})" if threshold is not None else ""
         out(
-            f"score     {data['score']:g}/100{verdict} -> {data['status']}"
-            + (f": {data['kill_reason_label']}" if data["kill_reason"] else "")
+            f"score     {data['score']:g}/100{verdict} -> {flat(data['status'])}"
+            + (f": {flat(data['kill_reason_label'])}" if data["kill_reason"] else "")
         )
         out(
             table(
@@ -705,7 +719,7 @@ def cmd_explain(args: argparse.Namespace) -> int:
     evidence = data.get("evidence") or {}
     if evidence.get("cluster"):
         out("")
-        out(f"cluster within {evidence.get('cluster_window_days', '?')} days")
+        out(f"cluster within {flat(evidence.get('cluster_window_days', '?'))} days")
         out(
             table(
                 [
@@ -729,7 +743,7 @@ def cmd_explain(args: argparse.Namespace) -> int:
         )
     for filing in data.get("filings") or []:
         out("")
-        out(f"filing {filing['ext_id']} ({filing['source']}) · {filing['url']}")
+        out(f"filing {flat(filing['ext_id'])} ({flat(filing['source'])}) · {flat(filing['url'])}")
         # A congressional report numbers its rows itself, and the signal's key and "row N" use that
         # number; the listing order (seq) can run the other way (the Senate lists rows in reverse).
         mine = _signal_row(data, filing)
@@ -761,7 +775,7 @@ def cmd_explain(args: argparse.Namespace) -> int:
         out("")
         out("brief")
         for line in data["alert"]["lines"]:
-            out(f"  {line}")
+            out(f"  {flat(line)}")
     return 0
 
 
@@ -917,7 +931,7 @@ async def _send_test(settings: Settings, content: str) -> int:
     try:
         await discord.send(http, settings.discord_webhook_url, content)
     except Exception as exc:
-        out(f"Discord did not accept the test message: {type(exc).__name__}: {exc}")
+        out(f"Discord did not accept the test message: {type(exc).__name__}: {flat(exc)}")
         return 1
     finally:
         await http.aclose()
@@ -945,18 +959,18 @@ async def _senate_agreement(settings: Settings) -> int:
         agreement = await efd.agreement()
         is_on, off_because = efd.enabled()
     except AgreementChanged as exc:
-        out(f"The Senate eFD agreement page has changed: {exc}")
+        out(f"The Senate eFD agreement page has changed: {flat(exc)}")
         if exc.page_text:
             out("")
             out("The agreement card now reads (plain text; the page's numbering is not shown):")
-            out(textwrap.fill(exc.page_text, width=100))
+            out(textwrap.fill(flat(exc.page_text), width=100))
         out("")
         out("This version of insiderdesk accepts the agreement only in the layout verified on 2026-12-13,")
         out("so the Senate feed stays off until insiderdesk is updated for the new page.")
         out("Nothing has been submitted.")
         return 1
     except Exception as exc:
-        out(f"could not read the agreement page: {type(exc).__name__}: {exc}")
+        out(f"could not read the agreement page: {type(exc).__name__}: {flat(exc)}")
         return 1
     finally:
         await http.aclose()
@@ -975,13 +989,13 @@ async def _senate_agreement(settings: Settings) -> int:
         out(f"after reading it, set SENATE_EFD_AGREEMENT_SHA256={agreement.sha256} to cover the new text.")
     out("")
     if settings.senate_accept_agreement and matches and not is_on:
-        out(f"The Senate feed is OFF for now: {off_because}")
+        out(f"The Senate feed is OFF for now: {flat(off_because)}")
     elif settings.senate_accept_agreement and matches:
         out(
             "SENATE_EFD_ACCEPT_AGREEMENT=true: the desk accepts this agreement on your behalf when it needs a session."
         )
         if not was_on:
-            out(f"Until this check the feed was off: {was_off_because}")
+            out(f"Until this check the feed was off: {flat(was_off_because)}")
             out("The site answered normally just now, so the feed is on again.")
     elif settings.senate_accept_agreement:
         out("The Senate feed is OFF although SENATE_EFD_ACCEPT_AGREEMENT=true: your acceptance covered the")

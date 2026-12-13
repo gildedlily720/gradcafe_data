@@ -546,7 +546,7 @@ class Find:
     # become errors and the run counts one error, as WHALE TRACKER does.
     contradicted: tuple[list[str], str] | None = None
     # Feed rows that could not be read at all: (key, the parser's reason). WHALE TRACKER records each
-    # once (store.save_unreadable_rows) and its run counts them as unparsed, not as scanned.
+    # once (store.save_unreadable_rows) and its run counts them as scanned and unparsed, as the funnel does.
     unreadable: list[tuple[str, str]] = field(default_factory=list)
 
 
@@ -1374,6 +1374,7 @@ class Desk:
                     self.store.save_unreadable_rows(SRC_POLYMARKET, "pm_unreadable_row", rows).values()
                 )
                 self._unreadable_stamps += [(stamp, SRC_POLYMARKET, key) for key, _why in find.unreadable]
+                stats.scanned += fresh
                 stats.unparsed += fresh
                 unreadable += fresh
         stats.note = self._note(bot, index, tally, contradicted=contradicted, unreadable=unreadable)

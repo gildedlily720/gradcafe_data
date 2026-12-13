@@ -411,14 +411,101 @@ def test_unreadable_rows_are_reported_and_counted_never_raised(settings):
     assert len({u.key for u in result.unreadable}) == 12
 
 
+def one_row_page(field: str, number: str) -> httpx.Response:
+    """The first row of dataapi_activity_rank4_active_100.json, with ``field`` served as the bare JSON
+    number ``number``, as the only row of a last page."""
+    row = json.loads((PM / "dataapi_activity_rank4_active_100.json").read_text())["data"][0]
+    row[field] = "NUMBER"
+    page = json.dumps({"data": [row], "pagination": {"limit": 100, "has_more": False, "next_cursor": None}})
+    return httpx.Response(200, text=page.replace('"NUMBER"', number))
+
+
+@pytest.mark.parametrize(
+    ("field", "number", "reason"),
+    [
+        ("size", "1E+999", "bad_size"),  # a finite Decimal, but inf as a float
+        ("size", "1E-999", "bad_size"),  # above zero, but 0.0 as a float
+        ("size", "1000000000000", "bad_size"),  # a trillion shares in one fill
+        ("size", "0.0000001", "bad_size"),  # below one base unit (6 decimals)
+        ("price", "1E-999", "bad_price"),
+        ("price", "0.00000000001", "bad_price"),  # below the 10 decimals prices are rounded to
+        ("usdc_size", "1E+999", "bad_usdc_size"),
+        ("usdc_size", "1E-999", "bad_usdc_size"),
+    ],
+)
 @respx.mock
-def test_wallet_fills_reports_rows_before_start(settings):
+def test_amounts_no_fill_can_have_make_the_row_unreadable(settings, field, number, reason):
+    """SEC-4: a size or price that no fill can have never reaches the bot, where it would become
+    inf or 0.0 as a float and reach scoring and the brief. The row is unreadable, with a reason
+    and a detail that says why."""
+    respx.get(DATA + "/activity").mock(return_value=one_row_page(field, number))
+    result = call(settings, pm.wallet_fills, RANK4, start=0)
+    assert result.fills == ()
+    assert [u.reason for u in result.unreadable] == [reason]
+    assert number in result.unreadable[0].detail and "not" in result.unreadable[0].detail
+
+
+@respx.mock
+def test_amounts_with_an_exponent_in_range_are_still_read(settings):
+    respx.get(DATA + "/activity").mock(return_value=one_row_page("size", "7.8897E+2"))
+    (fill,) = call(settings, pm.wallet_fills, RANK4, start=0).fills
+    assert (fill.shares, fill.shares_text, fill.usd) == (Decimal("788.97"), "7.8897E+2", Decimal("149.9043"))
+
+
+def test_board_and_market_numbers_that_are_not_finite_as_floats_are_not_read():
+    """SEC-4: the same guard for every served amount: a leaderboard row with a profit of 1E+999 is
+    unreadable (``bad_numbers``), and a Gamma volume of ``"1E+999"`` reads as unknown."""
+    row = doc(PM / "dataapi_leaderboard_all_pnl_top50.json")["data"][0]
+    assert isinstance(pm._board_row(dict(row, pnl=Decimal("1E+999")), 0), pm.BoardUnreadable)
+    assert isinstance(pm._board_row(dict(row, volume=Decimal("1E+13")), 0), pm.BoardUnreadable)
+    assert isinstance(pm._board_row(row, 0), pm.BoardRow)
+    assert pm._decimal("1E+999") is None and pm._decimal("1E-999") is None
+    assert pm._decimal("2E+2") == Decimal("200") and pm._decimal("0") == Decimal(0)
+
+
+@respx.mock
+def test_wallet_fills_reads_rows_before_start_with_their_keys_and_counts_them(settings):
+    """Raw fixture: dataapi_activity_trade_start_end_window.json, served for a start 10 s after its
+    oldest row, as if the filter were not honoured. That row is read like the others, with the key
+    it has when the filter is honoured (so a fill already stored is not counted twice, ACC-8), and
+    counted in ``before_start``; it is never an unreadable row."""
     respx.get(DATA + "/activity").mock(
         return_value=served(PM / "dataapi_activity_trade_start_end_window.json")
     )
     result = call(settings, pm.wallet_fills, RANK4, start=1797136751)
-    assert [f.timestamp for f in result.fills] == [1797136751, 1797136751]
-    assert [(u.reason, u.timestamp) for u in result.unreadable] == [("before_start", 1797136741)]
+    assert [f.timestamp for f in result.fills] == [1797136741, 1797136751, 1797136751]
+    assert (result.unreadable, result.before_start) == ((), 1)
+    honoured = call(settings, pm.wallet_fills, RANK4, start=1797136741)
+    assert honoured.before_start == 0
+    assert [f.ext_id for f in honoured.fills] == [f.ext_id for f in result.fills]
+
+
+def test_served_time_is_the_date_header_less_the_age_of_a_cached_copy():
+    """TIME-3: the Data API's clock. Header values in the format of exchanges.json (a cache hit
+    carries the current time and the copy is ``age`` seconds older, MANIFEST.md): the clock is the
+    ``Date``, the copy was made ``age`` seconds before it."""
+
+    def answer(**headers: str) -> Response:
+        return Response(200, DATA + "/activity", httpx.Headers(headers), b"{}")
+
+    date = "Sun, 13 Dec 2026 04:58:01 GMT"
+    assert pm.served_time(answer(date=date)) == calendar.timegm((2026, 12, 13, 4, 58, 1))
+    assert pm.served_time(answer(date=date, age="8")) == calendar.timegm((2026, 12, 13, 4, 57, 53))
+    assert pm.answer_time(answer(date=date, age="8")) == calendar.timegm((2026, 12, 13, 4, 58, 1))
+    for blank in (answer(), answer(date="not a date"), answer(date="13 Dec 2026 04:58:01")):
+        assert pm.served_time(blank) is None and pm.answer_time(blank) is None
+
+
+@respx.mock
+def test_wallet_fills_says_when_the_data_api_made_its_oldest_page(settings):
+    first = served(PM / "dataapi_activity_trade_page1_limit5.json")
+    first.headers["date"], first.headers["age"] = "Sun, 13 Dec 2026 04:40:38 GMT", "6"
+    second = served(PM / "dataapi_activity_trade_page2_by_cursor.json")
+    second.headers["date"] = "Sun, 13 Dec 2026 04:40:39 GMT"
+    respx.get(DATA + "/activity").mock(side_effect=[first, second, last_page()])
+    result = call(settings, pm.wallet_fills, RANK4, start=1797136700, limit=5)
+    assert result.served_at == calendar.timegm((2026, 12, 13, 4, 40, 32))  # the cached first page
+    assert result.answered_at == calendar.timegm((2026, 12, 13, 4, 40, 39))  # the clock, last page
 
 
 # --- wallet fills: the key ---------------------------------------------------------------------------
@@ -1002,7 +1089,16 @@ def test_status_reads_the_serving_lag(settings):
     assert health == {
         "lag_seconds": 3, "worst": "custody_balances", "computed_at": "2026-12-13T04:57:53Z", "age_seconds": 8,
         "max_synced_block": 98_954_903, "min_synced_block": 98_954_902, "cursors": 211,
+        "answered_at": calendar.timegm((2026, 12, 13, 4, 58, 1)),  # computed_at + age_seconds: no Date header
     }  # fmt: skip
+
+
+@respx.mock
+def test_status_reads_the_data_api_clock_from_its_date_header(settings):
+    answer = served(PM / "dataapi_status.json")
+    answer.headers["date"], answer.headers["age"] = "Sun, 13 Dec 2026 04:58:02 GMT", "5"
+    respx.get(DATA + "/status").mock(return_value=answer)
+    assert call(settings, pm.status)["answered_at"] == calendar.timegm((2026, 12, 13, 4, 58, 2))
 
 
 ERRORS = [
@@ -1068,6 +1164,18 @@ def test_bodies_that_are_not_json_or_not_pages():
         with pytest.raises(pm.PolymarketError):
             pm._page(body, "test")
     assert pm._page({"data": [1], "pagination": {"has_more": False, "next_cursor": "x"}}, "t") == ([1], None)
+
+
+@respx.mock
+def test_a_request_without_an_answer_is_described_by_its_reason_not_as_http_0(settings):
+    """DOC-7: a request that gets no HTTP answer has status 0; its description names the exception
+    and its message (what the doctor and the run notes show), never a bare ``HTTP 0``."""
+    respx.get(DATA + "/status").mock(side_effect=httpx.ConnectError("All connection attempts failed"))
+    with pytest.raises(HTTPError) as failed:
+        call(settings, pm.status)
+    assert failed.value.status == 0
+    assert pm.describe_error(failed.value) == "no answer: ConnectError: All connection attempts failed"
+    assert pm.describe_error(HTTPError(0, DATA + "/status", "")) == "no answer"
 
 
 def test_links():

@@ -66,11 +66,19 @@ the lead sentence, the citation sentence, item 1, its four sub-items, item 2 and
 sentence. Each has every run of whitespace collapsed to one space and is trimmed; they are
 joined with a single line feed and encoded as UTF-8 (1,000 characters, 1,001 bytes: the section
 sign is the only character outside ASCII). The heading "Get Access", the list numbers and the
-`[checkbox]` marker are not part of it. insiderdesk checks the heading and the nesting of the
-lists (from which the numbers come) separately: it accepts only a card headed exactly "Get
-Access" whose list has the shape shown, two items with the four sub-items nested in the first.
-Any other heading or list shape counts as a change (point 4 below), even when the nine strings,
-and so the fingerprint, are the same.
+`[checkbox]` marker are not part of it. insiderdesk checks the heading and the card's markup
+separately: it accepts only a card headed exactly "Get Access" whose list has the shape shown,
+two items with the four sub-items nested in the first, and whose markup is element for element
+the markup of 2026-12-13. The numbers come from that markup, not from the nesting alone. Any
+other heading or list shape counts as a change (point 4 below), even when the nine strings, and
+so the fingerprint, are the same. So does any other element or attribute in the card: a
+numbering attribute (a list's `start`, `type` or `reversed`, an item's `value`), a script, a
+style sheet, an image, a hidden or struck-through passage. A style sheet written into the page
+itself counts too, wherever it is: the page of 2026-12-13 has none, and one could add text to
+the card, renumber it or hide part of it. What insiderdesk cannot see is what the page's scripts,
+or the style sheet files the page links to, do once the page runs in a browser: text or
+numbering they add or change there is not in the page as served, so neither the fingerprint
+nor these checks cover it.
 
 The code that computes it is `agreement_fingerprint` in `src/insiderdesk/sources/senate.py`. You
 can check the value without insiderdesk: save the text block above, from "You must agree" to its
@@ -105,12 +113,15 @@ fingerprint above. From then on insiderdesk acts for you:
    insiderdesk repeats steps 1 and 2 without asking you, so the same text is accepted for you
    again each time. It does this at most once for one search or one report request; if the site
    asks yet again straight afterwards, the feed pauses for a day instead of submitting the form
-   in a loop.
+   in a loop. The same goes for the site's check of the search's form token: when it keeps
+   failing after one reload of the search page, the feed pauses for a day; the agreement is not
+   submitted again to get a new token.
 4. If the text is not the one you accepted, it **stops**: nothing is submitted, the change is
    recorded, and the Senate feed switches itself off. This covers a text with another fingerprint
    and also an agreement card whose layout is not the one above, which this version does not
    read (for example a paragraph added outside the parts the fingerprint covers, another
-   heading, or list items added, removed or moved to another level). For a new text,
+   heading, list items added, removed or moved to another level, or markup that changes what
+   the card shows without changing its words). For a new text,
    `insiderdesk senate-agreement` shows it with its fingerprint, and the feed stays off until you
    have read it and set `SENATE_EFD_AGREEMENT_SHA256` to that fingerprint. For a new layout, the
    command says what no longer matches and prints the card's text as plain text (without the

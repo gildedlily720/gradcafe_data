@@ -29,7 +29,8 @@ Public surface
   :class:`Resolution`; ``async resolutions(http, condition_ids) -> dict[str, Resolution]``;
   ``async ledger_settlement(http, condition_id, token_id) -> float | None`` (``paper.Settlement``).
 * Links, health, errors: ``market_url(event_slug, market_slug)``, ``tx_url(tx_hash)``,
-  ``async status(http) -> dict``, ``describe_error(exc) -> str``.
+  ``async status(http) -> dict``, ``describe_error(exc) -> str``; the Data API's clock:
+  ``answer_time(resp) -> int | None``, ``served_time(resp) -> int | None``.
 
 Departures from the proposed surface, and why
 * ``wallet_fills`` returns :class:`WalletFills`, not a bare list, and ``leaderboard_page`` a
@@ -105,16 +106,18 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, localcontext
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote
 
 from ..config import WHALE_PERIODS
-from ..http import HostBlocked, Http, HTTPError, Response
+from ..http import HostBlocked, Http, HTTPError, Response, scrub
 from ..store import Store
 from ..timeutil import iso
 
@@ -136,6 +139,13 @@ PLACEHOLDER_INDEX = 999  # spec 2.3: "not labelled (yet)", never an outcome
 PAYOUT_DENOMINATOR = 1_000_000  # spec 7.5: payouts are parts per million per outcome index
 TOKEN_CACHE_PREFIX = "pm:token:"
 NO_ORDERBOOK = "No orderbook exists for the requested token id"  # spec 9: the CLOB 404 body
+# What a fill can be (SEC-4). Shares and pUSD have 6 decimals (spec 8.5), so one base unit is the
+# smallest amount; no fill moves a trillion shares or dollars; prices are rounded to 10 decimals
+# (spec 2.3), so a price is at least 1e-10. A row with an amount outside these is unreadable.
+MIN_FILL_AMOUNT = Decimal("0.000001")
+MAX_FILL_AMOUNT = Decimal("1000000000000")
+MIN_FILL_PRICE = Decimal("0.0000000001")
+MAX_BOARD_AMOUNT = Decimal("1000000000000")  # a leaderboard profit or volume of a trillion is not real
 
 SORT_BY = ("PNL", "VOLUME")  # spec 3.1
 ACTIVITY_TYPES = frozenset(
@@ -193,20 +203,27 @@ def _number(value: Any) -> tuple[Decimal, str] | None:
 
     Data API amounts are JSON numbers (spec 2.3); Gamma and the CLOB serve decimal strings. Both are
     accepted, and so is a finite ``Decimal`` (rows decoded with ``json.loads(text,
-    parse_float=Decimal)``); ``NaN``/``Infinity``, booleans and anything else are not.
+    parse_float=Decimal)``); ``NaN``/``Infinity``, booleans and anything else are not. Nor is a
+    number a float cannot hold: the bot stores floats, and ``1E+999`` would become ``inf`` and
+    ``1E-999`` would become ``0.0`` (SEC-4).
     """
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return Decimal(value), str(value)
-    if isinstance(value, Decimal):
-        return (value, str(value)) if value.is_finite() else None
-    if isinstance(value, str) and _DECIMAL_TEXT.fullmatch(value):
+        parsed = Decimal(value), str(value)
+    elif isinstance(value, Decimal) and value.is_finite():
+        parsed = value, str(value)
+    elif isinstance(value, str) and _DECIMAL_TEXT.fullmatch(value):
         try:
-            return Decimal(value), str(value)
+            parsed = Decimal(value), str(value)
         except InvalidOperation:
             return None
-    return None
+    else:
+        return None
+    as_float = float(parsed[0])
+    if not math.isfinite(as_float) or (as_float == 0 and parsed[0] != 0):
+        return None
+    return parsed
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -416,7 +433,8 @@ class BoardUnreadable:
     """A leaderboard row the parser does not understand: its position in the page (0-based) and the
     reason, one of ``not_an_object``, ``bad_rank`` (no positive integer ``rank``), ``bad_address``
     (``user_id`` is not a wallet address) and ``bad_numbers`` (``pnl`` not a number, or ``volume``
-    not a non-negative number). No value of the row is kept: rows carry profile fields."""
+    not a non-negative number, or either a trillion or more). No value of the row is kept: rows
+    carry profile fields."""
 
     position: int
     reason: str
@@ -443,7 +461,7 @@ def _board_row(row: Any, position: int) -> BoardRow | BoardUnreadable:
         return BoardUnreadable(position, "bad_rank")
     if not isinstance(address, str) or not _WALLET.fullmatch(address):
         return BoardUnreadable(position, "bad_address")
-    if pnl is None or volume is None or volume < 0:
+    if pnl is None or volume is None or volume < 0 or max(abs(pnl), volume) >= MAX_BOARD_AMOUNT:
         return BoardUnreadable(position, "bad_numbers")
     return BoardRow(rank=rank, address=address.lower(), pnl=pnl, volume=volume)
 
@@ -586,8 +604,7 @@ class Unreadable:
     ``unknown_type``, ``no_transaction_hash``, ``bad_transaction_hash``, ``bad_wallet``,
     ``bad_side``, ``bad_token_id``, ``bad_condition_id``, ``bad_timestamp``, ``bad_size``,
     ``bad_price``, ``bad_usdc_size``, ``bad_outcome_index``, ``outcome_index_conflict``,
-    ``combo_signs_disagree``, ``bad_text``, and ``before_start`` (a row older than the requested
-    ``start``: the filter was not honoured). ``wallet``, ``tx_hash`` and ``timestamp`` are filled
+    ``combo_signs_disagree`` and ``bad_text``. ``wallet``, ``tx_hash`` and ``timestamp`` are filled
     only when the served value is well formed.
     """
 
@@ -607,6 +624,11 @@ class WalletFills:
     ``fills``: whole transactions, oldest first. ``rows``: rows served over ``pages`` pages. An
     empty result for a ``start`` at or below a timestamp already stored for this wallet is a red
     flag, not "no trades": the inclusive ``start`` must re-read that row (spec 2.2, 6.2).
+    ``before_start``: how many served rows are older than ``start`` (the filter was not honoured);
+    they are read like the others, so a fill keeps the key it had when it was first read.
+    ``served_at``: when the Data API made the oldest page, on its own clock (:func:`served_time`);
+    ``answered_at``: the Data API's clock as it sent the last page (:func:`answer_time`), what the
+    caller compares its own clock with. ``None`` when no page said.
     """
 
     wallet: str
@@ -615,6 +637,9 @@ class WalletFills:
     unreadable: tuple[Unreadable, ...]
     pages: int
     rows: int
+    before_start: int = 0
+    served_at: int | None = None
+    answered_at: int | None = None
 
 
 class _Bad(Exception):
@@ -680,15 +705,22 @@ def _read_row(row: Any, typed: bool) -> tuple[tuple[str, ...], dict[str, Any]]:
     if timestamp is None or traded_at is None:
         raise _Bad("bad_timestamp", f"timestamp {_shown(row.get('timestamp'))}")
     size, price = _number(row.get("size")), _number(row.get("price"))
-    if size is None or size[0] <= 0:
-        raise _Bad("bad_size", f"size {_shown(row.get('size'))}")
-    if price is None or not 0 < price[0] <= 1:
-        raise _Bad("bad_price", f"price {_shown(row.get('price'))}")
+    if size is None or not MIN_FILL_AMOUNT <= size[0] < MAX_FILL_AMOUNT:
+        raise _Bad(
+            "bad_size", f"size {_shown(row.get('size'))} is not a number of shares from 0.000001 to 1e12"
+        )
+    if price is None or not MIN_FILL_PRICE <= price[0] <= 1:
+        raise _Bad("bad_price", f"price {_shown(row.get('price'))} is not a price from 0.0000000001 to 1")
     cash: Decimal | None = None
     if row.get("usdc_size") is not None:
         served_cash = _number(row["usdc_size"])
-        if served_cash is None or served_cash[0] < 0:
-            raise _Bad("bad_usdc_size", f"usdc_size {_shown(row['usdc_size'])}")
+        if served_cash is None or not (
+            served_cash[0] == 0 or MIN_FILL_AMOUNT <= served_cash[0] < MAX_FILL_AMOUNT
+        ):
+            raise _Bad(
+                "bad_usdc_size",
+                f"usdc_size {_shown(row['usdc_size'])} is not 0 or dollars from 0.000001 to 1e12",
+            )
         cash = served_cash[0]
     texts = {name: _row_text(row.get(name)) for name in ("title", "slug", "event_slug", "outcome")}
     not_text = [name for name, value in texts.items() if value is None]
@@ -704,7 +736,7 @@ def _read_row(row: Any, typed: bool) -> tuple[tuple[str, ...], dict[str, Any]]:
             "outcome_index_conflict", f"outcome_index {served_index} but token low byte {int(token) & 0xFF}"
         )
     with localcontext() as ctx:
-        ctx.prec = 80  # exact: 6 + 10 decimals and fewer than 30 integer digits
+        ctx.prec = 80  # exact: below 1e12 with 6 decimals, times at most 1 with 10 decimals
         usd = size[0] * price[0]
     tx, wallet, condition = tx.lower(), wallet.lower(), condition.lower()
     group = (tx, wallet, token, side, _canon(size[0]), _canon(price[0]))
@@ -798,8 +830,8 @@ async def wallet_fills(http: Http, wallet: str, *, start: int, limit: int = 500)
     &start=<start>&limit=<limit>``, then ``&cursor=<next_cursor>`` with every filter re-sent (the
     feed's cursor holds no filter, spec 2.1) until ``has_more`` is false. Ordinals are counted after
     all pages are merged, so a fill gets the same ``ext_id`` whatever page it came on. A row that
-    cannot be read lands in ``unreadable``; a row older than ``start`` (the filter was not honoured)
-    too, with reason ``before_start``.
+    cannot be read lands in ``unreadable``. A row older than ``start`` (the filter was not
+    honoured) is read like the others and counted in ``before_start``: the caller decides.
     """
     address = _wallet(wallet)
     if not isinstance(start, int) or isinstance(start, bool) or start < 0:
@@ -818,9 +850,17 @@ async def wallet_fills(http: Http, wallet: str, *, start: int, limit: int = 500)
     cursors: set[str] = set()
     cursor: str | None = None
     pages = 0
+    served: int | None = None
+    answered: int | None = None
     while True:
         params = dict(base, cursor=cursor) if cursor else dict(base)
-        data, cursor = _page(_decode(await _get(http, DATA_API + "/activity", params), route), route)
+        resp = await _get(http, DATA_API + "/activity", params)
+        data, cursor = _page(_decode(resp, route), route)
+        made, clock = served_time(resp), answer_time(resp)
+        if made is not None:
+            served = made if served is None else min(served, made)
+        if clock is not None:
+            answered = clock
         pages += 1
         rows.extend(data)
         if cursor is None:
@@ -828,14 +868,10 @@ async def wallet_fills(http: Http, wallet: str, *, start: int, limit: int = 500)
         if cursor in cursors or pages >= MAX_PAGES:
             raise PolymarketError(f"{route}: the cursor walk does not end (page {pages})")
         cursors.add(cursor)
-    # All rows of a transaction share one timestamp, so this split never cuts a transaction.
+    # All rows of a transaction share one timestamp and every ordinal is counted within one
+    # transaction, so a row older than start does not change the key of any other row.
     ordered = sorted(rows, key=_served_time)
-    early = [row for row in ordered if 0 < _served_time(row) < start]
-    fills, unreadable = read_fills([row for row in ordered if not 0 < _served_time(row) < start], typed=True)
-    ordinal_of: dict[str, int] = {}
-    unreadable += [
-        _unreadable(row, "before_start", f"timestamp before start={start}", ordinal_of) for row in early
-    ]
+    fills, unreadable = read_fills(ordered, typed=True)
     return WalletFills(
         wallet=address,
         start=start,
@@ -843,6 +879,9 @@ async def wallet_fills(http: Http, wallet: str, *, start: int, limit: int = 500)
         unreadable=tuple(unreadable),
         pages=pages,
         rows=len(rows),
+        before_start=sum(1 for row in ordered if 0 < _served_time(row) < start),
+        served_at=served,
+        answered_at=answered,
     )
 
 
@@ -1444,28 +1483,61 @@ async def status(http: Http) -> dict[str, Any]:
 
     Keys: ``lag_seconds`` (``serving.lag_seconds``, the worst age across the serving projections;
     3 in the fixture, 2 live on 2026-12-13 09:55 UTC), ``worst``, ``computed_at`` (UTC),
-    ``age_seconds`` (age of that snapshot), ``max_synced_block``, ``min_synced_block`` and
-    ``cursors`` (211 ingestion cursors on both readings). Only ``lag_seconds`` is required; the
-    others are ``None`` when absent. Before its first refresh the route answers 503 ("not measured
-    yet" is not "no lag", OpenAPI), which propagates as :class:`~insiderdesk.http.HTTPError`.
+    ``age_seconds`` (age of that snapshot), ``max_synced_block``, ``min_synced_block``,
+    ``cursors`` (211 ingestion cursors on both readings) and ``answered_at``, the Data API's clock as
+    it answered (:func:`answer_time`, else ``computed_at`` plus ``age_seconds``, which equal the
+    ``Date`` header in the fixture). Only ``lag_seconds`` is required; the others are ``None`` when
+    absent. Before its first refresh the route answers 503 ("not measured yet" is not
+    "no lag", OpenAPI), which propagates as :class:`~insiderdesk.http.HTTPError`.
     """
     route = "data-api /v2/status"
-    body = _decode(await _get(http, DATA_API + "/status", {}), route)
+    resp = await _get(http, DATA_API + "/status", {})
+    body = _decode(resp, route)
     data = body.get("data") if isinstance(body, dict) else None
     serving = data.get("serving") if isinstance(data, dict) else None
     lag = _int(serving.get("lag_seconds")) if isinstance(serving, dict) else None
     if not isinstance(data, dict) or not isinstance(serving, dict) or lag is None or lag < 0:
         raise PolymarketError(f"{route}: no 'data.serving.lag_seconds'")
     ingestion = data.get("ingestion") if isinstance(data.get("ingestion"), dict) else {}
+    computed_at, age = _utc_moment(data.get("computed_at")), _int(data.get("age_seconds"))
+    answered_at = answer_time(resp)
+    if answered_at is None and computed_at is not None:
+        answered_at = int(computed_at.timestamp()) + (age or 0)
     return {
         "lag_seconds": lag,
         "worst": _opt_text(serving.get("worst")),
         "computed_at": _utc_text(data.get("computed_at")),
-        "age_seconds": _int(data.get("age_seconds")),
+        "age_seconds": age,
         "max_synced_block": _int(ingestion.get("max_synced_block")),
         "min_synced_block": _int(ingestion.get("min_synced_block")),
         "cursors": _int(ingestion.get("cursors")),
+        "answered_at": answered_at,
     }
+
+
+def answer_time(resp: Response) -> int | None:
+    """The Data API's clock as it answered, in epoch seconds: the ``Date`` header, which on
+    data-api.polymarket.com carries the current time also on a CDN cache hit
+    (tests/fixtures/polymarket/MANIFEST.md). ``None`` without a readable ``Date``. The bot compares
+    its own clock with this one (TIME-3)."""
+    try:
+        moment = parsedate_to_datetime(resp.headers.get("date", ""))
+    except (TypeError, ValueError, IndexError):
+        return None
+    if moment is None or moment.tzinfo is None:
+        return None
+    return int(moment.timestamp())
+
+
+def served_time(resp: Response) -> int | None:
+    """When a Data API answer was made, on the Data API's clock: :func:`answer_time` less the
+    ``Age`` of a cached copy (its rows are ``age`` seconds older than the ``Date``). The bot anchors
+    its polls on this moment, not on the machine's clock (TIME-3)."""
+    answered = answer_time(resp)
+    if answered is None:
+        return None
+    age = resp.headers.get("age", "").strip()
+    return answered - (int(age) if age.isdigit() else 0)
 
 
 def _plain(text: str, limit: int = 200) -> str:
@@ -1479,8 +1551,13 @@ def describe_error(exc: HTTPError) -> str:
     Reads the documented error bodies: the Data API's ``{"error", "code", "parameter",
     "retryable", "trace_id"}`` (spec 2.2; ``retryable: false`` must not be retried), the 410 of
     the retired v1 Data API and of ``lb-api`` (``{"error": "... has been retired ..."}``), Gamma's
-    ``{"type", "error"}`` and the CLOB's ``{"error"}``. Any other body gives ``HTTP <status>``.
+    ``{"type", "error"}`` and the CLOB's ``{"error"}``. Any other body gives ``HTTP <status>``. A
+    request that got no HTTP answer at all (status 0: no connection, a timeout, a TLS failure) gives
+    ``no answer: <exception type>: <message>``, never a bare ``HTTP 0``.
     """
+    if exc.status == 0:
+        reason = _plain(scrub(exc.body or ""))  # remembered secrets blanked, as in str(exc)
+        return f"no answer: {reason}" if reason else "no answer"
     head = f"HTTP {exc.status}"
     try:
         body = json.loads(exc.body) if exc.body else None

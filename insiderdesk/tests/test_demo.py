@@ -175,33 +175,20 @@ def contradicted_fills(store: Store, since: str | None) -> tuple[int, int]:
     return len(notes), len({note["cluster_note"].split(" not emitted:")[0] for note in notes})
 
 
-def unreadable_feed_rows(store: Store, since: str | None) -> int:
-    """Whale feed rows that could not be read (stored ``since``, history excluded). The funnel counts
-    each as scanned and unreadable; WHALE TRACKER's run counts it as unparsed only."""
-    where = "source = ? AND is_backfill = 0" + (" AND observed_at >= ?" if since else "")
-    return int(
-        store.scalar(
-            f"SELECT COUNT(*) FROM unreadable_rows WHERE {where}",
-            (SRC_POLYMARKET, *([since] if since else [])),
-        )
-    )
-
-
 def funnel_matches_runs(store: Store, since: str | None) -> None:
     """The funnel (counted from stored records) equals the totals the bot runs recorded, once the
-    fills of a contradicted cluster are moved back to where the runs counted them and unreadable
-    feed rows are taken out of the whale scan."""
+    fills of a contradicted cluster are moved back to where the runs counted them. Unreadable feed
+    rows are scanned and unparsed in both."""
     funnel = store.funnel(since)
     runs = store.bot_status(since)
     moved, clusters = contradicted_fills(store, since)
-    unread = unreadable_feed_rows(store, since)
     for bot in (BOT_FORM4, BOT_CONGRESS, BOT_WHALES):
         sources = [s for s in SOURCES if SOURCE_BOT[s] == bot]
         totals = runs.get(bot, {}).get("totals") or {}
         for counted, recorded in FUNNEL_FIELDS:
             stored = sum(int(funnel["by_source"][s][counted]) for s in sources)
             if bot == BOT_WHALES:
-                stored += {"kept": moved, "error": clusters - moved, "scanned": -unread}.get(counted, 0)
+                stored += {"kept": moved, "error": clusters - moved}.get(counted, 0)
             assert stored == int(totals.get(recorded) or 0), (since, bot, counted)
     emitted = sum(int((runs.get(bot, {}).get("totals") or {}).get("signals") or 0)
                   for bot in (BOT_FORM4, BOT_CONGRESS, BOT_WHALES))  # fmt: skip
@@ -617,7 +604,7 @@ def test_every_view_of_the_terminal_runs_on_the_sample_desk(desk, sample):
 
 def test_every_endpoint_answers_on_the_sample_desk(desk, sample):
     app = create_app(desk[0], sample, demo=True)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")  # a name the terminal answers to
     signal_ids = column(sample, "SELECT id FROM signals")
     paths = [f"/api/overview?window={window}" for window in web.WINDOWS] + ["/api/signals?backfill=true"]
     for route in app.routes:

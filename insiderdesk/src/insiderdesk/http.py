@@ -41,7 +41,7 @@ import logging
 import random
 import re
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit
@@ -98,7 +98,8 @@ DISCORD_DOMAINS = ("discord.com", "discordapp.com")
 
 class HTTPError(RuntimeError):
     """A request failed. ``str(exc)`` is safe to log or store. ``url`` is the raw address; ``body``
-    is the start of the server's answer as :class:`Http` received it, remembered secrets blanked."""
+    is the start of the server's answer as :class:`Http` received it, with remembered secrets and
+    the values of the cookies of that exchange blanked."""
 
     def __init__(self, status: int, url: str, body: str = ""):
         if host_of(url) in _SECRET_HOSTS:
@@ -230,19 +231,34 @@ def hide_urls_of(url: str) -> None:
         remember_secret_url(url, whole=True)
 
 
-def scrub(text: str) -> str:
-    """Blank out any remembered secret that a server echoed back in an error body."""
+def scrub(text: str, also: Iterable[str] = ()) -> str:
+    """Blank out any remembered secret that a server echoed back in an error body, and the strings
+    in ``also`` (the secrets of one exchange only, such as the values of its cookies)."""
+    secrets = _SECRET_TEXT.union(piece for piece in also if piece)
     # Longest first, so a remembered address is blanked whole before a piece of it is.
-    for secret in sorted(_SECRET_TEXT, key=len, reverse=True):
+    for secret in sorted(secrets, key=len, reverse=True):
         if secret in text:
             text = text.replace(secret, "<redacted>")
     return text
 
 
-def clip(text: str, limit: int) -> str:
+def clip(text: str, limit: int, also: Iterable[str] = ()) -> str:
     """``text`` scrubbed, then cut to ``limit`` characters. Cutting first could leave the head of a
     secret that :func:`scrub` no longer recognises."""
-    return scrub(text[: limit + 1024])[:limit]
+    return scrub(text[: limit + 1024], also)[:limit]
+
+
+_MIN_COOKIE_SECRET_LENGTH = 8
+
+
+def _cookie_values(resp: httpx.Response) -> list[str]:
+    """The values of the cookies a request sent and its answer set. They are the keys of a session
+    and an error page may quote the request back, so they are blanked from the quoted body. Short
+    values (a flag, a language) would blank common words and are left alone."""
+    pairs = resp.request.headers.get("cookie", "").split(";")
+    pairs += [header.split(";", 1)[0] for header in resp.headers.get_list("set-cookie")]
+    values = (pair.partition("=")[2].strip().strip('"') for pair in pairs)
+    return [value for value in values if len(value) >= _MIN_COOKIE_SECRET_LENGTH]
 
 
 def _redact_query(query: str) -> str:
@@ -596,7 +612,7 @@ class Http:
 
             if status >= 400 and status not in ok_statuses:
                 stats.errors += 1
-                body = clip(resp.text, 500)
+                body = clip(resp.text, 500, also=_cookie_values(resp))
                 if status in (403, 429) and not host.endswith(("discord.com", "discordapp.com")):
                     asked = float(retry_after) if status == 429 and retry_after.isdigit() else 0.0
                     cooldown = self._block(host, at_least=min(asked, MAX_RETRY_AFTER_COOLDOWN))

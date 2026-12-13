@@ -173,7 +173,8 @@ def _contrast(first: str, second: str) -> float:
 
 @pytest.fixture
 def client(settings, store):
-    return TestClient(create_app(settings, store))
+    # 127.0.0.1 is a name the terminal answers to (TestClient's default, testserver, gets 400)
+    return TestClient(create_app(settings, store), base_url="http://127.0.0.1")
 
 
 def test_the_page_has_no_inline_script_style_or_event_handlers():

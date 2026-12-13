@@ -545,6 +545,41 @@ def test_the_sec_contact_echoed_in_an_error_never_reaches_the_message_or_the_bod
         assert leaked not in str(error) and leaked not in error.body
 
 
+@respx.mock
+def test_cookie_values_echoed_in_an_error_never_reach_the_message_or_the_body(settings: Settings):
+    """An error page that quotes the request back (or the cookie it just set) shows no session key.
+    A short value such as a flag is left alone: blanking it would blank common words."""
+    respx.get("https://efdsearch.senate.gov/search/").mock(
+        return_value=httpx.Response(
+            200, text="ok", headers={"Set-Cookie": "sessionid=SESSION-0123456789; Path=/"}
+        )
+    )
+
+    def echo(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            502,
+            headers={"Set-Cookie": "fresh=FRESH-9876543210; Path=/"},
+            text=f"you sent {request.headers.get('cookie')}; now FRESH-9876543210",
+        )
+
+    respx.get("https://efdsearch.senate.gov/search/report/").mock(side_effect=echo)
+
+    async def go():
+        async with make(settings) as http:
+            await http.get("https://efdsearch.senate.gov/search/")
+            http.cookies.set("short", "1", domain="efdsearch.senate.gov")
+            with pytest.raises(HTTPError) as caught:
+                await http.get("https://efdsearch.senate.gov/search/report/", retries=0)
+            return caught.value
+
+    error = run(go())
+    for text in (str(error), error.body):
+        assert "SESSION-0123456789" not in text and "FRESH-9876543210" not in text
+        assert "sessionid=<redacted>" in text and "short=1" in text
+    assert str(error).startswith("HTTP 502 for https://efdsearch.senate.gov/search/report/: ")
+    assert scrub("SESSION-0123456789") == "SESSION-0123456789"  # nothing was remembered for other messages
+
+
 def test_count_requests_counts_its_block_and_the_tasks_started_in_it(settings: Settings):
     """A request counts in every block it is sent in, tasks started inside included, and in no
     block it was not sent in."""

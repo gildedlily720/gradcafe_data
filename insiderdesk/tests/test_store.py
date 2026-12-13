@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import os
 import sqlite3
+import stat
 import threading
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -591,3 +594,58 @@ def test_in_memory_store_is_shared_across_threads():
         assert seen == [1]
     finally:
         s.close()
+
+
+# --- who may read the database ----------------------------------------------------------------------
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+@pytest.fixture
+def open_umask():
+    """The usual umask of a login shell (022), under which new files are readable by everyone."""
+    previous = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(previous)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_a_new_database_and_its_folder_are_readable_by_their_owner_only(tmp_path: Path, open_umask):
+    """The database holds the Senate session cookie and the desk's records."""
+    folder = tmp_path / "home" / "var"
+    store = Store(folder / "insiderdesk.db")
+    try:
+        store.kv_set("senate_efd_session", {"cookies": []})  # a write: the WAL and shared-memory files exist
+        files = [folder / name for name in ("insiderdesk.db", "insiderdesk.db-wal", "insiderdesk.db-shm")]
+        assert all(path.exists() for path in files)
+        assert {path.name: _mode(path) for path in files} == {path.name: 0o600 for path in files}
+        assert _mode(folder) == 0o700
+        assert _mode(tmp_path / "home") == 0o755  # only the database's own folder is made private
+    finally:
+        store.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_an_existing_database_readable_by_others_is_made_private(tmp_path: Path, open_umask):
+    """A database created by an earlier version (0644, in a 0755 folder) is tightened when it is opened;
+    an existing folder is left as it is, since it may be a home folder or /tmp."""
+    path = tmp_path / "desk.db"
+    Store(path).close()
+    for name in ("desk.db", "desk.db-wal", "desk.db-shm"):
+        candidate = tmp_path / name
+        candidate.touch()
+        candidate.chmod(0o644)
+    tmp_path.chmod(0o755)
+    store = Store(path)
+    try:
+        store.kv_set("k", 1)
+        assert {name: _mode(tmp_path / name) for name in ("desk.db", "desk.db-wal", "desk.db-shm")} == {
+            "desk.db": 0o600,
+            "desk.db-wal": 0o600,
+            "desk.db-shm": 0o600,
+        }
+        assert _mode(tmp_path) == 0o755 and store.kv_get("k") == 1
+    finally:
+        store.close()

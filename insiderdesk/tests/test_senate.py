@@ -22,9 +22,13 @@ from urllib.parse import parse_qsl
 import httpx
 import pytest
 import respx
+from fastapi.testclient import TestClient
 
 from helpers import FIXTURES, no_sleep, run
+from insiderdesk.bots.base import Context
+from insiderdesk.bots.congress import CongressRadar
 from insiderdesk.config import Settings
+from insiderdesk.engine import Engine
 from insiderdesk.http import Http, HTTPError
 from insiderdesk.models import SRC_SENATE
 from insiderdesk.sources import senate
@@ -44,6 +48,7 @@ from insiderdesk.sources.senate import (
 )
 from insiderdesk.store import Store
 from insiderdesk.timeutil import iso
+from insiderdesk.web import create_app
 
 SENATE = FIXTURES / "senate"
 DOCS = FIXTURES.parent.parent / "docs"
@@ -712,6 +717,80 @@ def test_the_flat_fingerprint_would_miss_a_re_nested_list_so_the_layout_is_check
         parse_agreement(_sub_item_4_moved_up())
 
 
+EXTRA_TERMS = "You also agree to use the reports for commercial purposes only with written consent."
+BEFORE_FORM = r"(<hr>\s*<form )"
+
+
+@pytest.mark.parametrize(
+    ("pattern", "replacement"),
+    [
+        # numbering: the browser draws the numbers, and these attributes change them without a word changing
+        (r'<ol class="card__list">', '<ol class="card__list" start="3">'),
+        (r'<ol class="card__list">', '<ol class="card__list" reversed>'),
+        (r'<ol class="card__list">', '<ol class="card__list" type="a">'),
+        (r"<li>It shall be unlawful", '<li value="7">It shall be unlawful'),
+        (r"(obtain or use a report:\s*)<ol>", r'\1<ol type="I" start="4">'),
+        (r'<ol class="card__list">', '<ol class="card__list" dir="rtl">'),
+        # text a browser shows that is not text of the page as served
+        (BEFORE_FORM, rf'<script>document.write("<p>{EXTRA_TERMS}</p>")</script>\1'),
+        (BEFORE_FORM, rf'<style>.card__list::after {{content: "{EXTRA_TERMS}"}}</style>\1'),
+        (
+            r"</head>",
+            rf'<style>.card__list::after {{content: "{EXTRA_TERMS}"; display: block}}</style></head>',
+        ),
+        (r"</head>", r'<style>.card__list::after {cont\\65nt: "x"}</style></head>'),  # a CSS escape
+        (r"</head>", r'<style>.card__list::after {content/**/: "x"}</style></head>'),  # a CSS comment
+        (
+            r"</head>",
+            r'<link rel="stylesheet" href="data:text/css,.card__list::after{content:%22x%22}"></head>',
+        ),
+        # a style sheet of the page that renumbers or hides without generated text
+        (r"</head>", "<style>.card__list { counter-reset: list-item 2 }</style></head>"),
+        (r"</head>", '<style>.card__list > li { list-style-type: "Rule 9. " }</style></head>'),
+        (r"</head>", "<style>.card__list > li:nth-child(2) { display: none }</style></head>"),
+        (BEFORE_FORM, rf'<img src="/static/terms.png" alt="{EXTRA_TERMS}">\1'),
+        (BEFORE_FORM, rf'<input type="text" readonly value="{EXTRA_TERMS}">\1'),
+        (BEFORE_FORM, rf"<template><p>{EXTRA_TERMS}</p></template>\1"),
+        (BEFORE_FORM, r'<iframe src="/search/terms/"></iframe>\1'),
+        (BEFORE_FORM, r'<object data="/search/terms.pdf"></object>\1'),
+        (BEFORE_FORM, r'<div id="terms"></div><script src="/static/terms.js"></script>\1'),
+        (BEFORE_FORM, rf"<noscript>{EXTRA_TERMS}</noscript>\1"),
+        # words shown otherwise than the text says: hidden, struck through
+        (r"<p>(\s*Title 1)", r"<p hidden>\1"),
+        (r"<p>(\s*Title 1)", r'<p style="display:none">\1'),
+        (
+            r"other than by news and communications media for dissemination to the general public",
+            r'<span style="display:none">other than by news and communications media for dissemination to '
+            r"the general public</span>",
+        ),
+        (
+            r"other than by news and communications media for dissemination to the general public",
+            r"<s>other than by news and communications media for dissemination to the general public</s>",
+        ),
+        (r'<i class="fa fa-search mr-sm-1"', '<i class="fa fa-ban mr-sm-1"'),
+        (r'(<input type="hidden")', r'<input type="hidden" name="csrfmiddlewaretoken" value="y">\1'),
+    ],
+)
+def test_markup_that_can_change_what_the_card_shows_is_a_change_of_layout(pattern, replacement):
+    """Made up: the card keeps its words (and so, mostly, its fingerprint) while a browser would show
+    something else. Only the elements and attributes of the card of 2026-12-13 are accepted, and no
+    style sheet written into the page."""
+    page = edited("home_agreement.html", pattern, replacement)
+    with pytest.raises(AgreementChanged) as caught:
+        parse_agreement(page)
+    assert caught.value.page_text and "x" * 64 not in str(caught.value)
+
+
+def test_scripts_and_style_sheet_files_outside_the_card_are_not_a_change():
+    """The page holds 15 scripts outside the card and links 6 style sheet files, none of which can be
+    read here (see the docs): one more of either, or an empty <style>, is not a change of layout."""
+    page = raw("home_agreement.html").decode("utf-8")
+    assert len(re.findall(r"<script\b", page)) == 15 and "<style" not in page
+    extra = '<link rel="stylesheet" href="/static/css/more.css"><style> </style></head>'
+    page = page.replace("</head>", extra, 1).replace("</body>", "<script>var x = 1;</script></body>", 1)
+    assert parse_agreement(page).sha256 == ACCEPTED_SHA256
+
+
 def test_no_fixture_keeps_a_form_token_value():
     token = re.compile(rb'name="csrfmiddlewaretoken" value="([^"]*)"')
     found = [value for path in SENATE.glob("*.html") for value in token.findall(path.read_bytes())]
@@ -786,6 +865,7 @@ class FakeSite:
         self.sessions: set[str] = set()  # the session ids the site still honours
         self.keeps_sessions = True
         self.csrf = "CSRFSECRET0001"
+        self.csrf_cookie = "csrftoken"  # the name the site gives the CSRF cookie
         self.issued = 0
         self.canned: dict[str, object] = {}  # "METHOD path" -> factory of an answer that overrides the gate
         router.get(senate.HOME_URL).mock(side_effect=self._home)
@@ -810,7 +890,7 @@ class FakeSite:
         page, set_cookies = (
             self.home_page,
             [
-                f"csrftoken={self.csrf}; Max-Age=31449600; Path=/; SameSite=Lax; Secure",
+                f"{self.csrf_cookie}={self.csrf}; Max-Age=31449600; Path=/; SameSite=Lax; Secure",
                 "bm_s=BMSECRET; Domain=.senate.gov; Path=/; Max-Age=2678400; Secure; HttpOnly",
             ],
         )
@@ -834,7 +914,7 @@ class FakeSite:
         as_verified = (
             form == {"prohibition_agreement": "1", "csrfmiddlewaretoken": "x" * 64}
             and request.headers.get("referer") == senate.HOME_URL
-            and cookies.get("csrftoken") == self.csrf
+            and cookies.get(self.csrf_cookie) == self.csrf
         )
         if not as_verified:
             return answer(403, raw("data_403_csrf_failed.html"))
@@ -855,7 +935,7 @@ class FakeSite:
         return answer(
             200,
             raw("search_form_page.html"),
-            f"csrftoken={self.csrf}; Max-Age=31449600; Path=/; SameSite=Lax; Secure",
+            f"{self.csrf_cookie}={self.csrf}; Max-Age=31449600; Path=/; SameSite=Lax; Secure",
         )
 
     def _data(self, request: httpx.Request) -> httpx.Response:
@@ -864,7 +944,7 @@ class FakeSite:
             return canned
         csrf_passes = (
             request.headers.get("referer", "").startswith("https://efdsearch.senate.gov/")
-            and cookies.get("csrftoken") == self.csrf
+            and cookies.get(self.csrf_cookie) == self.csrf
             and request.headers.get("x-csrftoken") == self.csrf
         )
         if not csrf_passes:
@@ -1068,15 +1148,18 @@ def test_the_form_is_not_submitted_when_the_site_shows_another_text(
             "</i>Get Access - additional terms of use apply</h4>",
         ),
         _sub_item_4_moved_up,
+        lambda: edited(
+            "home_agreement.html", r'<ol class="card__list">', '<ol class="card__list" start="3">'
+        ),
     ],
-    ids=["paragraph added", "heading changed", "sub-item moved up"],
+    ids=["paragraph added", "heading changed", "sub-item moved up", "list renumbered"],
 )
 def test_an_agreement_page_with_a_new_layout_switches_the_feed_off(
     site: FakeSite, opted_in: Settings, store: Store, new_page
 ):
-    """Made up: a paragraph added to the card, words added to its heading, or its list nested another way.
-    The fingerprint does not cover any of them (it stays the accepted one for the last two), so nothing is
-    accepted."""
+    """Made up: a paragraph added to the card, words added to its heading, its list nested another way or
+    numbered from 3. The fingerprint does not cover any of them (it stays the accepted one for the last
+    three), so nothing is accepted."""
     site.home_page = new_page().encode()
 
     async def scenario(client: SenateEFD, http: Http):
@@ -1606,16 +1689,17 @@ def test_a_csrf_failure_reloads_the_search_page_once_and_retries_once(
 
         site.log.clear()
         site.canned[SEARCH] = lambda: answer(403, raw("data_403_csrf_failed.html"))
-        with pytest.raises(SenateError, match="did not accept a CSRF token") as caught:
+        with pytest.raises(SenateError, match="rejected the CSRF token again") as caught:
             await client.discover(SINCE)
         return refs, recovered, caught.value, client.enabled(), http.blocked_for(senate.DATA_URL)
 
-    refs, recovered, error, enabled, blocked = drive(opted_in, store, scenario)
+    refs, recovered, error, (on, why), blocked = drive(opted_in, store, scenario)
     assert len(refs) == 11 and recovered == [SEARCH, "GET /search/", SEARCH]
     assert site.log == [SEARCH, "GET /search/", SEARCH]  # one reload, one retry, then it gives up
     assert not isinstance(error, SenateRefused | AgreementRequired)
-    assert enabled == (True, "") and blocked == 0 and site.issued == 1
-    assert store.kv_get(senate.KV_SESSION) is None  # the next poll starts with a fresh handshake
+    # A second rejection pauses the feed: a new handshake would not change how the site checks CSRF.
+    assert on is False and "paused until" in why and blocked == 0 and site.issued == 1
+    assert store.kv_get(senate.KV_SESSION) is not None  # the session the site never rejected is kept
 
 
 def test_a_csrf_failure_with_a_lapsed_session_ends_in_one_handshake(
@@ -1637,6 +1721,74 @@ def test_a_csrf_failure_with_a_lapsed_session_ends_in_one_handshake(
         "bm_s": "BMSECRET",
         "sessionid": "SESSIONSECRET0002",
     }
+
+
+def poll_repeatedly(client: SenateEFD, clock: Clock, settings: Settings, polls: int) -> list[SenateError]:
+    """``polls`` calls of discover, one Senate interval apart, as the bot makes them; their errors."""
+
+    async def go() -> list[SenateError]:
+        errors = []
+        for _poll in range(polls):
+            try:
+                await client.discover(SINCE)
+            except SenateError as exc:
+                errors.append(exc)
+            clock.now += timedelta(seconds=settings.senate_poll_seconds)
+        return errors
+
+    return go()
+
+
+def test_a_csrf_check_that_keeps_failing_pauses_the_feed_after_one_submission(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    """Made up: the site's CSRF check rejects every search (it might want the token some other way). After
+    one reload and one retry the feed pauses for a day; the agreement is not submitted again on every poll,
+    and the session the site never rejected is kept for the poll after the pause."""
+    site.canned[SEARCH] = lambda: answer(403, raw("data_403_csrf_failed.html"))
+    clock = Clock()
+
+    async def scenario(client: SenateEFD, http: Http):
+        errors = await poll_repeatedly(client, clock, opted_in, 4)
+        paused = client.enabled()
+        clock.now = NOW + timedelta(hours=24, seconds=1)
+        errors += await poll_repeatedly(client, clock, opted_in, 4)
+        return errors, paused
+
+    errors, (on, why) = drive(opted_in, store, scenario, clock=clock)
+    attempt = [SEARCH, "GET /search/", SEARCH]  # one reload and one retry, then the pause
+    assert site.log == [*HANDSHAKE, *attempt, *attempt] and site.issued == 1
+    assert len(errors) == 8 and type(errors[0]) is SenateError and type(errors[4]) is SenateError
+    assert all(isinstance(error, SenateRefused) for error in errors[1:4] + errors[5:])
+    first = str(errors[0])
+    assert "rejected the CSRF token" in first and "paused until 2026-12-14T05:00:00Z" in first
+    assert on is False and "rejected the CSRF token" in why and REQUEST_ID in why
+    assert store.kv_get(senate.KV_PAUSED)["until"] == "2026-12-15T05:00:01Z"
+    cookies = {c["name"]: c["value"] for c in store.kv_get(senate.KV_SESSION)["cookies"]}
+    assert cookies["sessionid"] == "SESSIONSECRET0001"
+
+
+def test_a_site_that_stops_setting_the_csrf_cookie_pauses_the_feed_after_one_submission(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    """Made up: the site renames its CSRF cookie, so the search page never sets ``csrftoken`` again. The
+    error says so (no token was rejected), and the agreement is not submitted again on every poll."""
+    site.csrf_cookie = "csrftoken_v2"
+    clock = Clock()
+
+    async def scenario(client: SenateEFD, http: Http):
+        errors = await poll_repeatedly(client, clock, opted_in, 4)
+        clock.now = NOW + timedelta(hours=24, seconds=1)
+        errors += await poll_repeatedly(client, clock, opted_in, 2)
+        return errors, client.enabled()
+
+    errors, (on, why) = drive(opted_in, store, scenario, clock=clock)
+    assert site.log == [*HANDSHAKE, "GET /search/", "GET /search/"] and site.issued == 1
+    assert len(errors) == 6 and type(errors[0]) is SenateError and type(errors[4]) is SenateError
+    for text in (str(errors[0]), why):
+        assert "did not set the csrftoken cookie" in text and "rejected" not in text
+    assert on is False and "paused until 2026-12-15T05:00:01Z" in why
+    assert "sessionid" in {c["name"] for c in store.kv_get(senate.KV_SESSION)["cookies"]}
 
 
 def test_a_stored_session_without_the_csrf_cookie_gets_one_from_the_search_page(
@@ -1757,6 +1909,7 @@ def test_cookie_and_token_values_never_reach_the_log_or_an_error_message(
             lambda: answer(403, b"<title>Access Denied</title> sessionid=SESSIONSECRET0002"),
         ):
             site.canned[SEARCH] = canned
+            store.kv_delete(senate.KV_PAUSED)  # each answer is sent and read: no pause stands in the way
             with pytest.raises(SenateError) as caught:
                 await client.discover(SINCE)
             messages.append(str(caught.value))
@@ -1766,6 +1919,55 @@ def test_cookie_and_token_values_never_reach_the_log_or_an_error_message(
     assert any(record.name == "insiderdesk.sources.senate" for record in caplog.records)
     for text in (caplog.text, *messages):
         assert "SECRET" not in text and "x" * 64 not in text
+
+
+def test_cookies_and_tokens_echoed_by_an_error_page_never_reach_bot_runs_the_log_or_the_api(
+    site: FakeSite, opted_in: Settings, store: Store, caplog: pytest.LogCaptureFixture
+):
+    """Made up: an error page (a 502 from a proxy, say) that quotes the request back, cookies and form
+    included. The first poll fails on the agreement form, the second on the search after a normal
+    handshake."""
+    caplog.set_level(logging.DEBUG)
+    clock = Clock()
+
+    def echo() -> httpx.Response:
+        sent = site.requests[-1]  # the request being answered
+        quoted = (
+            f"cookie={sent.headers.get('cookie')} x-csrftoken={sent.headers.get('x-csrftoken')} "
+            f"form={sent.content.decode()}"
+        )
+        return answer(502, quoted.encode())
+
+    async def scenario() -> Engine:
+        async with Http(opted_in, store, sleep=no_sleep) as http:
+            source = SenateEFD(http, opted_in, store, now=clock)
+            radar = CongressRadar(Context(opted_in, store, http, now=clock), sources=[source])
+            engine = Engine(opted_in, store=store, http=http, bots={"congress": radar}, now=clock)
+            site.canned["POST /search/home/"] = echo
+            assert await engine.run_bot("congress") is None
+            del site.canned["POST /search/home/"]
+            site.canned[SEARCH] = echo
+            clock.now = NOW + timedelta(minutes=16)  # the next Senate poll is due
+            assert await engine.run_bot("congress") is None
+            return engine
+
+    engine = run(scenario())
+    assert site.log == [*HANDSHAKE, *HANDSHAKE, SEARCH]
+    echoed = site.canned[SEARCH]().text
+    assert "SESSIONSECRET0001" in echoed and "CSRFSECRET0001" in echoed  # the page did quote them
+    runs = store.query("SELECT error, note FROM bot_runs ORDER BY id")
+    assert [run_["error"].split(":", 1)[0] for run_ in runs] == ["HTTPError", "HTTPError"]
+    assert "HTTP 502 for https://efdsearch.senate.gov/search/home/" in runs[0]["error"]
+    assert "HTTP 502 for https://efdsearch.senate.gov/search/report/data/" in runs[1]["error"]
+    with TestClient(create_app(opted_in, store, engine), base_url="http://127.0.0.1") as client:
+        overview = client.get("/api/overview?window=all").text
+    assert "HTTP 502" in overview  # the error is shown, without the values it quoted
+    for text in (json.dumps(runs), caplog.text, overview):
+        assert "SECRET" not in text and "x" * 64 not in text
+    # The stored session is kept as it was: the next run needs no handshake.
+    assert {c["name"]: c["value"] for c in store.kv_get(senate.KV_SESSION)["cookies"]}["sessionid"] == (
+        "SESSIONSECRET0001"
+    )
 
 
 # --- the real site ----------------------------------------------------------------------------------

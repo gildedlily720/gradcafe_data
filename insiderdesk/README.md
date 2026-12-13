@@ -295,6 +295,7 @@ All settings are environment variables, read from the real environment first and
 | `INSIDERDESK_HOME` | *(empty)* | Folder holding a .env file with the variables above. |
 | `INSIDERDESK_HOST` | `127.0.0.1` | Bind address of the terminal web UI. |
 | `INSIDERDESK_PORT` | `8765` | Port of the terminal web UI. |
+| `INSIDERDESK_ALLOWED_HOSTS` | *(empty)* | Comma-separated host names the terminal also answers to, besides 127.0.0.1, localhost, [::1] and INSIDERDESK_HOST: the name in the address bar when it is reached through your own proxy. Any other Host header gets 400, which keeps DNS rebinding out. |
 | `INSIDERDESK_BOTS` | *(empty)* | Comma-separated subset of bots to run (form4,congress,whales,convergence,brief). Empty = all. |
 | `INSIDERDESK_LOG_LEVEL` | `INFO` | Logging level. |
 <!-- settings:end -->

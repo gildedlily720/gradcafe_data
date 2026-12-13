@@ -402,6 +402,47 @@ def test_console_output_never_carries_terminal_controls_or_direction_overrides(c
     assert "\tcol\nnext" in printed  # tab and newline are layout, not controls
 
 
+def test_a_value_with_line_breaks_or_tabs_keeps_to_its_own_cell():
+    """Outside text in a cell cannot start a row or a column of its own; the table keeps its layout."""
+    text = cli.table(
+        [["evil\n 9  forged  row", "a\tb"], ["ok", "c\r\nd\u2028e\x85f\x0bg"]], ["name", "value"]
+    )
+    lines = text.splitlines()
+    assert len(lines) == 4 and "\t" not in text and "\r" not in text
+    assert lines[2] == "evil  9  forged  row  a b"
+    assert lines[3] == "ok                    c d e f g"
+
+
+def test_outside_text_cannot_add_a_line_to_a_report(env, capsys):
+    """Made up: a market slug and question carrying a line break and a forged row, as a site could serve
+    them. Every report keeps each value on its own line or in its own cell, and the record keeps it as
+    served."""
+    from factories import whale_signal
+
+    forged_row = "\n 9  Whale cluster  forged-market  3 of 3 tracked wallets  buy   $4.8M     97  passed"
+    signal = whale_signal()
+    signal.subject += forged_row
+    signal.subject_name += "\r\nscore     99/100 (threshold 80) -> briefed\tok"
+    signal.actor += "\x1b[2J\u202e"
+    store = Store(env)
+    signal_id, _created = store.upsert_signal(signal)
+    stored = store.query("SELECT subject, subject_name FROM signals WHERE id = ?", (signal_id,))[0]
+    store.close()
+    assert stored["subject"].endswith(forged_row)  # nothing is changed in the database
+
+    code, out = call(capsys, "signals")
+    assert code == 0 and "\t" not in out and "\x1b" not in out and "\u202e" not in out
+    assert not any(line.lstrip().startswith("9  Whale cluster") for line in out.splitlines())
+    rows = [line for line in out.splitlines() if "will-the-fed-cut-in-january" in line]
+    assert len(rows) == 1 and "forged-market" in rows[0]
+
+    code, out = call(capsys, "explain", str(signal_id))
+    assert code == 0 and "\t" not in out
+    assert not any(line.startswith(("score     99", " 9  Whale")) for line in out.splitlines())
+    title = out.splitlines()[0]
+    assert "forged-market" in title and "-> briefed ok" in title
+
+
 def test_signals_says_when_history_signals_are_hidden(env, capsys):
     """Signals loaded as history are listed only with --backfill. An empty list says that they are
     hidden, or that the filters match nothing, instead of claiming that nothing was recorded."""

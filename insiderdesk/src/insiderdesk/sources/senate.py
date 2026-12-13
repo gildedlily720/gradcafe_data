@@ -36,7 +36,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from html import unescape
@@ -48,7 +48,7 @@ from bs4 import BeautifulSoup
 from bs4.element import NavigableString, PreformattedString, Tag
 
 from ..config import Settings
-from ..http import Http, Response
+from ..http import Http, Response, remember_secret_text, scrub
 from ..models import SRC_SENATE
 from ..store import Store
 from ..timeutil import eastern_to_utc_iso, from_us_date, iso, parse_date, parse_iso, utcnow
@@ -85,6 +85,35 @@ HOME_TITLE = "eFD: Home"
 # ordered list of two items whose first item holds one nested ordered list of four sub-items.
 AGREEMENT_HEADING = "Get Access"
 AGREEMENT_LIST_SHAPE = ((("ol", 4),), ())  # per item: (tag, number of <li>) of each nested list
+# The markup of the card on 2026-12-13, every element in page order: (depth below the card, name,
+# attributes). Only the words and the form token may differ. Any other element (a script, a style
+# sheet, an image, a template, another control) or attribute (an ordered list's start, type or
+# reversed, an item's value, a style, hidden or dir attribute) can change what a browser shows
+# without changing a word, so a card with one is not read. An attribute value of None means any
+# value: the token is new on every fetch, and the form check reads the form's action and method.
+AGREEMENT_MARKUP: tuple[tuple[int, str, dict[str, str | None]], ...] = (
+    (1, "h4", {}),
+    (2, "i", {"class": "fa fa-search mr-sm-1", "aria-hidden": "true", "title": "search icon"}),
+    (1, "p", {}),
+    (2, "em", {}),
+    (1, "hr", {}),
+    (1, "p", {}),
+    (1, "ol", {"class": "card__list"}),
+    (2, "li", {}),
+    (3, "ol", {}),
+    *[(4, "li", {})] * 4,
+    (2, "li", {}),
+    (1, "hr", {}),
+    (1, "form", {"action": None, "method": None, "id": "agreement_form"}),
+    (2, "div", {"class": "checkbox"}),
+    (3, "label", {}),
+    (
+        4,
+        "input",
+        {"type": "checkbox", "id": "agree_statement", "value": "1", "name": "prohibition_agreement"},
+    ),
+    (2, "input", {"type": "hidden", "name": "csrfmiddlewaretoken", "value": None}),
+)
 PTR_TITLE = "eFD: Print Periodic Transaction Report"
 PAPER_TITLE = "eFD: View Report"
 AGREEMENT_REQUIRED_BODY = "Prohibition agreement required to search report data."  # the whole 403 body
@@ -111,6 +140,7 @@ PAUSE_AFTER_REFUSAL = timedelta(hours=24)
 
 SESSION_COOKIE = "sessionid"
 CSRF_COOKIE = "csrftoken"
+MIN_SECRET_LENGTH = 8  # a cookie or token value shorter than this is not remembered as a secret
 
 # --- what ``classify`` can say ----------------------------------------------------------------------
 OK = "ok"
@@ -158,7 +188,14 @@ _TX_TYPES = {
 
 # --- errors -----------------------------------------------------------------------------------------
 class SenateError(RuntimeError):
-    """The eFD site answered with something this module will not read as data."""
+    """The eFD site answered with something this module will not read as data.
+
+    The message passes through :func:`insiderdesk.http.scrub`, so a cookie or token value the
+    client has remembered never shows in it, whatever the site put in its answer.
+    """
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(scrub(message))
 
 
 class AgreementRequired(SenateError):
@@ -175,7 +212,7 @@ class AgreementChanged(SenateError):
 
     def __init__(self, message: str, *, page_text: str | None = None) -> None:
         super().__init__(message)
-        self.page_text = page_text
+        self.page_text = scrub(page_text) if page_text is not None else None
 
 
 class SenateRefused(SenateError):
@@ -227,6 +264,68 @@ def _text(tag: Tag | None) -> str:
 def _is_text(node: Any) -> bool:
     """True for a plain text node; comments, CDATA and declarations are not page text."""
     return isinstance(node, NavigableString) and not isinstance(node, PreformattedString)
+
+
+def _elements(tag: Tag, depth: int = 1) -> Iterator[tuple[int, Tag]]:
+    """Every element inside ``tag`` in page order, with its depth below ``tag``."""
+    for child in tag.children:
+        if isinstance(child, Tag):
+            yield depth, child
+            yield from _elements(child, depth + 1)
+
+
+def _attributes(tag: Tag) -> dict[str, str]:
+    """The attributes of ``tag`` as strings (the parser splits ``class`` into a list)."""
+    return {
+        name: " ".join(value) if isinstance(value, list) else str(value) for name, value in tag.attrs.items()
+    }
+
+
+def _start_tag(tag: Tag) -> str:
+    """``tag`` written as a start tag for a message; the values of form fields are left out."""
+    parts = [tag.name]
+    for name, value in _attributes(tag).items():
+        shown = "..." if tag.name == "input" and name == "value" else value
+        parts.append(f'{name}="{shown}"' if shown else name)
+    shown = "<" + " ".join(parts) + ">"
+    return shown if len(shown) <= 100 else shown[:96] + "...>"
+
+
+def _markup_difference(card: Tag) -> str | None:
+    """Where the card's markup first differs from :data:`AGREEMENT_MARKUP`; None when it does not."""
+    found = list(_elements(card))
+    for (depth, tag), (want_depth, want_name, want) in zip(found, AGREEMENT_MARKUP, strict=False):
+        attributes = _attributes(tag)
+        if (
+            depth != want_depth
+            or tag.name != want_name
+            or set(attributes) != set(want)
+            or any(value is not None and attributes[name] != value for name, value in want.items())
+        ):
+            return f"at {_start_tag(tag)}"
+    if len(found) > len(AGREEMENT_MARKUP):
+        return f"at {_start_tag(found[len(AGREEMENT_MARKUP)][1])}"
+    if len(found) < len(AGREEMENT_MARKUP):
+        return "at its end"
+    return None
+
+
+def _page_style(soup: BeautifulSoup) -> str | None:
+    """A style sheet written into the page itself, described; None when there is none.
+
+    The page of 2026-12-13 has none: it only links style sheet files, which are not fetched. A
+    style sheet in the page can add text to the card (CSS ``content``), renumber its lists (CSS
+    counters, ``list-style``) or hide part of it, and harmless rules cannot be told from those
+    without a browser, so any one counts.
+    """
+    for style in soup.find_all("style"):
+        if style.get_text().strip():
+            return "a style sheet of its own (a <style> element)"
+    for link in soup.find_all("link"):
+        rel = [str(value).lower() for value in link.get_attribute_list("rel") if value]
+        if "stylesheet" in rel and str(link.get("href") or "").strip().lower().startswith("data:"):
+            return "a style sheet of its own (a stylesheet link to a data: address)"
+    return None
 
 
 def _own_text(tag: Tag, *, without: tuple[str, ...]) -> str:
@@ -311,8 +410,12 @@ def parse_agreement(html: str | bytes) -> Agreement:
     this function would leave out of the fingerprint must never be accepted unseen. That covers
     the heading (its words are not in the fingerprint) and the nesting of the list (the
     fingerprint holds the items and sub-items as one flat sequence, so a sub-item moved up to the
-    outer list, which changes the numbering item 2 refers to, would keep the fingerprint). A text
-    change that keeps this layout parses, with another fingerprint.
+    outer list, which changes the numbering item 2 refers to, would keep the fingerprint). It
+    also covers markup that changes what a browser shows without changing a word: the card must
+    hold exactly the elements and attributes of :data:`AGREEMENT_MARKUP`, and the page may hold
+    no style sheet of its own. A text change that keeps this layout parses, with another
+    fingerprint. What scripts of the page or the style sheet files it links to do in a browser
+    cannot be seen here.
     """
     page = _decode(html)
     soup = _soup(page)
@@ -382,6 +485,21 @@ def parse_agreement(html: str | bytes) -> Agreement:
     ):
         raise AgreementChanged(
             "the agreement form on the eFD home page is not the form verified on 2026-12-13",
+            page_text=_text(card),
+        )
+
+    difference = _markup_difference(card)
+    if difference is not None:
+        raise AgreementChanged(
+            "the agreement card on the eFD home page no longer has the layout of 2026-12-13: its markup "
+            f"differs {difference}, and markup alone can change what a browser shows without changing a word",
+            page_text=_text(card),
+        )
+    style = _page_style(soup)
+    if style is not None:
+        raise AgreementChanged(
+            f"the eFD home page no longer has the layout of 2026-12-13: it holds {style}, which can "
+            "change what the agreement card shows without changing a word",
             page_text=_text(card),
         )
 
@@ -1037,6 +1155,8 @@ class SenateEFD:
         except AgreementChanged:
             self._flag_changed(None)
             raise
+        if len(agreement.csrf_token.strip()) >= MIN_SECRET_LENGTH:
+            remember_secret_text(agreement.csrf_token)  # an error page quoting the form must not show it
         if agreement.sha256 == self._accepted_sha256():
             self._kv_delete(KV_CHANGED)
         else:
@@ -1115,7 +1235,7 @@ class SenateEFD:
             payload = _json_body(resp)
             refs, total, warnings = parse_search(payload)
             for warning in warnings:
-                log.warning("Senate eFD search: %s", warning)
+                log.warning("Senate eFD search: %s", scrub(warning))
             rows = len(payload["data"])
             if rows and not refs:
                 raise SenateError(f"none of the {rows} rows of the eFD search answer could be read")
@@ -1165,8 +1285,13 @@ class SenateEFD:
         referer: str | None = None,
         ajax: bool = False,
     ) -> Response:
-        """The one place a request leaves this module: redirects off, every 4xx returned, no retries."""
+        """The one place a request leaves this module: redirects off, every 4xx returned, no retries.
+
+        The session and CSRF cookie values are remembered as secrets before the request leaves
+        (an error raised for its answer may quote them) and again once the answer has set new ones.
+        """
         self._restore_session()
+        self._remember_secrets()
         headers: dict[str, str] = {}
         if referer:
             headers["Referer"] = referer
@@ -1175,15 +1300,18 @@ class SenateEFD:
             token = self._cookie(CSRF_COOKIE)
             if token:
                 headers["X-CSRFToken"] = token
-        return await self.http.request(
-            method,
-            url,
-            headers=headers or None,
-            data=data,
-            follow_redirects=False,
-            ok_statuses=_CLASSIFIED_STATUSES,
-            retries=0,
-        )
+        try:
+            return await self.http.request(
+                method,
+                url,
+                headers=headers or None,
+                data=data,
+                follow_redirects=False,
+                ok_statuses=_CLASSIFIED_STATUSES,
+                retries=0,
+            )
+        finally:
+            self._remember_secrets()
 
     async def _request(
         self,
@@ -1198,10 +1326,10 @@ class SenateEFD:
         """Send a data or report request and act on what the site's gate says (section 4.1).
 
         Returns only an ``ok`` response. ``agreement_required`` leads to one handshake and one
-        retry, ``csrf_failed`` to one reload of the search page and one retry, a refusal to
-        :class:`SenateRefused` without any retry, an unknown report or route to
-        :class:`SenateNotFound`. Without a session cookie the handshake comes first: the site is
-        known to answer nothing else.
+        retry, ``csrf_failed`` to one reload of the search page and one retry (a second one pauses
+        the source), a refusal to :class:`SenateRefused` without any retry, an unknown report or
+        route to :class:`SenateNotFound`. Without a session cookie the handshake comes first: the
+        site is known to answer nothing else.
         """
         self._restore_session()
         while True:
@@ -1209,7 +1337,7 @@ class SenateEFD:
             if session is None:
                 await self._handshake(recovery, None)
             elif ajax and self._cookie(CSRF_COOKIE) is None:
-                await self._reload_csrf(recovery, session)
+                await self._reload_csrf(recovery, session, None)
             else:
                 resp = await self._send(method, url, data=data, referer=referer, ajax=ajax)
                 verdict = classify(resp.status, resp.headers, resp.content)
@@ -1218,7 +1346,7 @@ class SenateEFD:
                 if verdict == AGREEMENT_REQUIRED:
                     await self._handshake(recovery, session)
                 elif verdict == CSRF_FAILED:
-                    await self._reload_csrf(recovery, session)
+                    await self._reload_csrf(recovery, session, resp)
                 elif verdict == REFUSED:
                     raise self._refused(resp)
                 else:
@@ -1245,19 +1373,32 @@ class SenateEFD:
             self._forget_session(stored=False)
             await self.accept_agreement()
 
-    async def _reload_csrf(self, recovery: _Recovery, session: str) -> None:
+    async def _reload_csrf(self, recovery: _Recovery, session: str, rejected: Response | None) -> None:
         """Load the search page once so the site sets the ``csrftoken`` cookie again.
 
-        Verified on 2026-12-13: ``GET /search/`` with an agreed session answers 200 and sets the
-        cookie; without the agreement it redirects to the home page. In that case the session
-        has lapsed as well, and the handshake (which loads the home page) brings both cookies.
+        ``rejected`` is the ``csrf_failed`` answer that asked for this, or None when the jar holds
+        no ``csrftoken`` cookie at all. Verified on 2026-12-13: ``GET /search/`` with an agreed
+        session answers 200 and sets the cookie; without the agreement it redirects to the home
+        page. In that case the session has lapsed as well, and the handshake (which loads the home
+        page) brings both cookies.
+
+        When the reload has been used and the token is still rejected or still missing, the site
+        has changed how it checks CSRF. A new handshake would not help, and doing one on every poll
+        would submit the agreement every 15 minutes, so the source pauses for a day instead. The
+        session is kept: the site never said it was not valid.
         """
         if recovery.csrf_reloads == 0:
-            self._forget_session(stored=True)
-            raise SenateError(
-                "the eFD site did not accept a CSRF token even after the search page was reloaded; the stored "
-                "session was dropped, so the next poll starts with a new handshake"
-            )
+            if rejected is not None:
+                reason = (
+                    f"the site rejected the CSRF token again after the search page was reloaded (HTTP "
+                    f"{rejected.status})"
+                )
+                pause = self._pause(reason, rejected.status, rejected.headers.get("X-Request-ID"))
+            else:
+                pause = self._pause(
+                    f"the site did not set the {CSRF_COOKIE} cookie even after the search page was reloaded"
+                )
+            raise SenateError(self._pause_reason(pause))
         recovery.csrf_reloads -= 1
         resp = await self._send("GET", SEARCH_URL)
         verdict = classify(resp.status, resp.headers, resp.content)
@@ -1372,6 +1513,14 @@ class SenateEFD:
     def _cookie(self, name: str) -> str | None:
         return next((c.value for c in self._host_cookies() if c.name == name), None)
 
+    def _remember_secrets(self) -> None:
+        """Make the values of the session and CSRF cookies in the jar unprintable: every error text,
+        log line and API answer goes through :func:`insiderdesk.http.scrub`, which blanks them."""
+        for cookie in self._host_cookies():
+            value = (cookie.value or "").strip()
+            if cookie.name in (SESSION_COOKIE, CSRF_COOKIE) and len(value) >= MIN_SECRET_LENGTH:
+                remember_secret_text(value)
+
     def _save_session(self) -> None:
         """Store the host's cookies under one key so the next run needs no handshake."""
         cookies = [
@@ -1401,6 +1550,7 @@ class SenateEFD:
             if cookie is None or cookie.is_expired() or (cookie.domain, cookie.path, cookie.name) in present:
                 continue
             jar.set_cookie(cookie)
+        self._remember_secrets()
 
     def _forget_session(self, *, stored: bool) -> None:
         """Drop the session cookie from the jar and, when ``stored``, the saved copy as well."""

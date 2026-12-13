@@ -169,7 +169,14 @@ The left-hand column of the same page states the coverage of the site, also verb
 - the heading, the two paragraphs, the one list or the label are not all there;
 - the heading is not exactly `Get Access`;
 - the list does not have the shape above: two items, a nested `<ol>` of four sub-items in the
-  first, nothing nested in the second, no deeper level.
+  first, nothing nested in the second, no deeper level;
+- the card's markup is not, element for element, the markup of 2026-12-13
+  (`AGREEMENT_MARKUP`): any other element (a script, a style sheet, an image, a template,
+  another control) or attribute (`start`, `type` or `reversed` on a list, `value` on an item,
+  `style`, `hidden`, `dir`) counts;
+- the page holds a style sheet of its own: a `<style>` element anywhere, or a stylesheet link
+  to a `data:` address. The page of 2026-12-13 has none, and one can add text to the card
+  (CSS `content`), renumber its lists or hide part of it.
 
 The fingerprint (section 2.2) covers the nine strings but neither the heading nor the nesting,
 so both are checked here. Words the fingerprint would not cover must never be accepted unseen,
@@ -178,6 +185,10 @@ nine strings and the fingerprint stay the same, but item 2 would be shown as ite
 wording within this layout parses and gives another fingerprint, which the operator can read and
 accept (section 2.3). A page that ends before its closing `</html>` tag raises `SenateError`
 instead: it arrived incomplete, which is not a change of the agreement.
+
+The markup is checked because it can change what a browser shows without changing a word: the
+numbers, hidden or struck-through words, generated text. The page's scripts and the style sheet
+files it links to are neither run nor fetched, so what they change in a browser is not covered.
 
 ### 2.2 Canonical text and its hash
 
@@ -390,7 +401,7 @@ transactions".
 | 200 HTML whose `<title>` is `eFD: Home` or which contains `form#agreement_form`, when another page was requested | the page: **V1**. It can only arrive this way if a redirect is followed, which the client never does | `agreement_required` | same |
 | 403 whose whole body is `Prohibition agreement required to search report data.` | **V1** | `agreement_required` | same |
 | 302 with `Location: /search/` from a report route | **V2** | `unknown_report` | raise `SenateNotFound`; no retry |
-| 403 with `CSRF verification failed` in the body | **V1** | `csrf_failed` | load `GET /search/` once (**V2**: it sets `csrftoken` again), then the request once more. A second failure drops the stored session and raises `SenateError` |
+| 403 with `CSRF verification failed` in the body | **V1** | `csrf_failed` | load `GET /search/` once (**V2**: it sets `csrftoken` again), then the request once more. A second failure, or no `csrftoken` cookie even after that load, pauses the source for 24 hours and raises `SenateError`; the session is kept. A new handshake would not change how the site checks the token, and one on every poll would submit the agreement every 15 minutes |
 | 404 (the page titled `eFD: Page Not Found`) | **V1** | `not_found` | raise `SenateNotFound`; no retry |
 | 200 with a JSON content type; 200 HTML titled `eFD: ...` other than the home page | **V2** | `ok` | parse. The parsers check again that the page is the kind that was asked for (sections 5.6, 6.8) |
 | any other 403, any 429, any other 4xx (400, 401, 405, 410, 451, ...), a 200 that is not an eFD page (a challenge page), a redirect to any other place, any other status below 500 | never seen. **OPEN**: what this site's edge sends when it refuses | `refused` | raise `SenateRefused`, write the pause record, send nothing for 24 hours, log the `X-Request-ID`. No retry, no change of identity |
