@@ -6,6 +6,10 @@ The fixtures live in ``tests/fixtures/sec/edgar/`` and their ``MANIFEST.md`` say
 * synthetic files, named ``*_synthetic.*``, for the three formats served by www.sec.gov, which could
   not be contacted without a declared contact: the Atom feed, the submission text file, the ticker file.
 
+The section "B. against real files" adds minimal copies, kept inline, of real submission text files from
+public GitHub mirrors (``tests/fixtures/sec/real/``, never fetched from sec.gov by this project): cut down
+line by line, with their tabs and spacing, to the parts each test is about.
+
 Everything above the last section runs offline; HTTP is mocked with respx. The tests marked ``live``
 call the real endpoints and are skipped unless ``SEC_USER_AGENT`` is configured.
 """
@@ -40,6 +44,7 @@ from insiderdesk.store import Store
 from insiderdesk.timeutil import (
     EDGAR_CLOSE_HOUR,
     EDGAR_OPEN_HOUR,
+    business_days_between,
     is_business_day,
     iso,
     parse_iso,
@@ -759,7 +764,9 @@ def test_the_acceptance_clock_evidence_quoted_in_the_docs():
     gives for "acceptanceDateTime is real UTC", for EDGAR's hours and for the filing-date rule."""
     evidence = doc("acceptance_times.json")
     assert evidence["rows"] == 3189 and [e["cik"] for e in evidence["entities"]] == list(CLOCK_EVIDENCE)
-    later_day = later_day_after_cutoff = section16_after_cutoff = 0
+    later_day = later_day_after_cutoff = section16_after_cutoff = next_business_day = 0
+    dated_much_later: list[tuple[str, int]] = []
+    dated_earlier: Counter[str] = Counter()
     outside_hours: list[tuple[str, str]] = []
     form4_hours: Counter[int] = Counter()
     filed_dates: list[str] = []
@@ -787,6 +794,12 @@ def test_the_acceptance_clock_evidence_quoted_in_the_docs():
             elif date.fromisoformat(filed) > local.date():
                 later_day += 1
                 later_day_after_cutoff += after_cutoff
+                if business_days_between(local.date(), date.fromisoformat(filed)) == 1:
+                    next_business_day += 1
+                else:
+                    dated_much_later.append((form, (date.fromisoformat(filed) - local.date()).days))
+            elif date.fromisoformat(filed) < local.date():
+                dated_earlier[form] += 1
             if form in edgar.FORMS:
                 form4_hours[local.hour] += 1
         counted = (entity["rows"], printed_outside, utc_outside, printed_weekend, utc_weekend, section16)
@@ -804,13 +817,46 @@ def test_the_acceptance_clock_evidence_quoted_in_the_docs():
         ("EFFECT", "2023-06-01 00:15"),
     ]
     # Forms 3, 4 and 5 keep their day up to 22:00; the other forms that are dated a later day were
-    # all accepted after the 17:30 cut-off, Washington time
+    # all accepted after the 17:30 cut-off, Washington time, and all but one are dated the next
+    # business day. The exception, a notice of application, is a document SEC issues itself, and so
+    # are the only rows dated before their acceptance: no-action letters and notices of effectiveness
     assert section16_after_cutoff == 1113
-    assert (later_day, later_day_after_cutoff) == (112, 112)
+    assert (later_day, later_day_after_cutoff, next_business_day) == (112, 112, 111)
+    assert dated_much_later == [("APP NTC", 24)]
+    assert dated_earlier == {"NO ACT": 7, "EFFECT": 2}
     # when Form 4s arrive: before 16:00, from 16:00 to 22:00, just after 22:00
     before_close = sum(count for hour, count in form4_hours.items() if hour < 16)
     evening = sum(count for hour, count in form4_hours.items() if 16 <= hour < 22)
     assert (sum(form4_hours.values()), before_close, evening, form4_hours[22]) == (1480, 67, 1411, 2)
+
+
+def test_filing_lists_come_newest_first_by_filing_date_then_acceptance_time():
+    """What ``docs/sources/sec.md`` (section 2.2) says about the order of ``filings.recent``, recomputed
+    from the 3,189 rows of the five complete captures, kept in their original order."""
+
+    def dated_another_day(row: tuple[str, str, str]) -> bool:
+        """A ``(form, filing date, acceptance)`` row whose filing date is not its day of acceptance."""
+        _, filed, stamp = row
+        return to_eastern(parse_iso(stamp)).date().isoformat() != filed
+
+    pairs = same_day = out_of_key_order = 0
+    # for each pair out of acceptance order alone: the forms in it that are dated another day
+    clock_exceptions: list[list[str]] = []
+    for entity in doc("acceptance_times.json")["entities"]:
+        rows = list(zip(entity["form"], entity["filingDate"], entity["acceptanceDateTime"], strict=True))
+        for newer, older in zip(rows, rows[1:], strict=False):  # adjacent rows
+            pairs += 1
+            same_day += newer[1] == older[1]
+            out_of_key_order += newer[1:] < older[1:]  # (filing date, acceptance time)
+            if newer[2] < older[2]:  # acceptance time alone
+                clock_exceptions.append([row[0] for row in (newer, older) if dated_another_day(row)])
+    # never out of (filing date, acceptance time) order; ten times out of acceptance order alone
+    assert (pairs, same_day, out_of_key_order, len(clock_exceptions)) == (3184, 1403, 0, 10)
+    # each time because a row's filing date is not its day of acceptance: forms accepted after the
+    # 17:30 cut-off and dated the next business day, and letters and notices SEC issued itself
+    assert all(clock_exceptions)
+    shifted = Counter(form for pair in clock_exceptions for form in pair)
+    assert shifted == {"NO ACT": 4, "11-K": 3, "8-K": 2, "10-Q": 1, "APP NTC": 1, "POS EX": 1}
 
 
 def test_a_filing_list_mixes_issuer_and_owner_roles():
@@ -967,6 +1013,11 @@ def test_parse_submission_reads_text_bytes_and_other_line_endings_alike():
     assert windows.xml.replace("\r\n", "\n") == expected.xml
     windows.xml = expected.xml
     assert windows == expected
+    # carriage returns alone, as EDGAR's dissemination files use them
+    carriage = edgar.parse_submission(text(SUBMISSION_4A).replace("\n", "\r"))
+    assert carriage.xml.replace("\r", "\n") == expected.xml
+    carriage.xml = expected.xml
+    assert carriage == expected
     # not UTF-8: read as Latin-1 instead of failing
     renamed = swap(text(SUBMISSION), "Example Robotics Inc", "Société Exemple SA")
     assert edgar.parse_submission(renamed.encode("iso-8859-1")).issuer_name == "Société Exemple SA"
@@ -1080,6 +1131,321 @@ def test_the_xml_is_taken_from_the_form_4_document_even_when_it_is_not_the_first
     assert submission.xml == edgar.parse_submission(body).xml
 
 
+# --- B. against real files: minimal copies ------------------------------------------------------------------
+# tests/fixtures/sec/real/ holds real EDGAR documents taken from public mirrors; none was fetched from sec.gov
+# by this project. parse_submission was run over the fourteen complete submission bodies among them (see
+# section 0.3 of docs/sources/sec.md). The tests below keep a minimal copy of each case that showed
+# something, with the original tabs and spacing, so that they do not depend on files this module does not own.
+
+# form4lens/0001193125-26-476417.txt, cut down: the first owner block whole, the four others down to their
+# OWNER DATA, the issuer block without its addresses, the XML down to its issuer and owner identities, and
+# the second document (an HTML exhibit) without its content.
+REAL_FIVE_OWNERS = """\
+<SEC-DOCUMENT>0001193125-26-476417.txt : 20261124
+<SEC-HEADER>0001193125-26-476417.hdr.sgml : 20261124
+<ACCEPTANCE-DATETIME>20261124184314
+ACCESSION NUMBER:\t\t0001193125-26-476417
+CONFORMED SUBMISSION TYPE:\t4
+PUBLIC DOCUMENT COUNT:\t\t2
+CONFORMED PERIOD OF REPORT:\t20261120
+FILED AS OF DATE:\t\t20261124
+DATE AS OF CHANGE:\t\t20261124
+
+REPORTING-OWNER:\t
+
+\tOWNER DATA:\t
+\t\tCOMPANY CONFORMED NAME:\t\t\tApollo Principal Holdings B GP, LLC
+\t\tCENTRAL INDEX KEY:\t\t\t0002011937
+\t\tORGANIZATION NAME:           \t
+\t\tSTATE OF INCORPORATION:\t\t\tDE
+\t\tFISCAL YEAR END:\t\t\t1231
+
+\tFILING VALUES:
+\t\tFORM TYPE:\t\t4
+\t\tSEC ACT:\t\t1934 Act
+\t\tSEC FILE NUMBER:\t000-56723
+\t\tFILM NUMBER:\t\t261594208
+
+\tBUSINESS ADDRESS:\t
+\t\tSTREET 1:\t\t9 WEST 57TH STREET
+\t\tSTREET 2:\t\t41ST FLOOR
+\t\tCITY:\t\t\tNEW YORK
+\t\tSTATE:\t\t\tNY
+\t\tZIP:\t\t\t10019
+\t\tBUSINESS PHONE:\t\t2125153265
+
+\tFORMER NAME:\t
+\t\tFORMER CONFORMED NAME:\tApollo Principal Holdings VI GP, LLC
+\t\tDATE OF NAME CHANGE:\t20240213
+
+REPORTING-OWNER:\t
+
+\tOWNER DATA:\t
+\t\tCOMPANY CONFORMED NAME:\t\t\tAPH Holdings (DC), L.P.
+\t\tCENTRAL INDEX KEY:\t\t\t0002021690
+\t\tORGANIZATION NAME:           \t
+
+REPORTING-OWNER:\t
+
+\tOWNER DATA:\t
+\t\tCOMPANY CONFORMED NAME:\t\t\tApollo Origination Advisors II, L.P.
+\t\tCENTRAL INDEX KEY:\t\t\t0002064631
+\t\tORGANIZATION NAME:           \t
+
+REPORTING-OWNER:\t
+
+\tOWNER DATA:\t
+\t\tCOMPANY CONFORMED NAME:\t\t\tApollo Origination Advisors II GP, LLC
+\t\tCENTRAL INDEX KEY:\t\t\t0002063728
+\t\tORGANIZATION NAME:           \t
+
+REPORTING-OWNER:\t
+
+\tOWNER DATA:\t
+\t\tCOMPANY CONFORMED NAME:\t\t\tApollo Origination Partnership II (Unlevered AIV), L.P.
+\t\tCENTRAL INDEX KEY:\t\t\t0002063785
+\t\tORGANIZATION NAME:           \t
+
+ISSUER:\t\t
+
+\tCOMPANY DATA:\t
+\t\tCOMPANY CONFORMED NAME:\t\t\tApollo Origination II (UL) Capital Trust
+\t\tCENTRAL INDEX KEY:\t\t\t0002052153
+\t\tORGANIZATION NAME:           \t
+\t\tEIN:\t\t\t\t000000000
+\t\tSTATE OF INCORPORATION:\t\t\tDE
+\t\tFISCAL YEAR END:\t\t\t1231
+</SEC-HEADER>
+<DOCUMENT>
+<TYPE>4
+<SEQUENCE>1
+<FILENAME>ownership.xml
+<DESCRIPTION>4
+<TEXT>
+<XML>
+<?xml version="1.0"?>
+<ownershipDocument>
+
+    <schemaVersion>X0609</schemaVersion>
+
+    <documentType>4</documentType>
+
+    <periodOfReport>2026-11-20</periodOfReport>
+
+    <issuer>
+        <issuerCik>0002052153</issuerCik>
+        <issuerName>Apollo Origination II (UL) Capital Trust</issuerName>
+        <issuerTradingSymbol>NONE</issuerTradingSymbol>
+    </issuer>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0002011937</rptOwnerCik>
+            <rptOwnerName>Apollo Principal Holdings B GP, LLC</rptOwnerName>
+        </reportingOwnerId>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0002021690</rptOwnerCik>
+            <rptOwnerName>APH Holdings (DC), L.P.</rptOwnerName>
+        </reportingOwnerId>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0002063785</rptOwnerCik>
+            <rptOwnerName>Apollo Origination Partnership II (Unlevered AIV), L.P.</rptOwnerName>
+        </reportingOwnerId>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0002064631</rptOwnerCik>
+            <rptOwnerName>Apollo Origination Advisors II, L.P.</rptOwnerName>
+        </reportingOwnerId>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0002063728</rptOwnerCik>
+            <rptOwnerName>Apollo Origination Advisors II GP, LLC</rptOwnerName>
+        </reportingOwnerId>
+    </reportingOwner>
+</ownershipDocument>
+</XML>
+</TEXT>
+</DOCUMENT>
+<DOCUMENT>
+<TYPE>EX-99.1
+<SEQUENCE>2
+<FILENAME>none-ex99_1.htm
+<DESCRIPTION>EX-99.1
+<TEXT>
+<html>
+</TEXT>
+</DOCUMENT>
+</SEC-DOCUMENT>
+"""
+
+
+def test_a_real_header_lists_five_owners_in_an_order_of_its_own_and_no_classification():
+    submission = edgar.parse_submission(REAL_FIVE_OWNERS)
+    assert (submission.accession, submission.form_type) == ("0001193125-26-476417", "4")
+    assert (submission.filed_date, submission.period) == ("2026-11-24", "2026-11-20")
+    assert submission.accepted_at == "2026-11-24T23:43:14Z"  # 18:43:14 in Washington
+    assert (submission.issuer_cik, submission.issuer_name) == (
+        "0002052153",
+        "Apollo Origination II (UL) Capital Trust",
+    )
+    assert submission.issuer_sic is None  # the issuer block has no classification line at all
+    assert submission.documents == [
+        {"type": "4", "filename": "ownership.xml"},
+        {"type": "EX-99.1", "filename": "none-ex99_1.htm"},
+    ]
+    # owner_ciks is the header's order ...
+    assert submission.owner_ciks == ["0002011937", "0002021690", "0002064631", "0002063728", "0002063785"]
+    # ... and the XML has another: which owner comes first is for the XML to say
+    root = SafeET.fromstring(submission.xml)
+    in_xml = [owner.findtext("reportingOwnerId/rptOwnerCik") for owner in root.findall("reportingOwner")]
+    assert in_xml == ["0002011937", "0002021690", "0002063785", "0002064631", "0002063728"]
+    assert in_xml != submission.owner_ciks and sorted(in_xml) == sorted(submission.owner_ciks)
+    assert root.findtext("issuer/issuerCik") == submission.issuer_cik
+
+
+# edgartools/test_problem2_full_footnote_fallback_on_real_pre_checkbox_filing.yaml: two responses recorded
+# by another project on 2026-06-19, one from www.sec.gov (this text file, asked for under the reporting
+# owner's folder) and one from data.sec.gov (that owner's submissions document). Kept: the top of the
+# header, both blocks down to their keys, the opening of the XML, and from the submissions document the
+# one row about the same filing, in the columns recent_form4s reads.
+REAL_RECORDED_URL = f"{ARCHIVES}/1462356/000032019322000061/0000320193-22-000061.txt"
+REAL_RECORDED_HEADER = """\
+<SEC-DOCUMENT>0000320193-22-000061.txt : 20220506
+<SEC-HEADER>0000320193-22-000061.hdr.sgml : 20220506
+<ACCEPTANCE-DATETIME>20220506183057
+ACCESSION NUMBER:\t\t0000320193-22-000061
+CONFORMED SUBMISSION TYPE:\t4
+PUBLIC DOCUMENT COUNT:\t\t1
+CONFORMED PERIOD OF REPORT:\t20220504
+FILED AS OF DATE:\t\t20220506
+DATE AS OF CHANGE:\t\t20220506
+
+REPORTING-OWNER:\t
+
+\tOWNER DATA:\t
+\t\tCENTRAL INDEX KEY:\t\t\t0001462356
+
+\tFILING VALUES:
+\t\tFORM TYPE:\t\t4
+\t\tSEC ACT:\t\t1934 Act
+\t\tSEC FILE NUMBER:\t001-36743
+\t\tFILM NUMBER:\t\t22902747
+
+ISSUER:\t\t
+
+\tCOMPANY DATA:\t
+\t\tCOMPANY CONFORMED NAME:\t\t\tApple Inc.
+\t\tCENTRAL INDEX KEY:\t\t\t0000320193
+\t\tSTANDARD INDUSTRIAL CLASSIFICATION:\tELECTRONIC COMPUTERS [3571]
+
+\tFORMER COMPANY:\t
+\t\tFORMER CONFORMED NAME:\tAPPLE INC
+\t\tDATE OF NAME CHANGE:\t20070109
+
+\tFORMER COMPANY:\t
+\t\tFORMER CONFORMED NAME:\tAPPLE COMPUTER INC
+\t\tDATE OF NAME CHANGE:\t19970808
+</SEC-HEADER>
+<DOCUMENT>
+<TYPE>4
+<SEQUENCE>1
+<FILENAME>wf-form4_165187623819106.xml
+<DESCRIPTION>FORM 4
+<TEXT>
+<XML>
+<?xml version="1.0"?>
+<ownershipDocument>
+
+    <schemaVersion>X0306</schemaVersion>
+
+    <documentType>4</documentType>
+
+    <periodOfReport>2022-05-04</periodOfReport>
+
+    <issuer>
+        <issuerCik>0000320193</issuerCik>
+        <issuerName>Apple Inc.</issuerName>
+        <issuerTradingSymbol>AAPL</issuerTradingSymbol>
+    </issuer>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001462356</rptOwnerCik>
+        </reportingOwnerId>
+    </reportingOwner>
+</ownershipDocument>
+</XML>
+</TEXT>
+</DOCUMENT>
+</SEC-DOCUMENT>
+"""
+REAL_RECORDED_ROW = {
+    "cik": "0001462356",
+    "filings": {
+        "recent": {
+            "accessionNumber": ["0000320193-22-000061"],
+            "filingDate": ["2022-05-06"],
+            "acceptanceDateTime": ["2022-05-06T22:30:57.000Z"],
+            "form": ["4"],
+            "primaryDocument": ["xslF345X03/wf-form4_165187623819106.xml"],
+        }
+    },
+}
+
+
+def test_a_real_header_stamp_read_as_washington_time_is_the_utc_instant_of_the_submissions_api():
+    """The one real pair at hand that carries the same acceptance twice: the header's stamp has no zone,
+    the submissions API's is verified UTC (``docs/sources/sec.md``, section 4)."""
+    submission = edgar.parse_submission(REAL_RECORDED_HEADER)
+    (row,) = edgar.recent_form4s(REAL_RECORDED_ROW, date(2022, 5, 6))
+    assert submission.accession == row.accession == "0000320193-22-000061"
+    assert submission.accepted_at == row.accepted_at == "2022-05-06T22:30:57Z"  # 18:30:57 EDT
+    # read as UTC, the header would place the filing four hours earlier
+    as_utc = datetime.strptime("20220506183057", "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+    assert iso(as_utc) == "2022-05-06T18:30:57Z" != submission.accepted_at
+    assert (submission.filed_date, submission.form_type) == (row.filed_date, row.form)
+    # the raw file the submissions API points at is the header's document
+    assert row.xml_name == submission.documents[0]["filename"] == "wf-form4_165187623819106.xml"
+    assert (submission.issuer_cik, submission.issuer_sic, submission.owner_ciks) == (
+        "0000320193",
+        "3571",
+        ["0001462356"],
+    )
+    # the recording asked for the file under the reporting owner's folder, the address built here
+    assert edgar.submission_url(row.ciks[0], row.accession) == REAL_RECORDED_URL
+
+
+# edgartools/0001562180-25-000280.nc, cut down: one filing in the dissemination format of EDGAR's daily
+# feed archives. Its first line ends with a line feed, every other line with a carriage return alone.
+REAL_DISSEMINATION = (
+    "<SUBMISSION>\n<ACCESSION-NUMBER>0001562180-25-000280\r<TYPE>4\r<PUBLIC-DOCUMENT-COUNT>1\r"
+    "<PERIOD>20250106\r<FILING-DATE>20250108\r<DATE-OF-FILING-DATE-CHANGE>20250108\r<REPORTING-OWNER>\r"
+    "<OWNER-DATA>\r<CIK>0002009134\r</OWNER-DATA>\r</REPORTING-OWNER>\r<ISSUER>\r<COMPANY-DATA>\r"
+    "<CONFORMED-NAME>2seventy bio, Inc.\r<CIK>0001860782\r<ASSIGNED-SIC>2834\r</COMPANY-DATA>\r</ISSUER>\r"
+    "<DOCUMENT>\r<TYPE>4\r<SEQUENCE>1\r<FILENAME>primarydocument.xml\r<DESCRIPTION>PRIMARY DOCUMENT\r"
+    '<TEXT>\r<XML>\r<?xml version="1.0"?>\r<ownershipDocument>\r\r    <schemaVersion>X0508</schemaVersion>\r'
+    "\r    <documentType>4</documentType>\r</ownershipDocument>\r</XML>\r</TEXT>\r</DOCUMENT>\r</SUBMISSION>\r"
+)
+
+
+def test_the_dissemination_format_of_the_feed_archives_is_another_format():
+    """The client reads the complete submission text file of ``/Archives``; a file of the daily feed
+    archives has no ``<SEC-HEADER>`` and no acceptance stamp, and is refused rather than half read."""
+    for body in (REAL_DISSEMINATION, REAL_DISSEMINATION.encode("ascii")):
+        with pytest.raises(EdgarError, match="not a complete submission text file: there is no <SEC-HEADER>"):
+            edgar.parse_submission(body)
+
+
 # --- the async functions, through respx -------------------------------------------------------------------
 def test_an_unmocked_request_is_refused_before_it_is_sent(settings: Settings):
     """The ``offline`` fixture at work; the address is under the reserved ``.invalid`` domain."""
@@ -1191,6 +1557,24 @@ def test_search_form4_date_range_and_last_offset(settings: Settings):
     }
     assert route.calls[1].request.url.params["from"] == "9900"
     assert str(route.calls[0].request.url) == doc("recon_exchanges.json")["exchanges"][8]["url"]
+
+
+@respx.mock
+def test_search_form4_takes_dates_and_datetimes_alike(settings: Settings):
+    route = respx.get(EFTS_URL).mock(return_value=json_body(EFTS_SATURDAY))
+    saturday = date(2026, 12, 12)
+
+    async def go() -> None:
+        async with client(settings) as http:
+            assert await edgar.search_form4(http, saturday, datetime(2026, 12, 12, 23, 59)) == ([], 0)
+            assert await edgar.search_form4(http, datetime(2026, 12, 12, 0, 1), saturday) == ([], 0)
+            with pytest.raises(EdgarError, match="ends before it starts"):  # not a TypeError
+                await edgar.search_form4(http, saturday, datetime(2026, 12, 11, 23, 59))
+
+    run(go())
+    assert route.call_count == 2
+    recorded = doc("recon_exchanges.json")["exchanges"][6]["url"]  # request 7, the Saturday
+    assert [str(call.request.url) for call in route.calls] == [recorded, recorded]
 
 
 def test_search_form4_does_not_ask_for_what_efts_cannot_serve(settings: Settings):

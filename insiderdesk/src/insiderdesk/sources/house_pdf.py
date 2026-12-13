@@ -4,8 +4,9 @@ Pure parsing. Nothing in this module touches the network, the store or the clock
 depends on the locale or the time zone of the process.
 
 Verified on 2026-12-13 (``docs/sources/house.md`` sections 4 and 8; fixtures and goldens in
-``tests/fixtures/house/``) on 32 electronically filed PTRs with 1,220 transaction rows and on three
-scanned paper PTRs, read with pdfplumber 0.11.10 and 0.11.11:
+``tests/fixtures/house/``) on 36 electronically filed PTRs with 1,486 transaction rows (the recon's
+32 and four more fetched live when this module was finished) and on three scanned paper PTRs, read
+with pdfplumber 0.11.10 and 0.11.11, which give identical results:
 
 * An e-filed PTR is a text PDF from one generator. Small-caps headings and labels reach the
   extractor as a capital followed by one NUL per small-cap glyph; the NUL counts are the same in
@@ -183,7 +184,7 @@ def count_status_anchors(page_text: str) -> int:
 
     The self-check: this count comes from ``Page.extract_text()`` and a plain substring search,
     with no columns, font sizes or section tracking, and must equal the number of rows the
-    coordinate parser found. Verified 2026-12-13: equal in all 32 documents (1,220 rows).
+    coordinate parser found. Verified 2026-12-13: equal in all 36 documents (1,486 rows).
     """
     return page_text.count(key_text(STATUS_LABEL_KEY) + ":")
 
@@ -692,7 +693,8 @@ def _filed_at(
 
     ``Last-Modified`` is the filing instant (verified 2026-12-13 on 444 of 444 documents). It is
     used only when its U.S. Eastern date is the date printed on the signature line; otherwise the
-    printed date stands, at 00:00 Eastern.
+    printed date stands, at 00:00 Eastern. When no signature date can be read, the filing date of
+    the index takes its place (the two were equal in 36 of 36 documents), and a warning says so.
     """
     printed = signed_date or ref.filing_date
     printed_is = "the printed signature date" if signed_date else "the filing date of the index"
@@ -715,6 +717,11 @@ def _filed_at(
     stamp = _eastern_midnight(printed)
     if stamp is None:
         warnings.append("no filing time is known: no Last-Modified header and no printed signature date")
+    elif signed_date is None and instant is None:
+        warnings.append(
+            f"the filing time shown is the filing date of the index, {printed}, at 00:00 Eastern: the report "
+            "prints no signature date that can be read and no Last-Modified header was used"
+        )
     return stamp, PRECISION_DATE
 
 

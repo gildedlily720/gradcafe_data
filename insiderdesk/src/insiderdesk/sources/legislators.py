@@ -81,6 +81,10 @@ RULE_DOUBLE_SURNAME = "double_surname"  # a double surname split across the Last
 RULE_PARTIAL_SURNAME = "partial_surname"  # one part of a double surname, confirmed by the rest
 RULE_GIVEN_PREFIX = "given_prefix"  # "Mitch" for "Mitchell": one given name starts the other
 RULE_GIVEN_NICKNAME = "given_nickname"  # "Jim" for "James": a pair of the diminutive table
+RULE_GIVEN_SIMILAR = "given_similar"  # "Angela" for "Angie": same first three letters, or "Ro" for "Rohit"
+RULE_ALIAS = "alias"  # a given name from the alias table (_GIVEN_ALIASES), each entry with its record
+RULE_SURNAME_IN_FIRST = "surname_in_first"  # the seat holder's surname ends the First field ("Ashley Hinson")
+RULE_NAME_WORDS = "name_words"  # every printed word is one of the seat holder's published names
 RULE_SEAT_MISMATCH = "seat_mismatch"  # the printed seat belongs to somebody else; matched by name
 RULE_NO_SEAT = "no_seat"  # a House report without a usable state and district; matched by name
 RULE_OTHER_CHAMBER = "other_chamber"  # in office that day, but in the other chamber
@@ -102,15 +106,20 @@ SNAPSHOT_VERSION = 1
 
 COMMITTEE_MAP_PATH = DATA_DIR / "committee_sectors.yaml"
 
-# A current file with fewer legislators than this is refused as truncated (Congress has 541
-# seats; the lowest count ever published in this file since 2013 is above 520).
+# A current file with fewer legislators than this is refused as truncated. Congress has 541
+# seats (435 Representatives, 6 non-voting House members, 100 Senators) and the file of
+# 2026-12-13 listed 539; the threshold is a judgement, far below any count vacancies explain.
 MIN_PLAUSIBLE_LEGISLATORS = 400
 # The committee file is taken to describe the previous Congress when more than this share of
 # the people it seats in a chamber do not hold a seat in that chamber. On 2026-12-13 the share
-# was 1 of 431 in the House and 0 of 99 in the Senate; a new Congress replaces 10 to 20 percent.
+# was 1 of 432 in the House and 0 of 99 in the Senate. The threshold is a judgement: well above
+# the share seen in the middle of a Congress, well below the change an election brings.
 STALE_SEAT_SHARE = 0.05
 
 _PARTY_LETTERS = {"Democrat": "D", "Republican": "R", "Independent": "I"}
+# Non-voting House members: Delegates (House Rule III) and the Resident Commissioner of Puerto Rico.
+_DELEGATE_STATES = frozenset({"AS", "DC", "GU", "MP", "VI"})
+_RESIDENT_COMMISSIONER_STATES = frozenset({"PR"})
 _TERM_CHAMBER = {"rep": CHAMBER_HOUSE, "sen": CHAMBER_SENATE}
 _NAME_KEYS = ("first", "middle", "last", "suffix", "nickname", "official_full")
 _TERM_KEYS = ("type", "start", "end", "state", "district", "party")
@@ -187,12 +196,19 @@ class Member:
 
     @property
     def role(self) -> str:
-        """``Rep. CA-11 (D)``, ``Rep. AK-AL (R)``, ``Sen. GA (R)``: a signal's ``actor_role``."""
+        """``Rep. CA-11 (D)``, ``Rep. AK-AL (R)``, ``Sen. GA (R)``: a signal's ``actor_role``.
+        The non-voting House members carry their own titles: ``Del. DC-AL (D)`` for the
+        Delegates (AS, DC, GU, MP, VI) and ``Res. Comm. PR-AL (R)`` for Puerto Rico."""
         party = f" ({self.party})" if self.party else ""
         if self.chamber == CHAMBER_SENATE:
             return f"Sen. {self.state}{party}"
         district = f"-{self.district}" if self.district else ""
-        return f"Rep. {self.state}{district}{party}"
+        title = "Rep."
+        if self.state in _DELEGATE_STATES:
+            title = "Del."
+        elif self.state in _RESIDENT_COMMISSIONER_STATES:
+            title = "Res. Comm."
+        return f"{title} {self.state}{district}{party}"
 
     def committee_codes(self) -> list[str]:
         """Codes of every committee and subcommittee the member sits on, in roster order."""
@@ -259,6 +275,7 @@ class _Person:
     surnames: tuple[tuple[str, ...], ...]  # [0] is the published surname, the rest are alternates
     given: frozenset[str]  # first, middle and nicknames, folded; one-letter entries are initials
     roles: tuple[_Role, ...] = ()
+    aliases: frozenset[str] = frozenset()  # given names from _GIVEN_ALIASES, folded
 
     def term_on(self, day: date, prefer: str | None = None) -> Term | None:
         """The term covering ``day``. On a hand-over day two terms touch: the one in the
@@ -311,7 +328,7 @@ _NICKNAMES: tuple[frozenset[str], ...] = tuple(
         "edward ed ted",
         "theodore ted",
         "john jack",
-        "elizabeth liz beth betsy",
+        "elizabeth liz lizzie beth betsy",  # the House index prints "Elizabeth" for Lizzie Fletcher
         "katherine catherine kathryn kathy cathy kate katie",
         "margaret maggie peggy",
         "anthony tony",
@@ -330,8 +347,19 @@ _NICKNAMES: tuple[frozenset[str], ...] = tuple(
         "bernard bernardo bernie",  # the Senate search shows "Bernie" beside "Moreno, Bernardo"
         "randall randolph randy",
         "francis frank",
+        "louis luis lou louie",  # the House index prints "Lou" for J. Luis Correa
     )
 )
+
+# Given names a legislator files under that no rule above can derive. Last resort only: each
+# entry rests on an official record that prints the name for that legislator's own seat, and a
+# match that needed one is labelled RULE_ALIAS.
+_GIVEN_ALIASES: dict[str, frozenset[str]] = {
+    # Jake Ellzey (TX-6): the Clerk's 2025 disclosure index prints his TX06 filings as
+    # "Hon. Ellzey, John Kevin, Sr" (tests/fixtures/house/index/2025FD.zip, documents 10075218
+    # and 30026875); the data set publishes the first name "Jake".
+    "E000071": frozenset({"john"}),
+}
 
 
 def _fold(text: str | None) -> str:
@@ -352,30 +380,44 @@ def _same_surname(a: tuple[str, ...], b: tuple[str, ...]) -> bool:
     return bool(a) and (a == b or "".join(a) == "".join(b))
 
 
-def _given_kind(shown: Iterable[str], known: frozenset[str]) -> str | None:
-    """How a report's given names fit a legislator's: "equal", "prefix", "nickname" or None.
-    Initials never count here; they only stop a contradiction (:func:`_initials_fit`)."""
+def _better(kind: str | None, other: str | None) -> str | None:
+    return kind if _GIVEN_ORDER[kind] <= _GIVEN_ORDER[other] else other
+
+
+def _given_kind(
+    shown: Iterable[str], known: frozenset[str], aliases: frozenset[str] = frozenset()
+) -> str | None:
+    """How a report's given names fit a legislator's, the best of: "equal"; "prefix" (one name
+    of three letters or more starts the other: "Rich" / "Richard"); "nickname" (a pair of
+    :data:`_NICKNAMES`); "alias" (:data:`_GIVEN_ALIASES`); "similar" (a two-letter short form,
+    "Ro" / "Rohit", or the same first three letters, "Angela" / "Angie"); None when nothing fits.
+    "similar" is weak evidence: it stops a contradiction, and only confirms a candidate who is
+    the only one with that surname. Initials never count here (:func:`_initials_fit`)."""
     best: str | None = None
     for token in shown:
         if len(token) < 2:
             continue
+        if token in aliases:
+            best = _better(best, "alias")
         for name in known:
             if len(name) < 2:
                 continue
             if token == name:
                 return "equal"
-            if min(len(token), len(name)) >= 3 and (token.startswith(name) or name.startswith(token)):
-                best = "prefix"
-            elif best is None and any(token in group and name in group for group in _NICKNAMES):
-                best = "nickname"
+            shorter = min(len(token), len(name))
+            starts = token.startswith(name) or name.startswith(token)
+            if shorter >= 3 and starts:
+                best = _better(best, "prefix")
+            elif any(token in group and name in group for group in _NICKNAMES):
+                best = _better(best, "nickname")
+            elif starts or (shorter >= 3 and token[:3] == name[:3]):
+                best = _better(best, "similar")
     return best
 
 
 def _initials_fit(shown: Iterable[str], known: frozenset[str]) -> bool:
     """True when an initial on one side agrees with a name on the other ("J." / "James")."""
-    return any(
-        token[0] == name[0] for token in shown for name in known if len(token) == 1 or len(name) == 1
-    )
+    return any(token[0] == name[0] for token in shown for name in known if len(token) == 1 or len(name) == 1)
 
 
 @dataclass(frozen=True)
@@ -391,7 +433,7 @@ class _Filer:
 class _Fit:
     person: _Person
     surname: str  # "exact" | "alternate" | "split" | "partial"
-    given: str | None  # "equal" | "prefix" | "nickname" | None when nothing positive is shown
+    given: str | None  # "equal" | "prefix" | "nickname" | "alias" | "similar" | None (see _given_kind)
     contradicted: bool  # the report shows a given name and none of it fits
 
     @property
@@ -401,12 +443,17 @@ class _Fit:
             "split": RULE_DOUBLE_SURNAME,
             "partial": RULE_PARTIAL_SURNAME,
         }.get(self.surname)
-        given = {"prefix": RULE_GIVEN_PREFIX, "nickname": RULE_GIVEN_NICKNAME}.get(self.given or "")
+        given = {
+            "prefix": RULE_GIVEN_PREFIX,
+            "nickname": RULE_GIVEN_NICKNAME,
+            "alias": RULE_ALIAS,
+            "similar": RULE_GIVEN_SIMILAR,
+        }.get(self.given or "")
         return tuple(rule for rule in (surname, given) if rule)
 
 
 _SURNAME_ORDER = {"exact": 0, "alternate": 1, "split": 2, "partial": 3}
-_GIVEN_ORDER = {"equal": 0, "prefix": 1, "nickname": 2, None: 3}
+_GIVEN_ORDER = {"equal": 0, "prefix": 1, "nickname": 2, "alias": 3, "similar": 4, None: 5}
 
 
 def _fit(filer: _Filer, person: _Person) -> _Fit | None:
@@ -429,7 +476,7 @@ def _fit(filer: _Filer, person: _Person) -> _Fit | None:
     else:
         return None
     given = filer.given[: -len(lead)] if tier == "split" else filer.given
-    kind = _given_kind(given, person.given)
+    kind = _given_kind(given, person.given, person.aliases)
     contradicted = bool(given) and kind is None and not _initials_fit(given, person.given)
     return _Fit(person, tier, kind, contradicted)
 
@@ -442,6 +489,18 @@ def _narrow(fits: list[_Fit]) -> list[_Fit]:
     fits = [fit for fit in fits if _SURNAME_ORDER[fit.surname] == best]
     best = min(_GIVEN_ORDER[fit.given] for fit in fits)
     return [fit for fit in fits if _GIVEN_ORDER[fit.given] == best]
+
+
+def _confirmed(fits: list[_Fit]) -> list[_Fit]:
+    """The candidates a search by name accepts among ``fits`` (everybody whose surname fits):
+    those whose first name fits as equal, short form, diminutive or alias, narrowed to the best;
+    a merely "similar" first name only when that candidate is the only one with the surname."""
+    strong = _narrow([fit for fit in fits if fit.given not in (None, "similar")])
+    if strong:
+        return strong
+    if len(fits) == 1 and fits[0].given == "similar":
+        return fits
+    return []
 
 
 def _quote(tokens: Iterable[str]) -> str:
@@ -503,7 +562,9 @@ def slim_legislator(record: Mapping[str, Any]) -> dict[str, Any]:
     slim: dict[str, Any] = {
         "id": {"bioguide": (record.get("id") or {}).get("bioguide")},
         "name": {key: name[key] for key in _NAME_KEYS if name.get(key)},
-        "terms": [{key: term[key] for key in _TERM_KEYS if key in term} for term in record.get("terms") or []],
+        "terms": [
+            {key: term[key] for key in _TERM_KEYS if key in term} for term in record.get("terms") or []
+        ],
     }
     others = [
         {key: other[key] for key in ("first", "middle", "last") if other.get(key)}
@@ -511,7 +572,10 @@ def slim_legislator(record: Mapping[str, Any]) -> dict[str, Any]:
     ]
     if any(others):
         slim["other_names"] = [other for other in others if other]
-    roles = [{key: role[key] for key in _ROLE_KEYS if role.get(key)} for role in record.get("leadership_roles") or []]
+    roles = [
+        {key: role[key] for key in _ROLE_KEYS if role.get(key)}
+        for role in record.get("leadership_roles") or []
+    ]
     if roles:
         slim["leadership_roles"] = roles
     return slim
@@ -593,7 +657,11 @@ def _person(record: Any, *, listed: bool, what: str) -> _Person:
         if form and form != surname and form not in alternates:
             alternates.append(form)
     surname_words = set(surname).union(*alternates) if alternates else set(surname)
-    given = set(_name_tokens(first)) | set(_name_tokens(name.get("middle"))) | set(_name_tokens(name.get("nickname")))
+    given = (
+        set(_name_tokens(first))
+        | set(_name_tokens(name.get("middle")))
+        | set(_name_tokens(name.get("nickname")))
+    )
     given |= {tok for tok in full_tokens if tok not in surname_words}
     for other in record.get("other_names") or []:
         given |= set(_name_tokens(other.get("first")))
@@ -608,6 +676,7 @@ def _person(record: Any, *, listed: bool, what: str) -> _Person:
         surnames=(surname, *alternates),
         given=frozenset(given),
         roles=roles,
+        aliases=_GIVEN_ALIASES.get(bioguide, frozenset()),
     )
 
 
@@ -626,7 +695,9 @@ def _committees(records: Any) -> dict[str, _Committee]:
         for sub in record.get("subcommittees") or []:
             sub_id, sub_name = sub.get("thomas_id"), sub.get("name")
             if not (isinstance(sub_id, str) and isinstance(sub_name, str)):
-                raise LegislatorsError(f"{FILE_COMMITTEES}: a subcommittee of {code} has no thomas_id or name")
+                raise LegislatorsError(
+                    f"{FILE_COMMITTEES}: a subcommittee of {code} has no thomas_id or name"
+                )
             label = sub_name if "subcommittee" in sub_name.lower() else f"Subcommittee on {sub_name}"
             out[code + sub_id] = _Committee(code + sub_id, f"{name}, {label}", kind, parent=code)
     return out
@@ -868,13 +939,26 @@ def _chair_or_ranking(title: str | None) -> bool:
 
 
 # --- the roster ------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class _Status:
+    """What a roster can say on one day (Washington time): computed, never copied."""
+
+    day: date
+    calendar: int  # the Congress in session that day (congress_for)
+    data_congress: int | None  # the latest Congress in which a term of a listed legislator began
+    stale: bool  # the data set has published no term of the Congress in session yet
+    gaps: Mapping[str, str]  # chamber -> why its committee seats cannot be used; usable chambers absent
+
+
 class Roster:
     """A snapshot of Congress. Built by :func:`load_roster`; tests may build one from records
-    with :meth:`from_upstream` (the data set's layout) or :meth:`from_members` (plain records)."""
+    with :meth:`from_upstream` (the data set's layout) or :meth:`from_members` (plain records).
 
-    congress: int | None  # e.g. 119; None when the data does not say
-    as_of: str | None  # UTC ISO: when the snapshot was fetched from the data source
-    has_committees: bool  # False while a new Congress has not published its assignments yet
+    ``as_of`` is when the data source last confirmed the snapshot. ``congress`` and
+    ``has_committees`` are judged on the day they are read (``clock``, Washington time), so a
+    roster kept across January 3 of an odd year notices the new Congress."""
+
+    as_of: str | None  # UTC ISO: when the data source last confirmed the snapshot
 
     def __init__(
         self,
@@ -889,9 +973,13 @@ class Roster:
         source: str | None = None,
         fetched_at: str | None = None,
         committees_published: bool | None = None,
+        committees_seen: str | None = None,
     ) -> None:
         """Internal: use :meth:`from_upstream`, :meth:`from_members` or :func:`load_roster`.
-        ``Roster()`` is an empty roster in which nobody matches."""
+        ``Roster()`` is an empty roster in which nobody matches. ``committees_published``
+        overrides the checks on the committee file (records given by the caller);
+        ``committees_seen`` is when the committee file's current content was first seen (UTC ISO),
+        which tells a file left over from the previous Congress."""
         self._people: dict[str, _Person] = {}
         for person in people:
             self._people.setdefault(person.bioguide, person)
@@ -902,9 +990,11 @@ class Roster:
         self._source = source
         self._fetched_at = fetched_at
         self.as_of = as_of
-        stamp = parse_iso(as_of)
-        self._day = to_eastern(stamp if stamp is not None else clock()).date()
-        self._calendar = congress_for(self._day)
+        self._congress = congress
+        self._published = committees_published
+        seen = parse_iso(committees_seen)
+        self._committees_seen = None if seen is None else to_eastern(seen).date()
+        self._cached: _Status | None = None
 
         self._by_seat: dict[tuple[str, int], list[tuple[_Person, Term]]] = {}
         for person in self._people.values():
@@ -912,19 +1002,46 @@ class Roster:
                 if term.chamber == CHAMBER_HOUSE and term.district is not None:
                     self._by_seat.setdefault((term.state, term.district), []).append((person, term))
 
+    @property
+    def congress(self) -> int:
+        """The Congress the roster describes, e.g. 119: the number given by the caller, else the
+        latest Congress in which a term of a listed legislator began, else (no terms at all) the
+        Congress in session today. On 2027-01-04 a data set that has not published the new terms
+        yet still says 119; :meth:`describe` then reports ``stale``."""
+        if self._congress is not None:
+            return self._congress
+        status = self._status()
+        return status.data_congress if status.data_congress is not None else status.calendar
+
+    @property
+    def has_committees(self) -> bool:
+        """False while committee seats cannot be used for a chamber that has members: the committee
+        file seats nobody there, or it still describes the previous Congress."""
+        return not self._status().gaps
+
+    def _status(self) -> _Status:
+        """The day's status, computed once per Washington day."""
+        day = to_eastern(self._clock()).date()
+        if self._cached is not None and self._cached.day == day:
+            return self._cached
         begun = [
             term.start
             for person in self._people.values()
             if person.listed
             for term in person.terms
-            if term.start <= self._day
+            if term.start <= day
         ]
-        self._data_congress = congress_for(max(begun)) if begun else None
-        self.congress = congress if congress is not None else self._data_congress
-        # The data set is behind the calendar when no listed term began in the current Congress.
-        self._stale = self._data_congress is not None and self._data_congress < self._calendar
-        self._gaps = self._committee_gaps(committees_published)
-        self.has_committees = len(self._gaps) < 2
+        data_congress = congress_for(max(begun)) if begun else None
+        calendar = congress_for(day)
+        # The data set is behind the calendar when no listed term began in the Congress in session.
+        stale = data_congress is not None and data_congress < calendar
+        gaps = self._committee_gaps(day, calendar, data_congress, stale)
+        self._cached = _Status(day, calendar, data_congress, stale, gaps)
+        return self._cached
+
+    @property
+    def _day(self) -> date:
+        return self._status().day
 
     # -- construction ----------------------------------------------------------------------------
     @classmethod
@@ -940,13 +1057,18 @@ class Roster:
         committee_map: CommitteeMap | None = None,
         source: str | None = BASE_URL,
         fetched_at: str | None = None,
+        committees_seen: str | None = None,
     ) -> Roster:
         """A roster from records laid out like the four files of the data set (whole or slimmed
         with :func:`slim_legislator`). ``historical`` is taken as given: :func:`load_roster`
-        passes only the legislators who left after :func:`departed_cutoff`."""
-        people = [_person(record, listed=True, what=FILE_CURRENT) for record in _as_list(current, FILE_CURRENT)]
+        passes only the legislators who left after :func:`departed_cutoff`. ``committees_seen``:
+        see :class:`Roster`."""
+        people = [
+            _person(record, listed=True, what=FILE_CURRENT) for record in _as_list(current, FILE_CURRENT)
+        ]
         people += [
-            _person(record, listed=False, what=FILE_HISTORICAL) for record in _as_list(historical, FILE_HISTORICAL)
+            _person(record, listed=False, what=FILE_HISTORICAL)
+            for record in _as_list(historical, FILE_HISTORICAL)
         ]
         known = _committees(committees)
         return cls(
@@ -958,6 +1080,7 @@ class Roster:
             committee_map=committee_map,
             source=source,
             fetched_at=fetched_at,
+            committees_seen=committees_seen,
         )
 
     @classmethod
@@ -984,10 +1107,14 @@ class Roster:
                 district = None
                 if member.chamber == CHAMBER_HOUSE:
                     district = int(member.district) if (member.district or "").isdigit() else 0
-                party = {letter: name for name, letter in _PARTY_LETTERS.items()}.get(member.party or "", member.party)
+                party = {letter: name for name, letter in _PARTY_LETTERS.items()}.get(
+                    member.party or "", member.party
+                )
                 own = (Term(member.chamber, member.state, date.min, date.max, district, party),)
             surname = _name_tokens(member.last)
-            given = set(_name_tokens(member.first)) | {tok for tok in _name_tokens(member.name) if tok not in surname}
+            given = set(_name_tokens(member.first)) | {
+                tok for tok in _name_tokens(member.name) if tok not in surname
+            }
             people.append(
                 _Person(
                     bioguide=member.bioguide,
@@ -998,7 +1125,10 @@ class Roster:
                     listed=True,
                     surnames=(surname,),
                     given=frozenset(given),
-                    roles=(_Role(member.leadership, member.chamber, date.min, None),) if member.leadership else (),
+                    roles=(_Role(member.leadership, member.chamber, date.min, None),)
+                    if member.leadership
+                    else (),
+                    aliases=_GIVEN_ALIASES.get(member.bioguide, frozenset()),
                 )
             )
             seats[member.bioguide] = member.seats
@@ -1063,9 +1193,13 @@ class Roster:
             return self._match_house(_house_filer(ref, report), _parse_seat(ref.state_district), ref, day)
         if ref.source == SRC_SENATE:
             return self._match_senate(_senate_filer(ref, report), day)
-        return MemberMatch(MATCH_UNKNOWN, None, f"reports from source '{ref.source}' are not matched to legislators")
+        return MemberMatch(
+            MATCH_UNKNOWN, None, f"reports from source '{ref.source}' are not matched to legislators"
+        )
 
-    def _match_house(self, filer: _Filer, seat: tuple[str, int] | None, ref: ReportRef, day: date) -> MemberMatch:
+    def _match_house(
+        self, filer: _Filer, seat: tuple[str, int] | None, ref: ReportRef, day: date
+    ) -> MemberMatch:
         if not filer.surname:
             return MemberMatch(MATCH_UNKNOWN, None, "the report reference carries no last name")
         rules: tuple[str, ...] = ()
@@ -1080,12 +1214,55 @@ class Roster:
             agreeing = _narrow([fit for fit in fits if not fit.contradicted])
             if len(agreeing) == 1:
                 fit = agreeing[0]
-                how = f"House seat {label} was held on {day} by {fit.person.name}; {_surname_words(fit, filer)}."
+                rivals = self._seat_rivals(seat, fit, filer)
+                if rivals:
+                    names = ", ".join(rival.person.name for rival in rivals)
+                    how = (
+                        f"House seat {label} was held on {day} by {fit.person.name}, but {names} also held it "
+                        f"and fits '{filer.shown}' at least as well; the report does not tell them apart."
+                    )
+                    return MemberMatch(MATCH_AMBIGUOUS, None, how)
+                how = (
+                    f"House seat {label} was held on {day} by {fit.person.name}; "
+                    f"{_surname_words(fit, filer)}{_seat_given_words(fit, filer)}."
+                )
                 return self._found(fit.person, day, CHAMBER_HOUSE, how, _seat_rules(fit))
             if len(agreeing) > 1:
                 names = " and ".join(fit.person.name for fit in agreeing)
-                how = f"House seat {label} changed hands on {day}: {names} both held it that day and both fit '{filer.shown}'."
+                how = (
+                    f"House seat {label} changed hands on {day}: {names} both held it that day "
+                    f"and both fit '{filer.shown}'."
+                )
                 return MemberMatch(MATCH_AMBIGUOUS, None, how)
+            if not holders:
+                # Nobody holds the seat that day by the published terms. When its last holder is
+                # still listed as serving, the data set has not published their next term yet (a
+                # new Congress): the seat still identifies them, and _found marks it provisional.
+                ended = [(person, term) for person, term in self._by_seat.get(seat, ()) if term.end < day]
+                last_end = max((term.end for _person, term in ended), default=None)
+                last = {
+                    person.bioguide: person
+                    for person, term in ended
+                    if term.end == last_end and person.listed
+                }
+                waiting = [
+                    fit
+                    for person in last.values()
+                    if (fit := _fit(filer, person)) is not None and not fit.contradicted
+                ]
+                if len(waiting) == 1 and not self._seat_rivals(seat, waiting[0], filer):
+                    fit = waiting[0]
+                    how = (
+                        f"House seat {label} was last held, until {last_end}, by {fit.person.name}; "
+                        f"{_surname_words(fit, filer)}{_seat_given_words(fit, filer)}."
+                    )
+                    return self._found(fit.person, day, CHAMBER_HOUSE, how, _seat_rules(fit))
+            if not fits:
+                named_otherwise = _seat_names(filer, holders)
+                if len(named_otherwise) == 1:
+                    person, rule, words = named_otherwise[0]
+                    how = f"House seat {label} was held on {day} by {person.name}; {words}."
+                    return self._found(person, day, CHAMBER_HOUSE, how, (rule,))
             rules = (RULE_SEAT_MISMATCH,)
             if fits:
                 lead = (
@@ -1109,11 +1286,14 @@ class Roster:
                 for term in person.terms
             )
         ]
-        named = _narrow([fit for person in serving if (fit := _fit(filer, person)) is not None and fit.given])
+        named = _confirmed([fit for person in serving if (fit := _fit(filer, person)) is not None])
         if len(named) == 1:
             fit = named[0]
             term = fit.person.term_on(day, CHAMBER_HOUSE)
-            how = f"{lead}By name the filer is {fit.person.name} ({_given_words(fit, filer)}), who held {_seat_text(term)} that day"
+            how = (
+                f"{lead}By name the filer is {fit.person.name} ({_given_words(fit, filer)}), "
+                f"who held {_seat_text(term)} that day"
+            )
             if seat is not None:
                 past = [t for p, t in self._by_seat.get(seat, ()) if p is fit.person and t.end < day]
                 if past:
@@ -1121,10 +1301,13 @@ class Roster:
             return self._found(fit.person, day, CHAMBER_HOUSE, how + ".", rules + fit.rules)
         if len(named) > 1:
             names = ", ".join(fit.person.name for fit in named)
-            return MemberMatch(MATCH_AMBIGUOUS, None, f"{lead}By name several House members fit '{filer.shown}': {names}.")
+            return MemberMatch(
+                MATCH_AMBIGUOUS, None, f"{lead}By name several House members fit '{filer.shown}': {names}."
+            )
 
         # Everybody who ever sat in the House: former members, and members now in the Senate.
-        # Having held the printed seat counts as much as a first name does.
+        # Having held the printed seat counts as much as a first name does; a merely similar first
+        # name counts only together with the seat.
         ever: list[_Fit] = []
         for person in self._people.values():
             fit = _fit(filer, person)
@@ -1132,12 +1315,15 @@ class Roster:
                 continue
             held = seat is not None and any(p is person for p, _t in self._by_seat.get(seat, ()))
             same_state = seat is None or any(term.state == seat[0] for term in person.terms)
-            if (held and not fit.contradicted) or (fit.given and same_state):
+            if (held and not fit.contradicted) or (fit.given not in (None, "similar") and same_state):
                 ever.append(fit)
         ever = _narrow(ever)
         if len(ever) == 1:
             fit = ever[0]
-            how = f"{lead}Among everybody who sat in the House, {fit.person.name} fits '{filer.shown}' ({_given_words(fit, filer)})"
+            how = (
+                f"{lead}Among everybody who sat in the House, {fit.person.name} fits '{filer.shown}' "
+                f"({_given_words(fit, filer)})"
+            )
             return self._found(fit.person, day, CHAMBER_HOUSE, how + ".", rules + fit.rules)
         if len(ever) > 1:
             names = ", ".join(fit.person.name for fit in ever)
@@ -1146,12 +1332,27 @@ class Roster:
         how = f"{lead}Nobody in the roster who sits or sat in the House fits '{filer.shown}' by surname and first name."
         return MemberMatch(MATCH_UNKNOWN, None, how)
 
+    def _seat_rivals(self, seat: tuple[str, int], fit: _Fit, filer: _Filer) -> list[_Fit]:
+        """Other legislators who held ``seat`` at any time and fit the report at least as well as
+        its holder on the filing date: a parent and a child, or a widow succeeding her husband,
+        can share a seat and a surname, and a former member files reports after leaving."""
+        rivals: list[_Fit] = []
+        for person, _term in self._by_seat.get(seat, ()):
+            if person is fit.person or any(rival.person is person for rival in rivals):
+                continue
+            other = _fit(filer, person)
+            if (
+                other is not None
+                and not other.contradicted
+                and _SURNAME_ORDER[other.surname] <= _SURNAME_ORDER[fit.surname]
+                and _GIVEN_ORDER[other.given] <= _GIVEN_ORDER[fit.given]
+            ):
+                rivals.append(other)
+        return rivals
+
     def _match_senate(self, filer: _Filer, day: date) -> MemberMatch:
         if not filer.surname:
             return MemberMatch(MATCH_UNKNOWN, None, "the report reference carries no last name")
-        if not filer.given:
-            how = f"The source shows no first name for '{filer.shown}'; a surname alone is not accepted for the Senate."
-            return MemberMatch(MATCH_UNKNOWN, None, how)
         senators = [
             person
             for person in self._people.values()
@@ -1159,9 +1360,24 @@ class Roster:
         ]
         fits = [fit for person in senators if (fit := _fit(filer, person)) is not None]
         serving = [
-            fit for fit in fits if any(t.chamber == CHAMBER_SENATE and t.covers(day) for t in fit.person.terms)
+            fit
+            for fit in fits
+            if any(t.chamber == CHAMBER_SENATE and t.covers(day) for t in fit.person.terms)
         ]
-        named = _narrow([fit for fit in serving if fit.given])
+        if not filer.given:
+            if len(serving) > 1:
+                names = ", ".join(fit.person.name for fit in serving)
+                how = (
+                    f"The source shows no first name for '{filer.shown}' and several senators in office on "
+                    f"{day} have that surname: {names}."
+                )
+                return MemberMatch(MATCH_AMBIGUOUS, None, how)
+            how = (
+                f"The source shows no first name for '{filer.shown}'; "
+                "a surname alone is not accepted for the Senate."
+            )
+            return MemberMatch(MATCH_UNKNOWN, None, how)
+        named = _confirmed(serving)
         if len(named) == 1:
             fit = named[0]
             how = (
@@ -1171,29 +1387,40 @@ class Roster:
             return self._found(fit.person, day, CHAMBER_SENATE, how, fit.rules)
         if len(named) > 1:
             names = ", ".join(fit.person.name for fit in named)
-            how = f"Several senators in office on {day} fit '{filer.shown}' and the first name does not tell them apart: {names}."
+            how = (
+                f"Several senators in office on {day} fit '{filer.shown}' "
+                f"and the first name does not tell them apart: {names}."
+            )
             return MemberMatch(MATCH_AMBIGUOUS, None, how)
         lead = ""
         if serving:
+            names = ", ".join(fit.person.name for fit in serving)
             lead = (
-                f"{serving[0].person.name} was a senator on {day} and has the surname, but the first name "
-                f"'{_quote(filer.given)}' does not fit. "
+                f"{names} sat in the Senate on {day} with that surname, but the first name "
+                f"'{_quote(filer.given)}' does not confirm {'them' if len(serving) > 1 else 'it'}. "
             )
-        others = _narrow([fit for fit in fits if fit.given and fit not in serving])
+        others = _confirmed([fit for fit in fits if fit not in serving])
         if len(others) == 1:
             fit = others[0]
-            how = f"{lead}Among everybody who sat in the Senate, {fit.person.name} fits '{filer.shown}' ({_given_words(fit, filer)})"
+            how = (
+                f"{lead}Among everybody who sat in the Senate, {fit.person.name} fits '{filer.shown}' "
+                f"({_given_words(fit, filer)})"
+            )
             return self._found(fit.person, day, CHAMBER_SENATE, how + ".", fit.rules)
         if len(others) > 1:
             names = ", ".join(fit.person.name for fit in others)
-            return MemberMatch(MATCH_AMBIGUOUS, None, f"{lead}Several former senators fit '{filer.shown}': {names}.")
+            return MemberMatch(
+                MATCH_AMBIGUOUS, None, f"{lead}Several former senators fit '{filer.shown}': {names}."
+            )
         how = (
             f"{lead}No senator in the roster, in office on {day} or departed, fits '{filer.shown}' by surname "
             "and first name. House members are not searched for a Senate report: it shows no state to confirm them."
         )
         return MemberMatch(MATCH_UNKNOWN, None, how)
 
-    def _found(self, person: _Person, day: date, chamber: str, how: str, rules: tuple[str, ...]) -> MemberMatch:
+    def _found(
+        self, person: _Person, day: date, chamber: str, how: str, rules: tuple[str, ...]
+    ) -> MemberMatch:
         """Turn an identified legislator into ``sitting`` or ``former`` by their terms on ``day``."""
         term = person.term_on(day, chamber)
         if term is not None:
@@ -1245,12 +1472,14 @@ class Roster:
             "title": None,
         }
         if not sector:
-            answer["why"] = "The issuer's sector is not known, so there is nothing to compare committees with."
+            answer["why"] = (
+                "The issuer's sector is not known, so there is nothing to compare committees with."
+            )
             return answer
         if sector not in SECTORS:
             answer["why"] = f"'{sector}' is not one of the sectors this tool knows."
             return answer
-        gap = self._gaps.get(member.chamber)
+        gap = self._status().gaps.get(member.chamber)
         if gap:
             answer["why"] = gap
             return answer
@@ -1275,7 +1504,9 @@ class Roster:
             )
             found.append((order, seat, entry, why))
         if not found:
-            answer["why"] = f"None of {member.name}'s {len(member.seats)} committee seats has jurisdiction over {label}."
+            answer["why"] = (
+                f"None of {member.name}'s {len(member.seats)} committee seats has jurisdiction over {label}."
+            )
             return answer
         _order, seat, entry, why = min(found, key=lambda item: item[0])
         answer.update(
@@ -1288,42 +1519,59 @@ class Roster:
         )
         return answer
 
-    def _committee_gaps(self, published: bool | None) -> dict[str, str]:
-        """Per chamber, the sentence that says why no committee seat can be used; a chamber with
-        usable assignments is absent. Assignments are unusable when the committee file seats
-        nobody of that chamber, or describes the previous Congress: the legislator files are
-        behind the calendar, or more than :data:`STALE_SEAT_SHARE` of the people it seats do
-        not sit in that chamber (a judgement; the share is 0 to 1 percent mid-Congress)."""
-        missing = f"Committee assignments for the {_ordinal(self._calendar)} Congress are not published yet"
-        if published is not None:
-            return {} if published else dict.fromkeys((CHAMBER_HOUSE, CHAMBER_SENATE), f"{missing}.")
+    def _committee_gaps(
+        self, day: date, calendar: int, data_congress: int | None, stale: bool
+    ) -> dict[str, str]:
+        """Per chamber, the sentence that says why no committee seat can be used on ``day``; a
+        chamber with usable assignments, or with no members in the roster, is absent. The
+        assignments are unusable when the committee file seats nobody of that chamber, or
+        describes the previous Congress: the legislator files are behind the calendar, the
+        committee file has not changed since before the Congress in session began, or more than
+        :data:`STALE_SEAT_SHARE` of the people it seats do not sit in that chamber (a judgement;
+        the share is 0 to 1 percent in the middle of a Congress)."""
+        missing = f"Committee assignments for the {_ordinal(calendar)} Congress are not published yet"
+        chambers = {
+            (person.term_on(day) or person.last_term(day)).chamber
+            for person in self._people.values()
+            if person.listed
+        }
+        if self._published is not None:
+            return {} if self._published else {chamber: f"{missing}." for chamber in sorted(chambers)}
         gaps: dict[str, str] = {}
         for chamber in (CHAMBER_HOUSE, CHAMBER_SENATE):
+            if chamber not in chambers:
+                continue
             seated = {
                 bioguide
                 for bioguide, seats in self._seats.items()
                 if any(_seat_chamber(seat.code, self._committees) == chamber for seat in seats)
             }
             if not seated:
-                gaps[chamber] = f"{missing}: the roster's committee file seats nobody in the {chamber.title()}."
-                continue
-            if self._stale:
                 gaps[chamber] = (
-                    f"{missing}: the roster still describes the {_ordinal(self._data_congress or 0)} Congress."
+                    f"{missing}: the roster's committee file seats nobody in the {chamber.title()}."
                 )
-                continue
-            gone = [
-                bioguide
-                for bioguide in seated
-                if (person := self._people.get(bioguide)) is None
-                or not person.listed
-                or self._reference_term(person).chamber != chamber
-            ]
-            if len(gone) > STALE_SEAT_SHARE * len(seated):
+            elif stale:
                 gaps[chamber] = (
-                    f"{missing}: {len(gone)} of the {len(seated)} people the committee file seats in the "
-                    f"{chamber.title()} no longer sit there, so it still describes the previous Congress."
+                    f"{missing}: the roster still describes the {_ordinal(data_congress or 0)} Congress."
                 )
+            elif self._committees_seen is not None and self._committees_seen < congress_start(calendar):
+                gaps[chamber] = (
+                    f"{missing}: the roster's committee file has not changed since {self._committees_seen}, "
+                    f"before the {_ordinal(calendar)} Congress convened on {congress_start(calendar)}."
+                )
+            else:
+                gone = [
+                    bioguide
+                    for bioguide in seated
+                    if (person := self._people.get(bioguide)) is None
+                    or not person.listed
+                    or (person.term_on(day) or person.last_term(day)).chamber != chamber
+                ]
+                if len(gone) > STALE_SEAT_SHARE * len(seated):
+                    gaps[chamber] = (
+                        f"{missing}: {len(gone)} of the {len(seated)} people the committee file seats in the "
+                        f"{chamber.title()} no longer sit there, so it still describes the previous Congress."
+                    )
         return gaps
 
     # -- members ---------------------------------------------------------------------------------
@@ -1369,21 +1617,23 @@ class Roster:
     def describe(self) -> dict[str, Any]:
         """Facts for the terminal and ``insiderdesk doctor``: congress, as_of, counts, source."""
         members = self.members()
+        status = self._status()
         stamp = parse_iso(self.as_of)
-        notes = sorted(set(self._gaps.values()))
-        if self._stale:
+        age = None if stamp is None else round((self._clock() - stamp).total_seconds() / 3600.0, 2)
+        notes = sorted(set(status.gaps.values()))
+        if status.stale:
             notes.append(
-                f"The data set's terms stop in the {_ordinal(self._data_congress or 0)} Congress; the "
-                f"{_ordinal(self._calendar)} began on {congress_start(self._calendar)}. Members whose new "
+                f"The data set's terms stop in the {_ordinal(status.data_congress or 0)} Congress; the "
+                f"{_ordinal(status.calendar)} began on {congress_start(status.calendar)}. Members whose new "
                 "term is not published yet match as former (provisional)."
             )
         return {
             "congress": self.congress,
-            "calendar_congress": self._calendar,
-            "stale": self._stale,
+            "calendar_congress": status.calendar,
+            "stale": status.stale,
             "as_of": self.as_of,
             "fetched_at": self._fetched_at,
-            "age_hours": None if stamp is None else round((self._clock() - stamp).total_seconds() / 3600.0, 2),
+            "age_hours": age,
             "members": len(members),
             "house": sum(1 for member in members if member.chamber == CHAMBER_HOUSE),
             "senate": sum(1 for member in members if member.chamber == CHAMBER_SENATE),
@@ -1407,7 +1657,10 @@ def _surname_words(fit: _Fit, filer: _Filer) -> str:
     if fit.surname == "exact":
         return "the surname on the report is the same"
     if fit.surname == "alternate":
-        return f"the report's surname '{_quote(filer.surname)}' is the one in their official full name or a former name (published surname: '{published}')"
+        return (
+            f"the report's surname '{_quote(filer.surname)}' is the one in their official full name "
+            f"or a former name (published surname: '{published}')"
+        )
     if fit.surname == "split":
         return f"the report splits the double surname '{published}' across its Last and First fields"
     return f"the report's surname '{_quote(filer.surname)}' is one part of the double surname '{published}'"
@@ -1418,14 +1671,61 @@ def _given_words(fit: _Fit, filer: _Filer) -> str:
         "equal": "first name the same",
         "prefix": "first name is a short form",
         "nickname": "first name is a known diminutive",
+        "alias": "first name from the alias table",
+        "similar": "first name close to a published one",
     }.get(fit.given or "", "no first name to compare")
     surname = "" if fit.surname == "exact" else f"; {_surname_words(fit, filer)}"
     return f"'{_quote(filer.given)}': {words}{surname}"
 
 
 def _seat_rules(fit: _Fit) -> tuple[str, ...]:
-    """On the seat path the first name only has to not contradict, so it adds no rule."""
-    return tuple(rule for rule in fit.rules if rule not in (RULE_GIVEN_PREFIX, RULE_GIVEN_NICKNAME))
+    """On the seat path the first name only has to not contradict, so a short form, diminutive or
+    similar first name adds no rule; an alias is still named, because the table was needed."""
+    weak = (RULE_GIVEN_PREFIX, RULE_GIVEN_NICKNAME, RULE_GIVEN_SIMILAR)
+    return tuple(rule for rule in fit.rules if rule not in weak)
+
+
+def _seat_given_words(fit: _Fit, filer: _Filer) -> str:
+    """The clause of a seat match that says how the first name was checked, when not equal."""
+    if fit.given == "equal" or not filer.given:
+        return ""
+    words = {
+        "prefix": "a short form of one of their published given names",
+        "nickname": "a known diminutive of one of their published given names",
+        "alias": "in the alias table for them",
+        "similar": "close to one of their published given names (it does not contradict them)",
+    }.get(fit.given or "", "an initial that agrees with their published given names")
+    return f"; the first name '{_quote(filer.given)}' is {words}"
+
+
+def _seat_names(filer: _Filer, holders: Iterable[_Person]) -> list[tuple[_Person, str, str]]:
+    """Holders of the printed seat whom the report names in a form the surname test misses: the
+    First field ends with their surname and starts with their first name (the Last field then
+    shows another name, such as a married name), or every word printed, at least two, is one of
+    their published names ("Amata, Aumua" for Aumua Amata Coleman Radewagen). Only the holder of
+    the printed seat on the filing date is ever accepted this way."""
+    found: list[tuple[_Person, str, str]] = []
+    for person in holders:
+        for form in person.surnames:
+            size = len(form)
+            if size and len(filer.given) > size and filer.given[-size:] == form:
+                if _given_kind(filer.given[:-size], person.given, person.aliases) not in (None, "similar"):
+                    words = (
+                        f"the report's First field '{_quote(filer.given)}' ends with their surname and starts with "
+                        f"their first name; its Last field '{_quote(filer.surname)}' is not a published name of theirs"
+                    )
+                    found.append((person, RULE_SURNAME_IN_FIRST, words))
+                    break
+        else:
+            printed = [tok for tok in (*filer.surname, *filer.given) if len(tok) > 1]
+            known = person.given | {tok for form in person.surnames for tok in form}
+            if len(printed) >= 2 and all(tok in known for tok in printed):
+                words = (
+                    f"every word of '{filer.shown}' is one of their published names "
+                    f"('{person.name}'), printed in another order"
+                )
+                found.append((person, RULE_NAME_WORDS, words))
+    return found
 
 
 # --- loading and keeping the snapshot --------------------------------------------------------
@@ -1448,6 +1748,7 @@ def _roster_from_snapshot(
         as_of=as_of,
         clock=clock,
         fetched_at=fetched_at,
+        committees_seen=snapshot.get("membership_seen"),
     )
 
 
@@ -1483,10 +1784,15 @@ async def _get(http: Http, url: str, *, conditional: bool) -> Any:
 
 
 async def _refresh(
-    http: Http, store: Store, stored: tuple[dict[str, Any], dict[str, Any]] | None, stamp: datetime
+    http: Http,
+    store: Store,
+    stored: tuple[dict[str, Any], dict[str, Any]] | None,
+    stamp: datetime,
+    clock: Callable[[], datetime],
 ) -> Roster:
     """Fetch the four files, build the new snapshot and store it. Nothing is written before all
-    four files are in hand and the roster they describe has been built."""
+    four files are in hand and the roster they describe has been built; any failure, including
+    files that cannot be read, raises :class:`LegislatorsError` or :class:`HTTPError`."""
     old = stored[0] if stored else None
     old_files = (old or {}).get("files") or {}
     parts: dict[str, Any] = {}
@@ -1496,12 +1802,14 @@ async def _refresh(
     try:
         for name in SOURCE_FILES:
             url = BASE_URL + name
-            response = await _get(http, url, conditional=old is not None)
-            if response.not_modified and old is None:
-                # Validators survive in the HTTP cache without a snapshot to go with them.
+            if old is None:
+                # Validators kept from a snapshot that is gone would turn this download into a 304
+                # for content that is not stored; asking without them still records the new ones.
                 store.cache_forget(url)
-                response = await _get(http, url, conditional=False)
+            response = await _get(http, url, conditional=True)
             if response.not_modified:
+                if old is None:
+                    raise LegislatorsError(f"{url} answered 304 Not Modified although no copy is stored")
                 files[name] = dict(old_files.get(name) or {})
                 continue
             downloaded.append(url)
@@ -1539,7 +1847,9 @@ async def _refresh(
                 if (record.get("id") or {}).get("bioguide") not in listed and _last_end(record) >= cutoff
             ]
         if FILE_COMMITTEES in parts:
-            committees = [_slim_committee(record) for record in _as_list(parts[FILE_COMMITTEES], FILE_COMMITTEES)]
+            committees = [
+                _slim_committee(record) for record in _as_list(parts[FILE_COMMITTEES], FILE_COMMITTEES)
+            ]
         else:
             committees = old["committees"]
         if FILE_MEMBERSHIP in parts:
@@ -1552,23 +1862,42 @@ async def _refresh(
             raise LegislatorsError(
                 f"{FILE_CURRENT} lists {len(current)} legislators; fewer than {MIN_PLAUSIBLE_LEGISLATORS} is refused"
             )
-        content = {"current": current, "departed": departed, "committees": committees, "membership": membership}
+        content = {
+            "current": current,
+            "departed": departed,
+            "committees": committees,
+            "membership": membership,
+        }
         identity = _digest(content)
         as_of = iso(stamp)
         changed = old is None or old.get("id") != identity
         fetched_at = as_of if changed else (stored[1].get("fetched_at") if stored else as_of)
-        snapshot = {"v": SNAPSHOT_VERSION, "id": identity, "fetched_at": fetched_at, "files": files, **content}
-        roster = _roster_from_snapshot(snapshot, as_of=as_of, fetched_at=fetched_at, clock=lambda: stamp)
-    except (HTTPError, LegislatorsError):
+        # When the committee file's content was first seen: a file unchanged since before the
+        # Congress in session began describes the previous one (see Roster).
+        seen = old.get("membership_seen") if old is not None and old["membership"] == membership else as_of
+        snapshot = {
+            "v": SNAPSHOT_VERSION,
+            "id": identity,
+            "fetched_at": fetched_at,
+            "membership_seen": seen,
+            "files": files,
+            **content,
+        }
+        roster = _roster_from_snapshot(snapshot, as_of=as_of, fetched_at=fetched_at, clock=clock)
+        facts = roster.describe()
+    except (HTTPError, LegislatorsError, KeyError, TypeError, AttributeError, ValueError) as exc:
         # Http has already stored the validators of every file that came back in full. Without
         # the new snapshot they would turn the next refresh into a 304 for content never kept.
         for url in downloaded:
             store.cache_forget(url)
-        raise
+        if isinstance(exc, (HTTPError, LegislatorsError)):
+            raise
+        raise LegislatorsError(
+            f"the files of {BASE_URL} could not be read: {type(exc).__name__}: {exc}"
+        ) from exc
 
     if changed:
         store.kv_set(KV_SNAPSHOT, snapshot)
-    facts = roster.describe()
     if changed or (stored is not None and stored[1].get("published") != identity):
         store.replace_members([_member_row(member) for member in roster.members()])
     store.kv_set(
@@ -1583,7 +1912,9 @@ async def _refresh(
             "congress": roster.congress,
             "has_committees": roster.has_committees,
             "files": files,
-            "counts": {key: facts[key] for key in ("members", "house", "senate", "departed", "with_committees")},
+            "counts": {
+                key: facts[key] for key in ("members", "house", "senate", "departed", "with_committees")
+            },
         },
     )
     return roster
@@ -1605,7 +1936,13 @@ def _member_row(member: Member) -> dict[str, Any]:
             "role": member.role,
             "leadership": member.leadership,
             "seats": [
-                {"code": seat.code, "name": seat.name, "title": seat.title, "side": seat.side, "rank": seat.rank}
+                {
+                    "code": seat.code,
+                    "name": seat.name,
+                    "title": seat.title,
+                    "side": seat.side,
+                    "rank": seat.rank,
+                }
                 for seat in member.seats
             ],
         },
@@ -1638,7 +1975,7 @@ async def load_roster(
                 snapshot, as_of=meta.get("checked_at"), fetched_at=meta.get("fetched_at"), clock=now
             )
     try:
-        roster = await _refresh(http, store, stored, stamp)
+        return await _refresh(http, store, stored, stamp, now)
     except (HTTPError, LegislatorsError) as exc:
         if stored is None:
             raise LegislatorsError(
@@ -1648,5 +1985,3 @@ async def load_roster(
         as_of = meta.get("checked_at") or meta.get("fetched_at")
         log.warning("roster refresh from %s failed (%s); using the snapshot of %s", BASE_URL, exc, as_of)
         return _roster_from_snapshot(snapshot, as_of=as_of, fetched_at=meta.get("fetched_at"), clock=now)
-    roster._clock = now
-    return roster

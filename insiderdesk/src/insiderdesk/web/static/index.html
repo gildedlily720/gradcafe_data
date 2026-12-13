@@ -1,5 +1,398 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>insiderdesk</title></head>
-<body><p>insiderdesk terminal is starting. API: <a href="/api/overview">/api/overview</a></p></body>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="referrer" content="no-referrer">
+<title>insiderdesk terminal</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/static/fonts/archivo-variable-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/chivo-mono-variable-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/css/tokens.css">
+<link rel="stylesheet" href="/static/css/terminal.css">
+<script src="/static/js/theme.js"></script>
+<script type="module" src="/static/js/main.js"></script>
+</head>
+<body>
+<a class="skip" href="#funnel">Skip to the funnel</a>
+
+<div class="topstack">
+  <header class="masthead" id="desk-status">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <div class="brand-text">
+        <h1 class="wordmark">insiderdesk</h1>
+        <p class="tagline">Reads public records. Never trades.</p>
+      </div>
+    </div>
+
+    <fieldset class="windows" id="windows">
+      <legend class="windows-legend">Window</legend>
+      <div class="seg-control">
+        <label><input type="radio" name="window" value="session" checked><span>Since open</span></label>
+        <label><input type="radio" name="window" value="24h"><span>24 h</span></label>
+        <label><input type="radio" name="window" value="7d"><span>7 d</span></label>
+        <label><input type="radio" name="window" value="30d"><span>30 d</span></label>
+        <label><input type="radio" name="window" value="all"><span>All</span></label>
+      </div>
+    </fieldset>
+
+    <div class="clock" id="clock">
+      <span class="clock-label">Desk clock, US Eastern</span>
+      <time class="clock-time" id="clock-time" datetime="">
+        <span class="clock-day" id="clock-day">—</span>
+        <span class="clock-hms" id="clock-hms">--:--:--</span>
+        <span class="clock-zone" id="clock-zone">ET</span>
+      </time>
+    </div>
+
+    <div class="conn" id="conn" data-state="connecting">
+      <span class="conn-glyph" aria-hidden="true"></span>
+      <span class="conn-text">
+        <span class="conn-label" id="conn-label">Connecting</span>
+        <span class="conn-detail" id="conn-detail">first request to the desk</span>
+      </span>
+    </div>
+
+    <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="false">
+      <span class="theme-glyph" aria-hidden="true"></span>
+      <span class="theme-text">Light theme</span>
+    </button>
+  </header>
+
+  <div class="sample" id="sample-banner" hidden>
+    <p><strong>Sample data</strong><span class="sample-sep" aria-hidden="true"></span>Every record on this terminal is fictional. No real company, person, wallet, market or filing appears, and nothing is sent anywhere.</p>
+  </div>
+
+  <div class="connbar" id="connbar" hidden>
+    <p id="connbar-text"></p>
+  </div>
+</div>
+
+<main class="desk" id="main">
+  <section class="panel p-funnel" id="funnel" aria-labelledby="funnel-h">
+    <header class="ph">
+      <h2 id="funnel-h"><span class="ix" aria-hidden="true">01</span>The funnel</h2>
+      <p class="ph-meta" id="funnel-meta">—</p>
+    </header>
+    <div class="pb">
+      <ol class="stages" id="stages">
+        <li class="stage" data-stage="scanned">
+          <span class="st-label">Records scanned</span>
+          <span class="st-num" id="st-scanned">—</span>
+          <span class="st-sub" id="st-scanned-sub"></span>
+        </li>
+        <li class="stage stage-killed" data-stage="killed">
+          <span class="st-label">Killed as noise</span>
+          <span class="st-num"><span id="st-killed">—</span><span class="st-pct" id="st-killed-pct"></span></span>
+          <span class="st-sub" id="st-killed-sub"></span>
+        </li>
+        <li class="stage stage-kept" data-stage="kept">
+          <span class="st-label">Kept</span>
+          <span class="st-num" id="st-kept">—</span>
+          <span class="st-sub" id="st-kept-sub"></span>
+        </li>
+        <li class="stage stage-unit" data-stage="scored">
+          <span class="st-label">Candidates scored</span>
+          <span class="st-num" id="st-scored">—</span>
+          <span class="st-sub" id="st-scored-sub"></span>
+        </li>
+        <li class="stage" data-stage="passed">
+          <span class="st-label" id="st-passed-label">Passed the threshold</span>
+          <span class="st-num" id="st-passed">—</span>
+          <span class="st-sub" id="st-passed-sub"></span>
+        </li>
+        <li class="stage" data-stage="briefs">
+          <span class="st-label">Briefs sent</span>
+          <span class="st-num" id="st-briefs">—</span>
+          <span class="st-sub" id="st-briefs-sub"></span>
+        </li>
+      </ol>
+
+      <div class="flows">
+        <figure class="flow" id="flow-records">
+          <figcaption class="flow-cap"><span class="flow-title">Records</span><span class="flow-total" id="flow-records-total"></span></figcaption>
+          <div class="segbar" id="seg-records" aria-hidden="true"></div>
+          <ul class="legend" id="legend-records"></ul>
+        </figure>
+        <figure class="flow" id="flow-cands">
+          <figcaption class="flow-cap"><span class="flow-title">Candidates</span><span class="flow-total" id="flow-cands-total"></span></figcaption>
+          <div class="segbar" id="seg-cands" aria-hidden="true"></div>
+          <ul class="legend" id="legend-cands"></ul>
+        </figure>
+      </div>
+      <p class="flow-note">A candidate is an event, not a record: one per kept Form 4, one per kept congressional trade, one per cluster of whale fills. Each bar is its own whole.</p>
+
+      <div class="table-wrap">
+        <table class="grid src-table">
+          <caption class="vh">The funnel per source, for the chosen window</caption>
+          <thead>
+            <tr>
+              <th scope="col">Source</th>
+              <th scope="col" class="num">Scanned</th>
+              <th scope="col" class="num">Kept</th>
+              <th scope="col" class="num">Killed</th>
+              <th scope="col" class="num">Unreadable</th>
+              <th scope="col" class="num">Errors</th>
+              <th scope="col" class="num">Noise</th>
+              <th scope="col">Top kill reasons</th>
+              <th scope="col" class="num">History</th>
+            </tr>
+          </thead>
+          <tbody id="src-body"></tbody>
+        </table>
+      </div>
+      <p class="history-note" id="history-note"></p>
+    </div>
+  </section>
+
+  <section class="panel p-bots" id="bots" aria-labelledby="bots-h">
+    <header class="ph">
+      <h2 id="bots-h"><span class="ix" aria-hidden="true">02</span>The five bots</h2>
+      <p class="ph-meta" id="bots-meta">—</p>
+    </header>
+    <div class="pb">
+      <p class="bots-mode" id="bots-mode" hidden></p>
+      <ol class="botlist" id="botlist"></ol>
+    </div>
+  </section>
+
+  <section class="panel p-tape" id="tape" aria-labelledby="tape-h">
+    <header class="ph">
+      <h2 id="tape-h"><span class="ix" aria-hidden="true">03</span>Tape</h2>
+      <p class="ph-meta" id="tape-meta">every record scanned, kept and killed, newest first</p>
+    </header>
+    <div class="filters" role="group" aria-label="Filter the tape">
+      <label class="f-field">
+        <span class="f-label">Source</span>
+        <select id="tape-source">
+          <option value="">All sources</option>
+          <option value="form4">SEC Form 4</option>
+          <option value="house_ptr">House PTR</option>
+          <option value="senate_ptr">Senate PTR</option>
+          <option value="polymarket">Polymarket</option>
+        </select>
+      </label>
+      <fieldset class="f-verdict">
+        <legend class="f-label">Verdict</legend>
+        <div class="seg-control small">
+          <label><input type="radio" name="tape-verdict" value="" checked><span>All</span></label>
+          <label><input type="radio" name="tape-verdict" value="kept"><span>Kept</span></label>
+          <label><input type="radio" name="tape-verdict" value="killed"><span>Killed</span></label>
+          <label><input type="radio" name="tape-verdict" value="unreadable"><span>Unreadable</span></label>
+        </div>
+      </fieldset>
+      <label class="f-field f-search">
+        <span class="f-label">Filter</span>
+        <input type="search" id="tape-q" placeholder="name, ticker or reason" autocomplete="off" spellcheck="false">
+      </label>
+      <p class="f-count" id="tape-count"></p>
+    </div>
+    <div class="scroller" id="tape-scroll" tabindex="0" role="region" aria-label="Tape rows">
+      <table class="grid tape-table">
+        <caption class="vh">Tape: every scanned record, newest first, with its verdict</caption>
+        <thead>
+          <tr>
+            <th scope="col" class="c-seen">Seen</th>
+            <th scope="col" class="c-src">Source</th>
+            <th scope="col" class="c-who">Who</th>
+            <th scope="col" class="c-what">What</th>
+            <th scope="col" class="c-verdict">Verdict</th>
+            <th scope="col" class="c-reason">Reason</th>
+            <th scope="col" class="c-link"><span class="vh">Official record</span></th>
+          </tr>
+        </thead>
+        <tbody id="tape-body"></tbody>
+      </table>
+      <p class="empty" id="tape-empty" hidden></p>
+    </div>
+  </section>
+
+  <section class="panel p-signals" id="signals" aria-labelledby="signals-h">
+    <header class="ph">
+      <h2 id="signals-h"><span class="ix" aria-hidden="true">04</span>Signals</h2>
+      <p class="ph-meta" id="signals-meta">every candidate CONVERGENCE scored</p>
+    </header>
+    <div class="filters" role="group" aria-label="Filter the signals">
+      <label class="f-field">
+        <span class="f-label">Kind</span>
+        <select id="sig-kind">
+          <option value="">All kinds</option>
+          <option value="insider_buy">Insider buys</option>
+          <option value="congress_trade">Congress trades</option>
+          <option value="whale_cluster">Whale clusters</option>
+        </select>
+      </label>
+      <label class="f-field">
+        <span class="f-label">Fate</span>
+        <select id="sig-fate">
+          <option value="">Every fate</option>
+          <option value="briefed">Briefed</option>
+          <option value="passed">Passed, waiting for BRIEF</option>
+          <option value="killed">Killed</option>
+          <option value="suppressed">Held back as a repeat</option>
+          <option value="new">Not yet scored</option>
+        </select>
+      </label>
+      <label class="f-check"><input type="checkbox" id="sig-history"><span>Include history</span></label>
+      <p class="f-count" id="sig-count"></p>
+    </div>
+    <div class="scroller" id="sig-scroll" tabindex="0" role="region" aria-label="Signal rows">
+      <table class="grid sig-table">
+        <caption class="vh">Signals, newest first. Each candidate opens to its full reasoning.</caption>
+        <thead>
+          <tr>
+            <th scope="col" class="c-when">Published</th>
+            <th scope="col" class="c-score"><span class="vh">Score, 0 to 100, against the threshold</span><span class="sc-axis" id="sc-axis" aria-hidden="true"></span></th>
+            <th scope="col" class="c-fate">Fate</th>
+            <th scope="col" class="c-cand">Candidate</th>
+            <th scope="col" class="c-who">Who</th>
+            <th scope="col" class="c-size num">Size</th>
+          </tr>
+        </thead>
+        <tbody id="sig-body"></tbody>
+      </table>
+      <p class="empty" id="sig-empty" hidden></p>
+    </div>
+  </section>
+
+  <section class="panel p-briefs" id="briefs" aria-labelledby="briefs-h">
+    <header class="ph">
+      <h2 id="briefs-h"><span class="ix" aria-hidden="true">05</span>Briefs</h2>
+      <p class="ph-meta" id="briefs-meta">the five-line messages, exactly as sent</p>
+    </header>
+    <div class="scroller" id="briefs-scroll" tabindex="0" role="region" aria-label="Briefs, newest first">
+      <ol class="brieflist" id="brieflist"></ol>
+      <p class="empty" id="briefs-empty" hidden></p>
+    </div>
+  </section>
+
+  <section class="panel p-kills" id="kills" aria-labelledby="kills-h">
+    <header class="ph">
+      <h2 id="kills-h"><span class="ix" aria-hidden="true">06</span>Why things die</h2>
+      <p class="ph-meta" id="kills-meta">kill reasons across every source</p>
+    </header>
+    <div class="pb">
+      <table class="grid kill-table">
+        <caption class="kill-cap" id="kills-cap"></caption>
+        <thead>
+          <tr>
+            <th scope="col" class="num c-rank"><span class="vh">Rank</span></th>
+            <th scope="col">Reason</th>
+            <th scope="col" class="c-bar">Records</th>
+            <th scope="col" class="num">Share</th>
+          </tr>
+        </thead>
+        <tbody id="kill-body"></tbody>
+      </table>
+      <p class="empty" id="kills-empty" hidden></p>
+    </div>
+  </section>
+
+  <section class="panel p-lag" id="lag" aria-labelledby="lag-h">
+    <header class="ph">
+      <h2 id="lag-h"><span class="ix" aria-hidden="true">07</span>Disclosure lag</h2>
+      <p class="ph-meta">how fresh is this? days from trade to publication</p>
+    </header>
+    <div class="pb">
+      <p class="lag-law">The law allows members of Congress up to 45 days to disclose a trade; insiders must file a Form 4 within 2 business days.</p>
+      <ol class="laglist" id="laglist"></ol>
+      <p class="lag-foot" id="lag-foot"></p>
+    </div>
+  </section>
+
+  <section class="panel p-paper" id="paper" aria-labelledby="paper-h">
+    <header class="ph">
+      <h2 id="paper-h"><span class="ix" aria-hidden="true">08</span>Paper ledger</h2>
+      <p class="ph-meta" id="paper-meta">what a fixed stake on every brief would have done</p>
+    </header>
+    <div class="pb">
+      <p class="paper-rules" id="paper-rules"></p>
+      <div class="notice" id="paper-off" hidden></div>
+      <dl class="tiles" id="paper-tiles"></dl>
+      <div class="scroller scroller-short" id="paper-scroll" tabindex="0" role="region" aria-label="Paper positions">
+        <table class="grid paper-table">
+          <caption class="vh">Paper positions, newest first</caption>
+          <thead>
+            <tr>
+              <th scope="col" class="c-when">Alerted</th>
+              <th scope="col" class="c-pos">Position</th>
+              <th scope="col" class="c-status">Status</th>
+              <th scope="col" class="num">Entry</th>
+              <th scope="col" class="num">Last or exit</th>
+              <th scope="col" class="num">Return</th>
+              <th scope="col" class="num">SPY</th>
+              <th scope="col" class="num">Difference</th>
+            </tr>
+          </thead>
+          <tbody id="paper-body"></tbody>
+        </table>
+        <p class="empty" id="paper-empty" hidden></p>
+      </div>
+      <p class="paper-foot" id="paper-foot"></p>
+    </div>
+  </section>
+
+  <section class="panel p-whales" id="whales" aria-labelledby="whales-h">
+    <header class="ph">
+      <h2 id="whales-h"><span class="ix" aria-hidden="true">09</span>Whale list</h2>
+      <p class="ph-meta" id="whales-meta">the wallets WHALE TRACKER follows</p>
+    </header>
+    <div class="pb">
+      <p class="whale-rule" id="whale-rule"></p>
+      <div class="scroller scroller-short" id="whale-scroll" tabindex="0" role="region" aria-label="Tracked wallets">
+        <table class="grid whale-table">
+          <caption class="vh">Tracked wallets, in board order</caption>
+          <thead>
+            <tr>
+              <th scope="col" class="num c-rank">Rank</th>
+              <th scope="col">Wallet</th>
+              <th scope="col" class="num">Profit</th>
+              <th scope="col" class="num">Volume</th>
+            </tr>
+          </thead>
+          <tbody id="whale-body"></tbody>
+        </table>
+        <p class="empty" id="whales-empty" hidden></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel p-rubric" id="rubric" aria-labelledby="rubric-h">
+    <details class="rubric" id="rubric-details">
+      <summary class="ph rubric-summary">
+        <h2 id="rubric-h"><span class="ix" aria-hidden="true">10</span>How scoring works</h2>
+        <span class="ph-meta" id="rubric-meta">the rubric in effect</span>
+        <span class="rubric-toggle" aria-hidden="true"></span>
+      </summary>
+      <div class="pb rubric-body" id="rubric-body"></div>
+    </details>
+  </section>
+</main>
+
+<footer class="foot">
+  <p class="foot-version" id="foot-version">insiderdesk</p>
+  <ul class="foot-facts">
+    <li>Reads public records only.</li>
+    <li>Never places trades.</li>
+    <li>Scores are a transparent rubric, not a prediction or advice.</li>
+  </ul>
+</footer>
+
+<dialog class="detail" id="detail" aria-labelledby="detail-title">
+  <div class="dt-frame">
+    <header class="dt-head">
+      <div class="dt-heading">
+        <p class="dt-kicker" id="detail-kicker"></p>
+        <h2 class="dt-title" id="detail-title">Signal</h2>
+      </div>
+      <button type="button" class="dt-close" id="detail-close">Close <kbd>Esc</kbd></button>
+    </header>
+    <div class="dt-body" id="detail-body"></div>
+  </div>
+</dialog>
+
+<div class="vh" id="announcer" aria-live="polite"></div>
+</body>
 </html>

@@ -19,9 +19,12 @@ What is copied, what is computed, what is looked up and what is judged
 * **Judged here**, each explained where it is coded: which asset types and names mean "fund"
   (:data:`FUND_TYPES`, :data:`FUND_WORDS`); when a report counts as "seen to appear"
   (:meth:`CongressRadar._first_sight`); how long and how often a filer the roster cannot place is
-  asked about again (:data:`UNMATCHED_GRACE`, :meth:`CongressRadar._hold`); that requests for
-  reference data are spent only on rows that reach the minimum amount
-  (:meth:`CongressRadar._issuer`); that an amendment's repeat of a row is recognised whichever of
+  asked about again (:data:`UNMATCHED_GRACE`, :meth:`CongressRadar._hold`), and that a roster
+  answer it calls provisional (a sitting legislator whose new term is not published yet) waits in
+  the same way instead of turning the rows into "not a member"; that requests for reference data
+  are spent only on rows that reach the minimum amount (:meth:`CongressRadar._issuer`); that the
+  age limit for history is CONVERGENCE's, slack included (:meth:`CongressRadar._max_age`); that
+  an amendment's repeat of a row is recognised whichever of
   the two reports was read first (:meth:`CongressRadar._repeats_stored_row`); that committee seats
   and leadership count only for a legislator in office on the filing date.
 
@@ -76,6 +79,7 @@ from ..sources.ptr import (
 )
 from ..timeutil import days_between, eastern_to_utc_iso, iso, parse_date, parse_iso, to_eastern
 from .base import Bot, Check, Context
+from .convergence import DATE_PRECISION_SLACK_HOURS
 
 RosterLoader = Callable[[], Awaitable[Roster]]
 Resolver = Callable[[str], Awaitable[dict[str, Any] | None]]
@@ -324,6 +328,7 @@ class _Tally:
     history: int = 0
     failed: int = 0  # stored as a placeholder because the report could not be read
     unmatched: int = 0  # stored as a placeholder because the roster cannot place the filer yet
+    unconfirmed: int = 0  # stored as a placeholder because the roster's answer is provisional
     held: int = 0  # placeholders not read again in this pass (see CongressRadar._hold)
     left: int = 0  # beyond the per-pass cap
 
@@ -337,6 +342,10 @@ class _Tally:
             parts.append(f"{self.failed} could not be read (asked for again later)")
         if self.unmatched:
             parts.append(f"{self.unmatched} filed by someone the roster does not know yet")
+        if self.unconfirmed:
+            parts.append(
+                f"{self.unconfirmed} filed by a legislator whose current term the roster does not show yet"
+            )
         if self.held:
             parts.append(f"{self.held} not asked for again yet")
         if self.left:
@@ -519,10 +528,20 @@ class CongressRadar(Bot):
         known = {SRC_HOUSE: self.settings.house_poll_seconds, SRC_SENATE: self.settings.senate_poll_seconds}
         return float(known.get(source, min(known.values())))
 
-    def _max_age(self) -> timedelta | None:
-        """``ALERT_MAX_AGE_HOURS`` as a duration; ``None`` when the limit is switched off (0)."""
+    def _max_age(self, precision: str | None = None) -> timedelta | None:
+        """``ALERT_MAX_AGE_HOURS`` as a duration; ``None`` when the limit is switched off (0).
+
+        For a filing stamp that is only a date (``precision`` :data:`PRECISION_DATE`) the limit
+        gets CONVERGENCE's day of slack (``DATE_PRECISION_SLACK_HOURS``, imported from there), so
+        that the two agree: what this bot stores as live is not stale for CONVERGENCE, and what
+        it stores as history would be stale there too.
+        """
         hours = float(self.settings.alert_max_age_hours)
-        return timedelta(hours=hours) if hours > 0 else None
+        if hours <= 0:
+            return None
+        if precision == PRECISION_DATE:
+            hours += DATE_PRECISION_SLACK_HOURS
+        return timedelta(hours=hours)
 
     # -- the bot contract --------------------------------------------------------------------------
     def enabled(self) -> tuple[bool, str]:
@@ -616,7 +635,8 @@ class CongressRadar(Bot):
         return Check(
             "roster",
             True,
-            f"{congress}, {_plural(len(roster.members()), 'member')}, {age}, committee assignments {committees}",
+            f"{congress}, {_plural(len(roster.members()), 'member')}, {age}, "
+            f"committee assignments {committees}",
         )
 
     def _reference_check(self) -> Check:
@@ -813,7 +833,8 @@ class CongressRadar(Bot):
 
         ``published_at`` is the report's own stamp, else the listed filing date at 00:00 U.S.
         Eastern. History: not seen to appear, and no stamp or a stamp older than
-        ``ALERT_MAX_AGE_HOURS``.
+        ``ALERT_MAX_AGE_HOURS`` (plus CONVERGENCE's day of slack when the stamp is only a date,
+        see :meth:`_max_age`): the same age rule CONVERGENCE applies when it scores.
         """
         if report is not None and report.filed_at:
             published_at, precision = report.filed_at, report.filed_precision
@@ -823,7 +844,7 @@ class CongressRadar(Bot):
             precision = PRECISION_DATE
         filing_date = ref.filing_date if parse_date(ref.filing_date) else eastern_day(published_at)
         moment = parse_iso(published_at)
-        limit = self._max_age()
+        limit = self._max_age(precision)
         old = moment is None or (limit is not None and now - moment > limit)
         return _Stamp(
             published_at=published_at,
@@ -839,10 +860,11 @@ class CongressRadar(Bot):
 
         Two judgements that spare the chamber's site requests which cannot change anything:
 
-        * a report whose filer the roster could not place is read again only when the roster
-          snapshot is another one than the one that was asked (or the five days are over, to
-          close the case): the same snapshot gives the same answer. A snapshot that does not
-          say when it was taken cannot be told from the next one, so it is asked every pass;
+        * a report whose filer the roster could not place (or placed only provisionally) is read
+          again only when the roster snapshot is another one than the one that was asked (or
+          the five days are over, to close the case): the same snapshot gives the same answer.
+          A snapshot that does not say when it was taken cannot be told from the next one, so
+          it is asked every pass;
         * a report that failed is read again at the next poll, and after every further failure
           twice as long is waited, up to six hours.
 
@@ -870,7 +892,10 @@ class CongressRadar(Bot):
         filing_id, created = self.store.save_filing(filing)
         if filing.disposition == ERROR:
             run.stats.errors += 1
-            if "match" in filing.payload and filing.payload["match"] is not None:
+            match = filing.payload.get("match")
+            if isinstance(match, dict) and match.get("provisional"):
+                tally.unconfirmed += 1
+            elif match is not None:
                 tally.unmatched += 1
             else:
                 tally.failed += 1
@@ -907,6 +932,7 @@ class CongressRadar(Bot):
         roster = await self._roster_for(run)
         match = roster.match(ref, report)
         member = match.member if match.status not in (MATCH_UNKNOWN, MATCH_AMBIGUOUS) else None
+        unconfirmed = member is not None and _unconfirmed(match)
         key = (sid, ref.report_id)
         filing = self._filing(sid, ref, report, match, member, stamp)
 
@@ -923,15 +949,25 @@ class CongressRadar(Bot):
             filing.disposition, filing.kill_reason = KILLED, "ptr_no_transactions"
             return filing, []
         first_seen = parse_iso(stamp.first_seen_at) or run.now
-        if member is None and run.now - first_seen < UNMATCHED_GRACE:
-            # The roster may lag behind a swearing-in: keep the report open instead of deciding now.
+        if (member is None or unconfirmed) and run.now - first_seen < UNMATCHED_GRACE:
+            # The roster may lag behind a swearing-in or a new term: keep the report open instead
+            # of deciding now.
             self._asked[key] = roster.as_of
             filing.disposition = ERROR
-            filing.payload["error"] = (
-                f"the roster cannot say who filed this report ({match.status}): {match.how}. It is asked "
-                f"again when the roster changes, until {iso(first_seen + UNMATCHED_GRACE)}; after that "
-                "its rows are recorded as not filed by a member."
-            )
+            until = iso(first_seen + UNMATCHED_GRACE)
+            if member is None:
+                filing.payload["error"] = (
+                    f"the roster cannot say who filed this report ({match.status}): {match.how}. It is "
+                    f"asked again when the roster changes, until {until}; after that its rows are "
+                    "recorded as not filed by a member."
+                )
+            else:
+                filing.payload["error"] = (
+                    f"the roster lists {member.name} as serving but shows no term covering the filing "
+                    f"date yet ({match.status}, provisional): {match.how}. It is asked again when the "
+                    f"roster changes, until {until}; after that each row is judged on the terms the "
+                    "roster shows."
+                )
             return filing, []
         self._asked.pop(key, None)
 
@@ -995,7 +1031,7 @@ class CongressRadar(Bot):
                 "visible_at": stamp.visible_at,
                 "first_seen_at": stamp.first_seen_at,
                 "state_district": ref.state_district,
-                "match": {"status": match.status, "how": match.how} if match is not None else None,
+                "match": _match_record(match),
                 "warnings": list(report.warnings) if report is not None else [],
                 "amendment": ref.amendment,
                 "paper": bool(ref.paper or (report is not None and report.paper)),
@@ -1116,7 +1152,8 @@ class CongressRadar(Bot):
         stored = self.store.query(
             "SELECT f.source AS source, f.ext_id AS ext_id, f.payload AS payload, t.details AS details "
             "FROM transactions t JOIN filings f ON f.id = t.filing_id "
-            "WHERE t.source IN (?, ?) AND t.actor_id = ? AND t.ticker = ? AND t.tx_date = ? AND t.tx_code = ? "
+            "WHERE t.source IN (?, ?) AND t.actor_id = ? AND t.ticker = ? AND t.tx_date = ? "
+            "AND t.tx_code = ? "
             "AND t.owner IS ? AND t.amount_min IS ? AND t.amount_max IS ? "
             "AND NOT (f.source = ? AND f.ext_id = ?) ORDER BY f.id, t.seq",
             (
@@ -1271,7 +1308,8 @@ class CongressRadar(Bot):
         except Exception as exc:
             if held is None:
                 raise RosterUnavailable(
-                    f"the roster of legislators could not be loaded ({_error_text(exc)}), so no report can be judged"
+                    f"the roster of legislators could not be loaded ({_error_text(exc)}), "
+                    "so no report can be judged"
                 ) from exc
             self.log.warning(
                 "roster could not be loaded again (%s); the one in memory is used", _error_text(exc)
@@ -1336,7 +1374,8 @@ class CongressRadar(Bot):
             if run.reference_error is None:
                 run.reference_error = _error_text(exc)
                 self.log.warning(
-                    "reference lookup failed (%s); the industry of the tickers affected stays unknown for now",
+                    "reference lookup failed (%s); the industry of the tickers affected "
+                    "stays unknown for now",
                     run.reference_error,
                 )
             if isinstance(exc, (ImportError, ConfigurationError, HostBlocked)):
@@ -1388,6 +1427,25 @@ class CongressRadar(Bot):
             "is_fund": quote.is_fund,
             "instrument_type": quote.instrument_type,
         }
+
+
+def _unconfirmed(match: MemberMatch) -> bool:
+    """Whether the roster calls its answer provisional: it lists the legislator as serving but
+    publishes no term that covers the filing date yet (a new Congress or a new term not
+    published). Not part of the roster contract this bot was written against: read when the
+    roster's answer carries it, and False otherwise."""
+    return getattr(match, "provisional", False) is True
+
+
+def _match_record(match: MemberMatch | None) -> dict[str, Any] | None:
+    """The ``match`` block of a filing's payload: the roster's status and its own words, plus
+    ``provisional`` when the roster said its answer is not confirmed yet."""
+    if match is None:
+        return None
+    record: dict[str, Any] = {"status": match.status, "how": match.how}
+    if _unconfirmed(match):
+        record["provisional"] = True
+    return record
 
 
 def _says_amended(filing_status: object) -> bool:

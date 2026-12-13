@@ -339,7 +339,7 @@ fragment into `<div id="search-result">`; paging and sorting are done in the bro
 `headers/ViewSearch.GET.200.headers.txt`) sets one anonymous cookie,
 
 ```
-set-cookie: .AspNetCore.Antiforgery.irol_7OdSko=<value>; path=/; samesite=strict; httponly
+set-cookie: .AspNetCore.Antiforgery.irol_7OdSko=REDACTED; path=/; samesite=strict; httponly
 ```
 
 and returns two forms, each with a hidden `__RequestVerificationToken` (155 characters, the same
@@ -1572,3 +1572,88 @@ def parse_ptr_text(pages):
             cur["asset_raw"] = (cur["asset_raw"] + " " + " ".join(tokens)).strip()
     return rows
 ```
+
+## 12. Corrections found while implementing
+
+Added on 2026-12-13, when `src/insiderdesk/sources/house.py` and `src/insiderdesk/sources/house_pdf.py`
+were finished. Sections 0 to 11 and the appendices are left as the recon wrote them. Where they are
+wrong, silent or overtaken, this section says so and says what the code does.
+
+### 12.1 Corrections and gaps
+
+1. **Row start (Appendix A, section 4.9).** The reference parser starts a row only on a 9.0 pt line
+   with exactly one valid date in each date column. A row whose dates cannot be read would be glued
+   to the row above as more asset text, which merges two transactions. The module starts a row on a
+   9.0 pt line with any word in the type column or in either date column, and on a 9.0 pt line that
+   follows the labels of the row above. A cell that cannot be read becomes `None` with a warning
+   naming the row, the field and the raw text. A row that reaches the next one without its
+   filing-status label raises `HouseParseError`. On the 36 e-filed documents of 12.2 the module and
+   Appendix A give the same output, field for field.
+2. **The self-check.** The brief asks for an independent row count; the notes do not name one. The
+   module counts the filing-status label (small-caps key `F5 S5`) in the flat `Page.extract_text()`
+   of every page, with no columns, sizes or sections. The count equals the number of parsed rows in
+   36 of 36 e-filed documents. A mismatch raises `HouseParseError` naming both counts.
+3. **Names from the search (section 3.3, row `Name`: "Do not parse names from here").** Names still
+   come from the index whenever it lists the DocID. A document that the search lists before the
+   index has no other source of a name, so for that case only the link text is read as
+   `Last, Prefix. First Suffix.` without the dots the site adds. This reading gives back the four
+   name columns of the index for all 521 rows of the 2026 answer, and the rule holds for all 4,903
+   rows of the 2025 and 2026 indexes. A text outside the rule is shown as printed, with a log
+   warning; nothing is cut off a name.
+4. **Filing time without a signature date (section 4.1).** The rules cover an e-filed document with
+   and without `Last-Modified`, not one whose signature line cannot be read. The module then uses
+   the index filing date at 00:00 U.S. Eastern (precision `date`) and says so in a warning. The
+   signature date and the index date were equal in 36 of 36 documents. With `Last-Modified` but
+   neither date, the header is used (precision `minute`) with a warning that nothing checked it.
+5. **Date-only stamps.** The comment on `PtrReport.filed_at` in `src/insiderdesk/sources/ptr.py`
+   says midnight UTC. The brief, this module and the fallback in CONGRESS RADAR use 00:00 U.S.
+   Eastern expressed in UTC (`2026-12-03T05:00:00Z` for 3 December 2026).
+6. **Amounts (section 4.6).** `ptr.parse_amount` reads all eleven House amount strings correctly,
+   but it searches the text, so it would also accept an amount glued to other words. The module
+   first requires the whole cell to be one of the three verified shapes (a range, `Over` with or
+   without `Spouse/DC`, an exact amount). Anything else becomes `None` with a warning.
+7. **pdfplumber versions (section 10, point 23).** pdfplumber 0.11.11 needs Python 3.11 or later
+   (through pillow 13). On Python 3.10 the resolver installs pdfplumber 0.11.10 with pdfminer.six
+   20260107 and pillow 12.3.0. The two give byte-identical output (every row field, detail and
+   extra key) on 39 PDFs: the recon's 35 and the four of 12.2. The point stays open for other
+   versions; `tests/test_house_pdf.py` asserts the small-caps keys on a fixture.
+8. **Manners (section 1).** `Http.request` retries 429 and 5xx answers and follows redirects unless
+   told otherwise. `HouseClerk` sends every request with `retries=0` and `follow_redirects=False`.
+   HTTP 403, 407 and 429 pause the feed (15 minutes, then twice the last pause, at most a day, kept
+   in the store); a redirect is an error; a 5xx or a transport error is a failed poll.
+9. **What a refusal looks like (section 10, point 8).** Never observed, so only HTTP 403, 407 and
+   429 start the pause. Any other answer without the expected shape (an HTML page instead of the
+   result table, the ZIP or the PDF) is logged as a failed poll or raised as a parse error. Nothing
+   is retried at once, and the other list still answers.
+
+### 12.2 Evidence added at the end of the build
+
+- **Live check on 2026-12-13**, through the project's `Http` (at most one request per second, the
+  generic User-Agent): 7 requests, each answered as expected; no refusal, challenge or redirect.
+  - 09:55:36 UTC, the search POST with `FilingYear=2026`: 200, 247,777 bytes, the same SHA-256 as
+    `search/member_2026_all.html`, captured about 6 hours earlier.
+  - The index GET of `2026FD.zip` with `If-Modified-Since: Fri, 11 Dec 2026 14:09:30 GMT`: 304.
+  - The PTR GET of DocID 20038015: 200, byte-identical to `ptr/20038015.pdf`.
+  - 09:59:27 to 09:59:32 UTC, PTR GETs of four DocIDs that the search and the index listed but that
+    had not been examined, 200 each: 20034285 (17 pages, 139 rows, encrypted), 20033762 (15 pages,
+    121 rows, encrypted), 20037975 (1 page, 1 row) and 20037974 (2 pages, 5 rows).
+
+  The five documents parse with zero warnings and a label count equal to the row count. Their
+  `filed_at` is the `Last-Modified` instant at minute precision; its Eastern date equals the
+  signature date and the index filing date.
+- **Robustness on the recon's 35 PDFs** (Python 3.13, pdfplumber 0.11.11): 32 e-filed documents,
+  1,220 rows, zero warnings, 15 of 15 goldens equal; the three scans read as paper with one warning
+  each. 16.1 s in all, at most 2.46 s for one document (26 pages, 224 rows); peak traced memory
+  6.8 MB. Each e-filed PDF was also cut short at about 70 points (2,238 cuts): 2,173 cuts raised
+  `HouseParseError`, 65 gave the full result (they removed only bytes after `%%EOF`), none gave a
+  partial result.
+- **`Last-Modified` captured by the recon**, given to the parser with the 32 e-filed documents:
+  every `filed_at` is the header instant at minute precision with no warning, including DocIDs
+  20026489 and 20037958, whose GMT date is the day after the Eastern date.
+- **Against Appendix A**: on all 36 e-filed documents (1,486 rows) the module and the reference
+  parser give the same header fields and the same rows, field for field, and Appendix A gives no
+  warning.
+- **Row checks on all 39 PDFs** (dates in order, amount bounds in order, known codes) find only the
+  four source anomalies listed in section 4.9 (DocID 20035563 row 32, DocID 20035776 row 126,
+  DocID 20030977 rows 187 and 195), each printed as parsed, and nothing in the four new documents.
+  They are passed through unchanged, as section 4.9 asks.

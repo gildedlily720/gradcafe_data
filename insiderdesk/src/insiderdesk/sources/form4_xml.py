@@ -6,15 +6,17 @@ This module only parses. It fetches nothing and decides nothing: which rows live
 What is verified and what is not
 --------------------------------
 * The element names (``ownershipDocument``, ``nonDerivativeTransaction``, ``transactionCoding``,
-  ``aff10b5One``, ...) are written from the published ownership schema. No document could be fetched
-  from www.sec.gov while this module was written, so nothing here has been checked against a live
-  EDGAR response; the tests run against hand-written synthetic documents under
-  ``tests/fixtures/sec/form4/``.
+  ``aff10b5One``, ...) are written from the published ownership schema; no document could be fetched
+  from www.sec.gov while this module was written. The parser was afterwards run over 18 real EDGAR
+  ownership documents taken from public GitHub mirrors (``tests/fixtures/sec/real/``: schemas X0306
+  to X0609, bare XML and complete-submission text files). All of them parsed with the element shapes
+  assumed here, and their remarks showed the labelled-title form that ``role_title`` reads. The tests
+  in ``tests/test_form4_xml.py`` use hand-written synthetic documents (``tests/fixtures/sec/form4/``).
 * Because of that the parser is defensive: every optional element may be missing, a ``<value>``
   may be empty or replaced by a footnote reference, numbers may carry thousands separators, flags
   may be ``1/0`` or ``true/false``, and element names may sit in an XML namespace.
 * The ``<XML>`` wrapper of EDGAR's complete-submission text file is unwrapped when present. That
-  layout is also written from the published format, not from a captured file.
+  layout was written from the published format; 15 of the 18 real documents above use it.
 * The role and entity helpers classify free text typed by filers. They are judgement calls; each
   one lists the cases it was written for.
 
@@ -433,6 +435,7 @@ ROLE_ORDER: tuple[str, ...] = (
 #   coo        Chief Operating Officer | COO
 #   officer    Vice Chairman | Vice President | Senior Vice President, Sales | General Counsel | ""
 #              Deputy CEO | Former CEO | Assistant to the President | Office of the CEO
+#              Assistant to the President and CEO | Chief of Staff to the Chairman, President and CEO
 #              Chairman Emeritus | CEO-Elect            (not the holder)
 #              CEO, North America | President - Refining | President of Subsidiary | Division President
 #              President and CEO, Acme Division       (scoped to a unit: the scope covers both titles)
@@ -459,6 +462,11 @@ _NOT_THE_HOLDER = frozenset(
     "VICE DEPUTY ASSISTANT ASST ASSOCIATE FORMER FORMERLY EX RETIRED PAST TO OF "
     "DIVISION DIVISIONAL SEGMENT SUBSIDIARY REGIONAL REGION AREA MARKET ZONE COUNTRY BRAND UNIT".split()
 )
+# Of those, the prepositions also reach the offices listed right after the first one ("to the
+# Chairman, President and CEO"), while a modifier binds one word only ("Vice President and CFO" is a
+# CFO). Listed means separated by nothing but these tokens.
+_GOVERNING = frozenset({"TO", "OF"})
+_COORDINATION = frozenset({"AND", ",", "THE"})
 # The word just after the phrase says the office is not held now.
 _NOT_NOW = frozenset("EMERITUS EMERITA ELECT DESIGNATE DESIGNEE".split())
 # "of <these>" keeps the phrase at company level ("Chairman of the Board", "CEO of the General Partner").
@@ -480,6 +488,15 @@ _ANY_TITLE_WORD = re.compile(
     re.I,
 )
 MAX_TITLE_FROM_REMARKS = 80
+# Remarks that label the title, the way real filings do it (checked against two EDGAR documents in
+# tests/fixtures/sec/real): "Officer title: Chief Executive Officer. This Form 4 has been compiled ..."
+# and "Title: Senior Vice President of Quality and Enabling Functions". The label opens the remarks or
+# follows a boundary (". ", ": ", "; ", " - "), so "Security title: Common Stock" is not one. The
+# title runs to a semicolon, or to a period followed by a word that cannot continue a title:
+#   "Title: Sr. Vice President, Sales. Exhibit 24 ..." -> Sr. Vice President, Sales
+#   "Title: CEO. Exhibit 24 - Power of Attorney"     -> CEO
+_TITLE_LABEL = re.compile(r"(?:^|[.;:)\]]\s*|\s[-–]\s*)(?:officer(?:'s)?\s+)?title\s*:\s*", re.I)
+_TITLE_LABEL_STOP = re.compile(r";|\.(?:\s+(?P<word>[\w%]+)|\s*$)")
 
 
 def _title_clauses(text: str) -> list[str]:
@@ -496,7 +513,7 @@ def _title_clauses(text: str) -> list[str]:
 def _after_phrase(tokens: list[str]) -> str:
     """What follows a chief phrase: ``ok``, ``anchored`` (company level, stated), ``scoped``
     (a unit of the company) or ``not_now``."""
-    if not tokens or tokens[0] == "AND":
+    if not tokens:
         return "ok"
     if tokens[0] in {"OF", "FOR", "AT"}:
         qualifier = tokens[1 : tokens.index(",")] if "," in tokens else tokens[1:]
@@ -510,16 +527,26 @@ def _after_phrase(tokens: list[str]) -> str:
 
 
 def _clause_classes(clause: str) -> set[str]:
+    phrases = sorted(
+        (match.start(), match.end(), name)
+        for name, pattern in _CHIEF_PHRASES
+        for match in pattern.finditer(clause)
+    )
     found: list[tuple[int, str, str]] = []
-    for name, pattern in _CHIEF_PHRASES:
-        for match in pattern.finditer(clause):
-            before = clause[: match.start()].split()
-            while before and before[-1] == "THE":
-                before.pop()
-            if before and before[-1] in _NOT_THE_HOLDER:
-                continue
-            found.append((match.start(), name, _after_phrase(clause[match.end() :].split())))
-    found.sort()
+    governed_until = -1  # end of a phrase that a preposition gave to somebody else ("to the President")
+    for start, end, name in phrases:
+        if governed_until >= 0 and not set(clause[governed_until:start].split()) - _COORDINATION:
+            governed_until = end  # "Assistant to the President and CEO": "to" reaches the CEO as well
+            continue
+        governed_until = -1
+        before = clause[:start].split()
+        while before and before[-1] == "THE":
+            before.pop()
+        if before and before[-1] in _NOT_THE_HOLDER:
+            if before[-1] in _GOVERNING:
+                governed_until = end
+            continue
+        found.append((start, name, _after_phrase(clause[end:].split())))
     scoped_at_the_end = bool(found) and found[-1][2] == "scoped"  # "President and CEO, Acme Division"
     return {
         name
@@ -532,21 +559,54 @@ def _says_see_remarks(title: str | None) -> bool:
     return bool(title and _SEE_REMARKS.search(title))
 
 
+def _labelled_title(remarks: str) -> str | None:
+    """The title after a ``Title:`` / ``Officer title:`` label in the remarks, or None."""
+    text = _clean(remarks)
+    label = _TITLE_LABEL.search(text)
+    if label is None:
+        return None
+    rest = text[label.end() :]
+    end = len(rest)
+    for stop in _TITLE_LABEL_STOP.finditer(rest):
+        word = stop.group("word")
+        if word is None or word.upper() not in _TITLE_WORDS:
+            end = stop.start()
+            break
+    title = rest[:end].strip(" ,")
+    if not title or len(title) > MAX_TITLE_FROM_REMARKS or not re.search(r"[A-Za-z]", title):
+        return None
+    return title
+
+
+def _title_from_remarks(remarks: str) -> str | None:
+    """What the remarks give as the title of an owner whose title field points at them: a labelled
+    title, else the whole remarks when they are short and hold a title word, else None."""
+    labelled = _labelled_title(remarks)
+    if labelled is not None:
+        return labelled
+    text = _clean(remarks)
+    if text and len(text) <= MAX_TITLE_FROM_REMARKS and _ANY_TITLE_WORD.search(text):
+        return text
+    return None
+
+
 def role_class(owner: ReportingOwner, remarks: str = "") -> str:
     """The owner's highest role, one of :data:`ROLE_ORDER`.
 
-    An officer is classified from the officer title (and from ``remarks`` when the title says to
-    see the remarks); a blank or unrecognised title is ``officer``. Otherwise the relationship
-    boxes decide: ``director``, then ``ten_percent_owner``, then ``other``.
+    An officer is classified from the officer title; a blank or unrecognised title is ``officer``.
+    When the title says to see the remarks, a title labelled in the remarks is read on its own and
+    otherwise all of the remarks are read. Without the officer box the relationship boxes decide:
+    ``director``, then ``ten_percent_owner``, then ``other``.
     """
     if not owner.is_officer:
         if owner.is_director:
             return "director"
         return "ten_percent_owner" if owner.is_ten_percent_owner else "other"
     title = owner.officer_title or ""
-    text = _SEE_REMARKS.sub(" ", title) + " ; " + remarks if _says_see_remarks(title) else title
+    if _says_see_remarks(title):
+        title = _SEE_REMARKS.sub(" ", title) + " ; " + (_labelled_title(remarks) or remarks)
     classes: set[str] = set()
-    for clause in _title_clauses(text):
+    for clause in _title_clauses(title):
         classes |= _clause_classes(clause)
     return next((name for name in ROLE_ORDER if name in classes), "officer")
 
@@ -555,16 +615,14 @@ def role_title(owner: ReportingOwner, remarks: str = "") -> str:
     """A title a person can read: the officer title when there is one, else ``Director``,
     ``10% Owner`` (joined when several boxes are ticked), else the "other" text, else ``Insider``.
 
-    When the title only points at the remarks and ``remarks`` is given, short remarks that contain
-    a title word are returned instead (the filer put the title there); long or unrelated remarks
-    leave the title as filed.
+    When the title only points at the remarks and ``remarks`` is given, the title the remarks give
+    is returned instead: a labelled one (``Officer title: ...``), or short remarks that contain a
+    title word. Long unlabelled or unrelated remarks leave the title as filed.
     """
     title = _clean(owner.officer_title)
     if title:
-        text = _clean(remarks)
-        if _says_see_remarks(title) and text and len(text) <= MAX_TITLE_FROM_REMARKS:
-            if _ANY_TITLE_WORD.search(text):
-                return text
+        if _says_see_remarks(title):
+            return _title_from_remarks(remarks) or title
         return title
     boxes = [
         label
@@ -591,8 +649,9 @@ def best_role(doc: Form4Doc) -> tuple[str, ReportingOwner]:
 #   entity: EXAMPLE CAPITAL PARTNERS LP | Example Ventures Fund II, L.P. | EXAMPLE HOLDINGS LLC
 #           DOE FAMILY TRUST | EXAMPLE & CO | EXAMPLE AG | Example S.A. | EXAMPLE CORP /DE/
 #   person: DOE JANE Q | TRUSTY JOHN | BANKS TYRA | BANK JANE Q | DE SA JOAO
-# Known limit: a person typed first-name-first whose surname is one of the words ("Jane Bank")
-# reads as an entity.
+# Known limits: a person typed first-name-first whose surname is one of the words ("Jane Bank")
+# reads as an entity, and an entity whose name holds none of them ("EXAMPLE STANLEY") reads as a
+# person.
 _ENTITY_WORDS = frozenset(
     "LLC LLP LLLP LP INC INCORPORATED CORP CORPORATION LTD LIMITED PLC GMBH SARL TRUST FUND FUNDS PARTNERS "
     "PARTNERSHIP CAPITAL HOLDINGS HOLDING MANAGEMENT ADVISORS ADVISERS ASSOCIATES GROUP FOUNDATION "

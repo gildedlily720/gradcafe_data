@@ -23,8 +23,9 @@ What is verified and what is not: the transaction codes and the meaning of the 1
 written from the Form 4 general instructions; the wording filers use in footnotes is not
 standardised, so rules d and e read free text with the patterns collected under "Text patterns"
 below. Those patterns are judgement calls. They were written against invented sentences in the
-style of real footnotes, not against a corpus of filings. Every number this module produces is
-copied from the document or computed from it.
+style of real footnotes and then run over the footnotes and remarks of the 18 real EDGAR ownership
+documents under tests/fixtures/sec/real (none was misread); that is a spot check, not a corpus.
+Every number this module produces is copied from the document or computed from it.
 """
 
 from __future__ import annotations
@@ -205,6 +206,8 @@ def purchase_signature(owner_cik: str, row: Form4Row | Mapping[str, Any]) -> Pur
 #   Purchased through the directed share program.           |   ESPP. (describes the holding)
 #   Acquired upon conversion of Series A Preferred Stock.   | The purchase price equals the public
 #   Acquired in a privately negotiated transaction.         |   offering price. (a price, not a venue)
+#   Purchased in the Issuer's at-the-market offering.       | Purchased in the open market following
+#                                                           |   the Issuer's at-the-market offering.
 #
 # What blocks a statement (the sentence is then only a mention):
 #   * a negation anywhere before the plan or venue: not, no, never, neither, nor, none, non-,
@@ -217,7 +220,9 @@ def purchase_signature(owner_cik: str, row: Form4Row | Mapping[str, Any]) -> Pur
 #   * for rule e, anything between the action and the venue that starts another clause (but,
 #     while, ", and"), names a market (market, exchange, Nasdaq, NYSE) or is about how the purchase
 #     was paid for (with, using, loan, borrowed, proceeds); and a venue word that is really a
-#     price or a date ("offering price", "exercise price", "conversion date").
+#     price or a date ("offering price", "exercise price", "conversion date"). An "offering
+#     circular" or "offering memorandum" is not excluded: a purchase made pursuant to one is a
+#     purchase in that offering.
 #
 # Three further guards on rule e:
 #   * A row whose footnotes (or the remarks) say "open market" without negating it is never killed
@@ -301,7 +306,7 @@ _NOT_FILLER = (
     "acquired|bought|sold|addition|to|at|by|for|as|if|because|although|though|outside|versus|other|rather|"
     "instead"
 )
-_NOT_A_VENUE = re.compile(r"\s+(?:prices?|period|dates?|circular|memorandum)\b")  # "offering price"
+_NOT_A_VENUE = re.compile(r"\s+(?:prices?|period|dates?)\b")  # "offering price", "exercise date"
 VENUE_LINK_REACH = 160  # characters between the linking word and the venue
 VENUE_ACTION_REACH = 200  # characters between the action word and the linking word
 
@@ -325,11 +330,14 @@ def _venue(words: str, links: str, max_filler: int, hints: bool) -> _Venue:
 
 
 _VENUES: tuple[_Venue, ...] = (
-    # underwritten / registered / public / follow-on / rights offerings, IPOs, placements, PIPEs
+    # underwritten / registered / public / follow-on / rights / at-the-market offerings, IPOs,
+    # placements, PIPEs. "at-the-market" is matched as part of the venue so that its "market" is not
+    # read as the open market. Here and below, plurals read like the singular ("PIPE transactions").
     _venue(
-        r"offerings?|ipo|private placements?|pipe (?:transaction|financing|investment|offering)|"
-        r"private investment in public equity|registered direct|directed share (?:program|offering)|"
-        r"reserved share program|tender offer",
+        r"at[- ]the[- ]market (?:offerings?|programs?)|atm (?:offerings?|programs?)|"
+        r"offerings?|ipos?|private placements?|pipe (?:transactions?|financings?|investments?|offerings?)|"
+        r"private investment in public equity|registered direct|directed share (?:programs?|offerings?)|"
+        r"reserved share programs?|tender offers?",
         f"{_IN_OR_THROUGH}|{_IS_A}",
         8,
         True,
@@ -353,16 +361,17 @@ _VENUES: tuple[_Venue, ...] = (
     ),
     # dividend reinvestment, employee and retirement plans
     _venue(
-        r"dividend reinvestment|reinvest(?:ed|ment of) dividends?|drip|employee (?:stock|share) purchase plan|"
-        r"espp|(?:stock|share) purchase plan|401\s*\(?k\)?|esop|employee stock ownership plan|"
-        r"profit[- ]sharing plan|savings plan|deferred compensation plan|(?:company|employer) stock fund",
+        r"dividend reinvestment|reinvest(?:ed|ment of) dividends?|drip|"
+        r"employee (?:stock|share) purchase plans?|espp|(?:stock|share) purchase plans?|401\s*\(?k\)?|"
+        r"esop|employee stock ownership plans?|profit[- ]sharing plans?|savings plans?|"
+        r"deferred compensation plans?|(?:company|employer) stock funds?",
         f"{_IN_OR_THROUGH}|by|with|for",
         8,
         True,
     ),
     # "acquired upon conversion of ...", "purchased upon exercise of ..."
     _venue(
-        r"conversion|exercise",
+        r"conversions?|exercises?",
         "upon|on|through|by|pursuant to|in connection with|as a result of",
         4,
         False,
@@ -604,17 +613,33 @@ def _line(row: Form4Row) -> tuple[str, str | None, str]:
     return (" ".join(row.security_title.lower().split()), row.ownership, nature)
 
 
+def _net_change(rows: Iterable[Form4Row], kept_seqs: set[int]) -> float | None:
+    """Shares the rows added (acquired, +) or removed (disposed, -); None when a row lacks its share
+    count or its side. A kept purchase without an acquired/disposed code counts as acquired, as it
+    does for ``direction``."""
+    total = 0.0
+    for row in rows:
+        side = row.acquired_disposed or ("A" if row.seq in kept_seqs else None)
+        if row.shares is None or side is None:
+            return None
+        total += row.shares if side == "A" else -row.shares
+    return total
+
+
 def _holding_change(doc: Form4Doc, kept: list[Form4Row]) -> tuple[float | None, float | None, bool]:
     """``(shares_after, holding_increase_pct, new_position)`` for the ownership line that carries
     the most purchased dollars.
 
     ``before`` is what the line held before its first kept row: that row's amount owned afterwards
-    minus its shares. Some filers print the final total on every row instead of a running
-    balance; when every transaction row of the line shows the same amount, ``before`` is that
-    amount minus all the shares bought on the line. The percentage is the shares bought over
-    ``before``. With nothing held before, it is a new position only when the document shows no
-    other non-derivative shares (no holding line, no other transaction line with shares left). A
-    missing amount means unknown: no percentage and no new-position claim.
+    minus its shares. Some filers print the closing balance on every row instead of a running
+    balance (a running balance never repeats across rows that move shares); when every transaction
+    row of the line shows the same amount, ``before`` is that amount with every change from the
+    first kept row on undone, sales and grants included (for a single row both readings agree). The
+    percentage is the shares bought on the line over ``before``. With nothing held before, it is a
+    new position only when the document shows no other non-derivative shares (no holding line, no
+    other transaction line with shares left). A missing amount, or a repeated balance that cannot
+    be undone because a row lacks its share count or side, means unknown: no percentage and no
+    new-position claim.
     """
     lines: dict[tuple[str, str | None, str], list[Form4Row]] = {}
     for row in kept:
@@ -625,8 +650,12 @@ def _holding_change(doc: Form4Doc, kept: list[Form4Row]) -> tuple[float | None, 
         return after, None, False
     bought = sum(r.shares or 0.0 for r in rows)
     on_line = [r for r in doc.rows if r.table == TABLE_NON_DERIVATIVE and _line(r) == key]
-    if len(rows) > 1 and all(r.shares_after == after for r in on_line):
-        before = after - bought
+    if all(r.shares_after == after for r in on_line):
+        start = next(i for i, r in enumerate(on_line) if r.seq == first.seq)
+        changed = _net_change(on_line[start:], {r.seq for r in kept})
+        if changed is None:
+            return after, None, False
+        before = after - changed
     else:
         before = first.shares_after - (first.shares or 0.0)
     if before > 1e-6:

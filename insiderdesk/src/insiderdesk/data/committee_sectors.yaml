@@ -1,0 +1,771 @@
+# Committee -> sector map used by insiderdesk.sources.legislators.Roster.committee_match.
+#
+# What this file claims, and on what it rests
+# -------------------------------------------
+# Each entry says which sectors (keys of insiderdesk.sectors.SECTORS) a committee or subcommittee
+# has legislative jurisdiction over, with one sentence per sector resting on the official text named
+# in `source` (and `clause`). Those sentences are shown to the user as the "why" of a committee
+# match, so they quote or closely paraphrase the text; where a sentence adds a judgement (for
+# example limiting a sector to some SIC codes) it says so.
+#
+# Rules applied (judgements, documented in docs/sources/legislators.md):
+# - Conservative. A sector is listed only when the text names that industry, its products or its
+#   regulator. Nothing is stretched: Judiciary is not "technology", Veterans' Affairs is not
+#   "healthcare", Homeland Security is not "transportation".
+# - Committees whose power reaches every sector (spending, tax, budget, the House floor, oversight of
+#   all of government) are `level: broad` with no sector list and one `why` sentence.
+# - Committees with no clear industry jurisdiction are not entries: they are listed under `unmapped`
+#   at the end, each with the reason.
+# - `sic:` limits a sector to some SIC ranges when the text covers only part of a sector (for
+#   example "commodity exchanges" is not all of finance). A trade in an issuer outside those ranges
+#   is not covered by that entry.
+# - Subcommittees are listed only where the text read gives them a narrower industry jurisdiction
+#   than the full committee. In the committee file of 2026-12-13 all 2,572 subcommittee seats
+#   belonged to members of the full committee, so an unlisted subcommittee loses nothing.
+#
+# Codes are the `thomas_id` codes of committees-current.json (unitedstates/congress-legislators);
+# a subcommittee's code is its parent's code followed by its two-digit id. `name` is the name the
+# roster displays: the committee's name, or "<committee name>, Subcommittee on <name>".
+#
+# Format (validated by legislators.parse_committee_map; unknown keys and duplicate codes are errors):
+#   version: 1
+#   documents: {key: {title, url, read: YYYY-MM-DD or null, note}}
+#   committees: [{code, name, level: specific|broad, source: <document key>, clause,
+#                 sectors: {sector: "sentence" | {why: "sentence", sic: ["NNNN" | "NNNN-NNNN", ...]}},
+#                 why: "sentence" (broad entries without sectors only)}]
+#   unmapped: {code: "reason"}
+
+version: 1
+
+documents:
+  house_rule_x:
+    title: Rules of the House of Representatives, 119th Congress, Rule X clause 1 (standing committees and their legislative jurisdictions)
+    url: https://rules.house.gov/sites/evo-subsites/rules.house.gov/files/documents/houserules119thupdated.pdf
+    read: 2026-12-13
+    note: Clause 1 paragraphs (a) to (t) were read in full from the PDF fetched on 2026-12-13.
+  senate_rule_xxv:
+    title: Standing Rules of the Senate, Rule XXV paragraph 1 (standing committees)
+    url: https://www.rules.senate.gov/rules-of-the-senate
+    read: 2026-12-13
+    note: The web page renders the paragraph letters as an ordered list, so the letters (a) to (p) used in `clause` follow the list order (a Agriculture ... p Veterans' Affairs); the committee names were read from the text itself.
+  house_appropriations_subcommittees:
+    title: House Committee on Appropriations, Subcommittee Jurisdiction, 119th Congress (approved January 23, 2025)
+    url: https://appropriations.house.gov/sites/evo-subsites/republicans-appropriations.house.gov/files/evo-media-document/119th-hac-jurisdiction-2026-compressed.pdf
+    read: 2026-12-13
+  senate_appropriations:
+    title: Senate Committee on Appropriations, Committee Jurisdiction page
+    url: https://www.appropriations.senate.gov/about/jurisdiction
+    read: 2026-12-13
+    note: The page names the twelve subcommittees but does not list the agencies each one funds; entries resting on it read the departments from the subcommittee names only.
+  house_armed_services_rules:
+    title: Rules of the House Committee on Armed Services, 119th Congress, Rule 4 (subcommittee jurisdiction)
+    url: https://armedservices.house.gov/uploadedfiles/hasc_rules_-_119th_congress_-_final_-_updated_post_org_mtg_2.11.25.pdf
+    read: 2026-12-13
+  senate_armed_services_subcommittees:
+    title: Senate Committee on Armed Services, Subcommittees page (responsibilities of each subcommittee)
+    url: https://www.armed-services.senate.gov/subcommittees
+    read: 2026-12-13
+    note: The page is headed "118th Congress subcommittees" but lists the current chairs and members; the responsibilities were read as published.
+  energy_commerce_health:
+    title: House Energy and Commerce Committee, Subcommittee on Health page
+    url: https://energycommerce.house.gov/issues/issue/?IssueID=74
+    read: 2026-12-13
+  energy_commerce_energy:
+    title: House Energy and Commerce Committee, Subcommittee on Energy page
+    url: https://energycommerce.house.gov/issues/issue/?IssueID=10177
+    read: 2026-12-13
+  energy_commerce_communications:
+    title: House Energy and Commerce Committee, Subcommittee on Communications and Technology page
+    url: https://energycommerce.house.gov/issues/issue/?IssueID=73
+    read: 2026-12-13
+  energy_commerce_commerce:
+    title: House Energy and Commerce Committee, Subcommittee on Commerce, Manufacturing, and Trade page
+    url: https://energycommerce.house.gov/issues/issue/?IssueID=14891
+    read: 2026-12-13
+  energy_commerce_environment:
+    title: House Energy and Commerce Committee, Subcommittee on Environment page
+    url: https://energycommerce.house.gov/issues/issue/?IssueID=14890
+    read: 2026-12-13
+  ways_and_means_subcommittees:
+    title: House Committee on Ways and Means, Subcommittees page
+    url: https://waysandmeans.house.gov/subcommittees/
+    read: 2026-12-13
+  finance_subcommittees:
+    title: Senate Committee on Finance, Subcommittees page
+    url: https://www.finance.senate.gov/about/subcommittees/
+    read: 2026-12-13
+    note: The page names the six subcommittees of the 119th Congress without describing their jurisdiction.
+  help_subcommittees:
+    title: Senate Committee on Health, Education, Labor, and Pensions, Subcommittees page
+    url: https://www.help.senate.gov/about/subcommittees
+    read: 2026-12-13
+  commerce_subcommittees:
+    title: Senate Committee on Commerce, Science, and Transportation, Subcommittees page
+    url: https://www.commerce.senate.gov/about/commerce-subcommittees/
+    read: 2026-12-13
+  transportation_aviation:
+    title: House Transportation and Infrastructure Committee, Subcommittee on Aviation page
+    url: https://transportation.house.gov/subcommittees/subcommittee/?ID=107417
+    read: 2026-12-13
+  transportation_coast_guard:
+    title: House Transportation and Infrastructure Committee, Subcommittee on Coast Guard and Maritime Transportation page
+    url: https://transportation.house.gov/subcommittees/subcommittee/?ID=107418
+    read: 2026-12-13
+  transportation_highways:
+    title: House Transportation and Infrastructure Committee, Subcommittee on Highways and Transit page
+    url: https://transportation.house.gov/subcommittees/subcommittee/?ID=107420
+    read: 2026-12-13
+  transportation_railroads:
+    title: House Transportation and Infrastructure Committee, Subcommittee on Railroads, Pipelines, and Hazardous Materials page
+    url: https://transportation.house.gov/subcommittees/subcommittee/?ID=107421
+    read: 2026-12-13
+  natural_resources_energy:
+    title: House Natural Resources Committee, Subcommittee on Energy and Mineral Resources page
+    url: https://naturalresources.house.gov/issues/issue/?IssueID=5062
+    read: 2026-12-13
+
+committees:
+  # --- House standing committees (Rule X, clause 1) ------------------------------------------------
+  - code: HSAG
+    name: House Committee on Agriculture
+    level: specific
+    source: house_rule_x
+    clause: Rule X, clause 1(a)
+    sectors:
+      agriculture_food: Rule X clause 1(a) gives it agriculture generally, agricultural production and marketing and the stabilization of prices of agricultural products, the animal and dairy industries, and the inspection of livestock, poultry, meat products and seafood.
+      financials:
+        why: Rule X clause 1(a)(9) gives it commodity exchanges, so it is counted for commodity futures brokers and exchanges (SIC 6221 and 6231) and for no other part of finance.
+        sic: ["6221", "6231"]
+      materials:
+        why: Rule X clause 1(a)(3) gives it agricultural and industrial chemistry; it is counted for agricultural chemicals only (SIC 2870-2879, fertilizers and pesticides), a judgement that keeps the rest of the chemical industry out.
+        sic: ["2870-2879"]
+
+  - code: HSAP
+    name: House Committee on Appropriations
+    level: broad
+    source: house_rule_x
+    clause: Rule X, clause 1(b)
+    why: Rule X clause 1(b) gives it the appropriation of the revenue for the support of the Government, which reaches every sector the Government buys from or funds.
+
+  - code: HSAS
+    name: House Committee on Armed Services
+    level: specific
+    source: house_rule_x
+    clause: Rule X, clause 1(c)
+    sectors:
+      defense: Rule X clause 1(c) gives it the common defense generally, the Department of Defense generally, and scientific research and development in support of the armed services.
+
+  - code: HSBU
+    name: House Committee on the Budget
+    level: broad
+    source: house_rule_x
+    clause: Rule X, clause 1(d)
+    why: Rule X clause 1(d) gives it the concurrent resolutions on the budget and the budget process generally, which set the spending and revenue totals for every sector.
+
+  - code: HSED
+    name: House Committee on Education and Workforce
+    level: specific
+    source: house_rule_x
+    clause: Rule X, clause 1(e)
+    sectors:
+      services:
+        why: Rule X clause 1(e) gives it education generally and the Department of Education; it is counted for education services only (SIC 8200-8299), because its labor jurisdiction applies to every employer and names no industry.
+        sic: ["8200-8299"]
+
+  - code: HSIF
+    name: House Committee on Energy and Commerce
+    level: specific
+    source: house_rule_x
+    clause: Rule X, clause 1(f)
+    sectors:
+      healthcare: Rule X clause 1(f) gives it biomedical research and development, health and health facilities, and public health and quarantine.
+      energy: Rule X clause 1(f)(6) gives it the exploration, production, storage, supply, marketing, pricing and regulation of energy resources, including all fossil fuels.
+      utilities: Rule X clause 1(f) gives it the generation and marketing of power, the reliability, interstate transmission of and ratemaking for all power, and the regulation of the domestic nuclear energy industry.
+      telecom_media: Rule X clause 1(f)(14) gives it the regulation of interstate and foreign communications.
+
+  - code: HSBA
+    name: House Committee on Financial Services
+    level: specific
+    source: house_rule_x
+    clause: Rule X, clause 1(h)
+    sectors:
+      financials: Rule X clause 1(h) gives it banks and banking including deposit insurance and Federal monetary policy, insurance generally, and securities and exchanges.
+      real_estate: Rule X clause 1(h) gives it public and private housing and urban development.
+
+  - code: HSGO
+    name: House Committee on Oversight and Government Reform
+    level: broad
+    source: house_rule_x
+    clause: Rule X, clause 1(n)
+    why: Rule X clause 1(n) gives it the overall economy, efficiency and management of government operations and activities, including Federal procurement, across every agency and so every sector that deals with them.
+
+  - code: HSII
+    name: House Committee on Natural Resources
+    level: specific
+    source: house_rule_x
+    clause: Rule X, clause 1(m)
+    sectors:
+      energy:
+        why: Rule X clause 1(m) gives it the mineral resources of public lands, mining interests generally, petroleum conservation on public lands and the Trans-Alaska Oil Pipeline; it is counted for coal, oil and gas producers and pipelines (SIC 1200-1399, 4600-4619, 4922-4923), not refiners.
+        sic: ["1200-1399", "4600-4619", "4922-4923"]
+      materials:
+        why: Rule X clause 1(m) gives it mineral land laws and claims, mineral resources of public lands and mining interests generally; it is counted for metal and non-metallic mining (SIC 1000-1099, 1400-1499) only.
+        sic: ["1000-1099", "1400-1499"]
+
+  - code: HSRU
+    name: House Committee on Rules
+    level: broad
+    source: house_rule_x
+    clause: Rule X, clause 1(o)
+    why: Rule X clause 1(o) gives it the rules and the order of business of the House, so it decides how every bill, whatever its sector, reaches the floor.
+
+  - code: HSSY
+    name: House Committee on Science, Space, and Technology
+    level: specific
+    source: house_rule_x
+    clause: Rule X, clause 1(p)
+    sectors:
+      defense:
+        why: Rule X clause 1(p) gives it astronautical research and development, the National Aeronautics and Space Administration and outer space; it is counted for guided missile and space vehicle makers (SIC 3760-3769) only.
+        sic: ["3760-3769"]
+
+  - code: HSPW
+    name: House Committee on Transportation and Infrastructure
+    level: specific
+    source: house_rule_x
+    clause: Rule X, clause 1(r)
+    sectors:
+      transportation: Rule X clause 1(r)(20) gives it transportation, including civil aviation, railroads, water transportation, transportation safety, transportation infrastructure and transportation labor.
+      industrials:
+        why: Rule X clause 1(r) gives it the construction and maintenance of roads and public works for the benefit of navigation, including bridges and dams; it is counted for heavy construction contractors (SIC 1600-1699) only.
+        sic: ["1600-1699"]
+
+  - code: HSWM
+    name: House Committee on Ways and Means
+    level: broad
+    source: house_rule_x
+    clause: Rule X, clause 1(t)
+    why: Rule X clause 1(t) gives it revenue measures generally, customs revenue and reciprocal trade agreements, which reach every sector through taxes and tariffs.
+
+  # --- House subcommittees with a narrower industry jurisdiction ---------------------------------
+  - code: HSAP01
+    name: House Committee on Appropriations, Subcommittee on Agriculture, Rural Development, Food and Drug Administration, and Related Agencies
+    level: specific
+    source: house_appropriations_subcommittees
+    clause: Subcommittee on Agriculture, Rural Development, Food and Drug Administration, and Related Agencies
+    sectors:
+      agriculture_food: It funds the Department of Agriculture (except the Forest Service).
+      healthcare: It funds the Food and Drug Administration (HHS), the regulator of drugs, biologics and medical devices.
+      financials:
+        why: It funds the Commodity Futures Trading Commission, counted for commodity futures brokers and exchanges (SIC 6221 and 6231) only.
+        sic: ["6221", "6231"]
+
+  - code: HSAP19
+    name: House Committee on Appropriations, Subcommittee on Commerce, Justice, Science, and Related Agencies
+    level: specific
+    source: house_appropriations_subcommittees
+    clause: Subcommittee on Commerce, Justice, Science, and Related Agencies
+    sectors:
+      defense:
+        why: It funds the National Aeronautics and Space Administration, counted for guided missile and space vehicle makers (SIC 3760-3769) only.
+        sic: ["3760-3769"]
+
+  - code: HSAP02
+    name: House Committee on Appropriations, Subcommittee on Defense
+    level: specific
+    source: house_appropriations_subcommittees
+    clause: Subcommittee on Defense
+    sectors:
+      defense: It funds the military departments of the Army, Navy (including Marine Corps) and Air Force (including Space Force), the Office of the Secretary of Defense and the defense agencies.
+
+  - code: HSAP10
+    name: House Committee on Appropriations, Subcommittee on Energy and Water Development and Related Agencies
+    level: specific
+    source: house_appropriations_subcommittees
+    clause: Subcommittee on Energy and Water Development and Related Agencies
+    sectors:
+      energy: It funds the Department of Energy, including the Federal Energy Regulatory Commission.
+      utilities: It funds the federal power marketing administrations (Bonneville, Southeastern, Western Area and Southwestern), the Federal Energy Regulatory Commission and the Nuclear Regulatory Commission.
+
+  - code: HSAP23
+    name: House Committee on Appropriations, Subcommittee on Financial Services and General Government
+    level: specific
+    source: house_appropriations_subcommittees
+    clause: Subcommittee on Financial Services and General Government
+    sectors:
+      financials: It funds the Department of the Treasury and the Securities and Exchange Commission.
+      telecom_media: It funds the Federal Communications Commission.
+
+  - code: HSAP07
+    name: House Committee on Appropriations, Subcommittee on Labor, Health and Human Services, Education, and Related Agencies
+    level: specific
+    source: house_appropriations_subcommittees
+    clause: Subcommittee on Labor, Health and Human Services, Education, and Related Agencies
+    sectors:
+      healthcare: It funds the Department of Health and Human Services, except the Food and Drug Administration, the Indian Health Service and two environmental health accounts.
+      services:
+        why: It funds the Department of Education, counted for education services (SIC 8200-8299) only.
+        sic: ["8200-8299"]
+
+  - code: HSAP20
+    name: House Committee on Appropriations, Subcommittee on Transportation, Housing and Urban Development, and Related Agencies
+    level: specific
+    source: house_appropriations_subcommittees
+    clause: Subcommittee on Transportation, and Housing and Urban Development, and Related Agencies
+    sectors:
+      transportation: It funds the Department of Transportation, the Federal Maritime Commission, the Surface Transportation Board and the National Transportation Safety Board.
+      real_estate: It funds the Department of Housing and Urban Development.
+
+  - code: HSAS25
+    name: House Committee on Armed Services, Subcommittee on Tactical Air and Land Forces
+    level: specific
+    source: house_armed_services_rules
+    clause: Rule 4, Subcommittee on Tactical Air and Land Forces
+    sectors:
+      defense: Committee Rule 4 gives it the Army, Marine Corps, Air Force and Navy programs and accounts for aircraft, helicopters, ground equipment, missiles, air-launched weapons and ammunition.
+
+  - code: HSAS28
+    name: House Committee on Armed Services, Subcommittee on Seapower and Projection Forces
+    level: specific
+    source: house_armed_services_rules
+    clause: Rule 4, Subcommittee on Seapower and Projection Forces
+    sectors:
+      defense: Committee Rule 4 gives it the Navy and Marine Corps acquisition programs for shipbuilding, ship- and submarine-launched weapons and aircraft, and the Air Force bomber, tanker and airlift aircraft programs.
+
+  - code: HSAS29
+    name: House Committee on Armed Services, Subcommittee on Strategic Forces
+    level: specific
+    source: house_armed_services_rules
+    clause: Rule 4, Subcommittee on Strategic Forces
+    sectors:
+      defense: Committee Rule 4 gives it the Department of Defense programs and accounts for nuclear weapons, strategic missiles, space systems and missile defense.
+
+  - code: HSAS35
+    name: House Committee on Armed Services, Subcommittee on Cyber, Information Technologies, and Innovation
+    level: specific
+    source: house_armed_services_rules
+    clause: Rule 4, Subcommittee on Cyber, Information Technologies, and Innovation
+    sectors:
+      defense: Committee Rule 4 gives it the Department of Defense programs and accounts for science and technology, including defense-wide research, development, testing and evaluation.
+      technology:
+        why: Committee Rule 4 gives it Department of Defense policy on the acquisition of computer software and its programs for artificial intelligence, cyber security and information technology; it is counted for software and computer services (SIC 7370-7379) only.
+        sic: ["7370-7379"]
+
+  - code: HSIF14
+    name: House Committee on Energy and Commerce, Subcommittee on Health
+    level: specific
+    source: energy_commerce_health
+    clause: Subcommittee jurisdiction as published on the committee page
+    sectors:
+      healthcare: The committee page gives it the health sector broadly, including private and public health insurance, biomedical research and development, and the regulation of food, drugs and cosmetics.
+      agriculture_food:
+        why: The committee page gives it the regulation of food, drugs and cosmetics; it is counted for food and beverage makers (SIC 2000-2099) only.
+        sic: ["2000-2099"]
+
+  - code: HSIF03
+    name: House Committee on Energy and Commerce, Subcommittee on Energy
+    level: specific
+    source: energy_commerce_energy
+    clause: Subcommittee jurisdiction as published on the committee page
+    sectors:
+      energy: The committee page gives it national energy policy, focused on fossil energy among others, and energy infrastructure including pipelines and the strategic petroleum reserve.
+      utilities: The committee page gives it utility issues and energy generation, transmission, siting, reliability and ratemaking for all generated power, and nuclear facilities.
+
+  - code: HSIF16
+    name: House Committee on Energy and Commerce, Subcommittee on Communications and Technology
+    level: specific
+    source: energy_commerce_communications
+    clause: Subcommittee jurisdiction as published on the committee page
+    sectors:
+      telecom_media: The committee page gives it electronic communications by wire, wireless, broadcast, cable and satellite, and the Federal Communications Commission.
+      technology: The committee page gives it technology generally, and cybersecurity, privacy and data security.
+
+  - code: HSIF17
+    name: House Committee on Energy and Commerce, Subcommittee on Commerce, Manufacturing, and Trade
+    level: specific
+    source: energy_commerce_commerce
+    clause: Subcommittee jurisdiction as published on the committee page
+    sectors:
+      autos: The committee page gives it motor vehicle safety.
+
+  - code: HSIF18
+    name: House Committee on Energy and Commerce, Subcommittee on Environment
+    level: specific
+    source: energy_commerce_environment
+    clause: Subcommittee jurisdiction as published on the committee page
+    sectors:
+      materials:
+        why: The committee page gives it the Toxic Substances Control Act and the Chemical Facility Anti-Terrorism Standards program; it is counted for chemical makers (SIC 2800-2899) only.
+        sic: ["2800-2899"]
+
+  - code: HSII06
+    name: House Committee on Natural Resources, Subcommittee on Energy and Mineral Resources
+    level: specific
+    source: natural_resources_energy
+    clause: Subcommittee jurisdiction as published on the committee page
+    sectors:
+      energy:
+        why: The committee page gives it the leasing, development and conservation of federal fossil fuel resources and rights-of-way for oil and natural gas pipelines; it is counted for coal, oil and gas producers and pipelines (SIC 1200-1399, 4600-4619, 4922-4923).
+        sic: ["1200-1399", "4600-4619", "4922-4923"]
+      materials:
+        why: The committee page gives it mining interests generally, including mining regulation and mineral land laws and claims; it is counted for metal and non-metallic mining (SIC 1000-1099, 1400-1499) only.
+        sic: ["1000-1099", "1400-1499"]
+
+  - code: HSPW05
+    name: House Committee on Transportation and Infrastructure, Subcommittee on Aviation
+    level: specific
+    source: transportation_aviation
+    clause: Subcommittee jurisdiction as published on the committee page
+    sectors:
+      transportation:
+        why: The committee page gives it all aspects of civil aviation and all programs of the Federal Aviation Administration except research; it is counted for air transportation (SIC 4500-4599).
+        sic: ["4500-4599"]
+      defense:
+        why: The committee page gives it the safety of civil aviation under the Federal Aviation Administration; it is counted for aircraft and parts makers (SIC 3720-3729) only.
+        sic: ["3720-3729"]
+
+  - code: HSPW07
+    name: House Committee on Transportation and Infrastructure, Subcommittee on Coast Guard and Maritime Transportation
+    level: specific
+    source: transportation_coast_guard
+    clause: Subcommittee jurisdiction as published on the committee page
+    sectors:
+      transportation:
+        why: The committee page gives it the regulation of ocean shipping and the merchant marine; it is counted for water transportation (SIC 4400-4499) only.
+        sic: ["4400-4499"]
+
+  - code: HSPW12
+    name: House Committee on Transportation and Infrastructure, Subcommittee on Highways and Transit
+    level: specific
+    source: transportation_highways
+    clause: Subcommittee jurisdiction as published on the committee page
+    sectors:
+      transportation:
+        why: The committee page gives it highway and transit programs and commercial motor vehicle regulation; it is counted for transit and trucking (SIC 4100-4299) only.
+        sic: ["4100-4299"]
+      industrials:
+        why: The committee page gives it the federal highway and transit programs, including project development; it is counted for heavy construction contractors (SIC 1600-1699) only.
+        sic: ["1600-1699"]
+
+  - code: HSPW14
+    name: House Committee on Transportation and Infrastructure, Subcommittee on Railroads, Pipelines, and Hazardous Materials
+    level: specific
+    source: transportation_railroads
+    clause: Subcommittee jurisdiction as published on the committee page
+    sectors:
+      transportation:
+        why: The committee page gives it the economic and safety regulation of railroads and the transportation of hazardous materials; it is counted for railroads (SIC 4000-4099) only.
+        sic: ["4000-4099"]
+      energy:
+        why: The committee page gives it pipeline safety; it is counted for pipelines and natural gas transmission (SIC 4600-4619, 4922-4923) only.
+        sic: ["4600-4619", "4922-4923"]
+
+  - code: HSWM02
+    name: House Committee on Ways and Means, Subcommittee on Health
+    level: specific
+    source: ways_and_means_subcommittees
+    clause: Subcommittee on Health, as published on the committee page
+    sectors:
+      healthcare: The committee page gives it programs providing payments for health care, health delivery systems or health research, including the health care programs of the Social Security Act.
+
+  # --- Senate standing committees (Rule XXV, paragraph 1) ------------------------------------------
+  - code: SSAF
+    name: Senate Committee on Agriculture, Nutrition, and Forestry
+    level: specific
+    source: senate_rule_xxv
+    clause: Rule XXV, paragraph 1(a)
+    sectors:
+      agriculture_food: Rule XXV paragraph 1(a) gives it agriculture and agricultural commodities, agricultural production, marketing and stabilization of prices, the animal industry, and the inspection of livestock, meat and agricultural products.
+      materials:
+        why: Rule XXV paragraph 1(a) gives it pests and pesticides; it is counted for agricultural chemicals (SIC 2870-2879) only.
+        sic: ["2870-2879"]
+
+  - code: SSAP
+    name: Senate Committee on Appropriations
+    level: broad
+    source: senate_rule_xxv
+    clause: Rule XXV, paragraph 1(b)
+    why: Rule XXV paragraph 1(b) gives it the appropriation of the revenue for the support of the Government, which reaches every sector the Government buys from or funds.
+
+  - code: SSAS
+    name: Senate Committee on Armed Services
+    level: specific
+    source: senate_rule_xxv
+    clause: Rule XXV, paragraph 1(c)
+    sectors:
+      defense: Rule XXV paragraph 1(c) gives it the common defense, the Department of Defense generally, military research and development, and aeronautical and space activities associated with the development of weapons systems.
+
+  - code: SSBK
+    name: Senate Committee on Banking, Housing, and Urban Affairs
+    level: specific
+    source: senate_rule_xxv
+    clause: Rule XXV, paragraph 1(d)
+    sectors:
+      financials: Rule XXV paragraph 1(d) gives it banks, banking and financial institutions, deposit insurance, and Federal monetary policy including the Federal Reserve System.
+      real_estate: Rule XXV paragraph 1(d) gives it public and private housing and urban development.
+
+  - code: SSBU
+    name: Senate Committee on the Budget
+    level: broad
+    source: senate_rule_xxv
+    clause: Rule XXV, paragraph 1(e)
+    why: Rule XXV paragraph 1(e) gives it the concurrent resolutions on the budget, which set the spending and revenue totals for every sector.
+
+  - code: SSCM
+    name: Senate Committee on Commerce, Science, and Transportation
+    level: specific
+    source: senate_rule_xxv
+    clause: Rule XXV, paragraph 1(f)
+    sectors:
+      telecom_media: Rule XXV paragraph 1(f) gives it communications.
+      transportation: Rule XXV paragraph 1(f) gives it transportation and the regulation of interstate common carriers, including railroads, buses, trucks, vessels and civil aviation.
+      energy:
+        why: Rule XXV paragraph 1(f) gives it the regulation of interstate common carriers including pipelines; it is counted for pipelines and natural gas transmission (SIC 4600-4619, 4922-4923) only.
+        sic: ["4600-4619", "4922-4923"]
+      autos: Rule XXV paragraph 1(f) gives it highway safety, read here as including the safety of motor vehicles (the rule does not name vehicles).
+      technology: >-
+        Rule XXV paragraph 1(f) gives it science, engineering, and technology research and development
+        and policy; technology policy is read as covering the technology industry (a judgement: the rule
+        names no product or company).
+
+  - code: SSEG
+    name: Senate Committee on Energy and Natural Resources
+    level: specific
+    source: senate_rule_xxv
+    clause: Rule XXV, paragraph 1(g)
+    sectors:
+      energy: Rule XXV paragraph 1(g) gives it energy policy, energy regulation, coal production, distribution and utilization, and oil and gas production and distribution.
+      utilities: Rule XXV paragraph 1(g) gives it energy regulation, hydroelectric power, the nonmilitary development of nuclear energy and solar energy systems.
+      materials:
+        why: Rule XXV paragraph 1(g) gives it mining, mineral lands, mining claims and mineral conservation; it is counted for metal and non-metallic mining (SIC 1000-1099, 1400-1499) only.
+        sic: ["1000-1099", "1400-1499"]
+
+  - code: SSEV
+    name: Senate Committee on Environment and Public Works
+    level: specific
+    source: senate_rule_xxv
+    clause: Rule XXV, paragraph 1(h)
+    sectors:
+      utilities: Rule XXV paragraph 1(h) gives it the nonmilitary environmental regulation and control of nuclear energy, solid waste disposal and recycling, and water resources.
+      materials:
+        why: Rule XXV paragraph 1(h) gives it the environmental effects of toxic substances other than pesticides; it is counted for chemical makers (SIC 2800-2899) only.
+        sic: ["2800-2899"]
+      industrials:
+        why: Rule XXV paragraph 1(h) gives it the construction and maintenance of highways and public works, bridges and dams; it is counted for heavy construction contractors (SIC 1600-1699) only.
+        sic: ["1600-1699"]
+
+  - code: SSFI
+    name: Senate Committee on Finance
+    level: broad
+    source: senate_rule_xxv
+    clause: Rule XXV, paragraph 1(i)
+    why: Rule XXV paragraph 1(i) gives it revenue measures generally, tariffs and import quotas, and the health programs of the Social Security Act, which reach every sector.
+
+  - code: SSGA
+    name: Senate Committee on Homeland Security and Governmental Affairs
+    level: broad
+    source: senate_rule_xxv
+    clause: Rule XXV, paragraph 1(k)
+    why: Rule XXV paragraph 1(k) gives it the organization of the executive branch and the study of the efficiency, economy and effectiveness of all agencies and departments, and so of every sector that deals with them.
+
+  - code: SSHR
+    name: Senate Committee on Health, Education, Labor, and Pensions
+    level: specific
+    source: senate_rule_xxv
+    clause: Rule XXV, paragraph 1(l)
+    sectors:
+      healthcare: Rule XXV paragraph 1(l) gives it measures relating to health, biomedical research and development, and public health.
+      services:
+        why: Rule XXV paragraph 1(l) gives it measures relating to education and student loans; it is counted for education services (SIC 8200-8299) only.
+        sic: ["8200-8299"]
+
+  # --- Senate subcommittees with a narrower industry jurisdiction --------------------------------
+  - code: SSAP01
+    name: Senate Committee on Appropriations, Subcommittee on Agriculture, Rural Development, Food and Drug Administration, and Related Agencies
+    level: specific
+    source: senate_appropriations
+    clause: Subcommittee name as listed by the committee
+    sectors:
+      agriculture_food: The committee lists it as the subcommittee for Agriculture, Rural Development, the Food and Drug Administration and related agencies, the spending bill for the Department of Agriculture.
+      healthcare: The committee lists it as the subcommittee that funds the Food and Drug Administration, the regulator of drugs, biologics and medical devices.
+
+  - code: SSAP02
+    name: Senate Committee on Appropriations, Subcommittee on Department of Defense
+    level: specific
+    source: senate_appropriations
+    clause: Subcommittee name as listed by the committee
+    sectors:
+      defense: The committee lists it as the Defense subcommittee, the spending bill for the Department of Defense.
+
+  - code: SSAP22
+    name: Senate Committee on Appropriations, Subcommittee on Energy and Water Development
+    level: specific
+    source: senate_appropriations
+    clause: Subcommittee name as listed by the committee
+    sectors:
+      energy: The committee lists it as the Energy and Water Development subcommittee, the spending bill for federal energy programs (the page read does not list its agencies).
+      utilities: The committee lists it as the Energy and Water Development subcommittee, the spending bill for federal power and water development (the page read does not list its agencies).
+
+  - code: SSAP23
+    name: Senate Committee on Appropriations, Subcommittee on Financial Services and General Government
+    level: specific
+    source: senate_appropriations
+    clause: Subcommittee name as listed by the committee
+    sectors:
+      financials: The committee lists it as the Financial Services and General Government subcommittee (the page read does not list its agencies).
+
+  - code: SSAP18
+    name: Senate Committee on Appropriations, Subcommittee on Departments of Labor, Health and Human Services, and Education, and Related Agencies
+    level: specific
+    source: senate_appropriations
+    clause: Subcommittee name as listed by the committee
+    sectors:
+      healthcare: The committee lists it as the subcommittee that funds the Department of Health and Human Services.
+      services:
+        why: The committee lists it as the subcommittee that funds the Department of Education; it is counted for education services (SIC 8200-8299) only.
+        sic: ["8200-8299"]
+
+  - code: SSAP24
+    name: Senate Committee on Appropriations, Subcommittee on Transportation, Housing and Urban Development, and Related Agencies
+    level: specific
+    source: senate_appropriations
+    clause: Subcommittee name as listed by the committee
+    sectors:
+      transportation: The committee lists it as the subcommittee that funds the Department of Transportation.
+      real_estate: The committee lists it as the subcommittee that funds the Department of Housing and Urban Development.
+
+  - code: SSAS14
+    name: Senate Committee on Armed Services, Subcommittee on Airland
+    level: specific
+    source: senate_armed_services_subcommittees
+    clause: Subcommittee on Airland, responsibilities as published
+    sectors:
+      defense: The committee page gives it Army and Air Force planning and programs and the oversight of Army and Air Force research, development, test and evaluation and procurement accounts.
+
+  - code: SSAS13
+    name: Senate Committee on Armed Services, Subcommittee on Seapower
+    level: specific
+    source: senate_armed_services_subcommittees
+    clause: Subcommittee on Seapower, responsibilities as published
+    sectors:
+      defense: The committee page gives it Navy and Marine Corps programs and the oversight of Navy and Marine Corps procurement and research, development, test and evaluation accounts.
+
+  - code: SSAS16
+    name: Senate Committee on Armed Services, Subcommittee on Strategic Forces
+    level: specific
+    source: senate_armed_services_subcommittees
+    clause: Subcommittee on Strategic Forces, responsibilities as published
+    sectors:
+      defense: The committee page gives it nuclear and strategic forces, space programs and ballistic missile defense, and the oversight of their procurement and research, development, test and evaluation accounts.
+
+  - code: SSAS15
+    name: Senate Committee on Armed Services, Subcommittee on Readiness and Management Support
+    level: specific
+    source: senate_armed_services_subcommittees
+    clause: Subcommittee on Readiness and Management Support, responsibilities as published
+    sectors:
+      defense: The committee page gives it contracting and acquisition policy, conventional ammunition procurement and defense industrial and technology base policies.
+
+  - code: SSAS21
+    name: Senate Committee on Armed Services, Subcommittee on Cybersecurity
+    level: specific
+    source: senate_armed_services_subcommittees
+    clause: Subcommittee on Cybersecurity, responsibilities as published
+    sectors:
+      defense: The committee page gives it the oversight of research, development, test and evaluation and procurement supporting cyber capabilities.
+      technology:
+        why: The committee page gives it the oversight of information technology base research and development and of procurement supporting cyber capabilities; it is counted for software and computer services (SIC 7370-7379) only.
+        sic: ["7370-7379"]
+
+  - code: SSCM33
+    name: Senate Committee on Commerce, Science, and Transportation, Subcommittee on Aviation, Space, and Innovation
+    level: specific
+    source: commerce_subcommittees
+    clause: Subcommittee jurisdiction as published on the committee page
+    sectors:
+      transportation:
+        why: The committee page gives it civil aviation, including safety, security, infrastructure and consumer protection; it is counted for air transportation (SIC 4500-4599) only.
+        sic: ["4500-4599"]
+      defense:
+        why: The committee page gives it civil aviation technology, engineering and manufacturing and national and civil space policy; it is counted for aircraft and space vehicle makers (SIC 3720-3729, 3760-3769) only.
+        sic: ["3720-3729", "3760-3769"]
+
+  - code: SSCM34
+    name: Senate Committee on Commerce, Science, and Transportation, Subcommittee on Telecommunications and Media
+    level: specific
+    source: commerce_subcommittees
+    clause: Subcommittee jurisdiction as published on the committee page
+    sectors:
+      telecom_media: The committee page gives it all sectors of communications, including telephony, television, cable, satellite, broadband and radio.
+
+  - code: SSCM35
+    name: Senate Committee on Commerce, Science, and Transportation, Subcommittee on Consumer Protection, Technology, and Data Privacy
+    level: specific
+    source: commerce_subcommittees
+    clause: Subcommittee jurisdiction as published on the committee page
+    sectors:
+      technology: The committee page gives it cybersecurity, consumer privacy and data security protection, and international data transfer issues.
+      financials:
+        why: The committee page gives it property and casualty insurance; it is counted for fire, marine and casualty insurers (SIC 6330-6331) only.
+        sic: ["6330-6331"]
+
+  - code: SSCM38
+    name: Senate Committee on Commerce, Science, and Transportation, Subcommittee on Surface Transportation, Freight, Pipelines, and Safety
+    level: specific
+    source: commerce_subcommittees
+    clause: Subcommittee jurisdiction as published on the committee page, and its name
+    sectors:
+      transportation:
+        why: The committee page gives it surface transportation policy and its name adds freight; it is counted for railroads, transit and trucking (SIC 4000-4299) only.
+        sic: ["4000-4299"]
+      energy:
+        why: Its published name puts pipelines in its jurisdiction; it is counted for pipelines and natural gas transmission (SIC 4600-4619, 4922-4923) only.
+        sic: ["4600-4619", "4922-4923"]
+
+  - code: SSFI10
+    name: Senate Committee on Finance, Subcommittee on Health Care
+    level: specific
+    source: finance_subcommittees
+    clause: Subcommittee name as listed by the committee; Rule XXV paragraph 1(i) for the committee's health jurisdiction
+    sectors:
+      healthcare: It is the Health Care subcommittee of the committee that Rule XXV paragraph 1(i) gives the health programs of the Social Security Act.
+
+  - code: SSHR12
+    name: Senate Committee on Health, Education, Labor, and Pensions, Subcommittee on Primary Health and Retirement Security
+    level: specific
+    source: help_subcommittees
+    clause: Subcommittee jurisdiction as published on the committee page
+    sectors:
+      healthcare: The committee page gives it the Health Resources and Services Act, substance abuse and mental health, oral health and health care disparities.
+
+# Committees deliberately left without a sector, with the reason. Together with the entries above
+# this covers every committee in committees-current.json (checked by tests/test_legislators.py).
+unmapped:
+  # House
+  HSFA: Rule X clause 1(i) gives Foreign Affairs relations with foreign nations, export controls and international economic policy, which apply across industries; no industry is named, and arms sales are not in the clause text.
+  HSHA: Rule X clause 1(k) gives House Administration the internal administration of the House, the Library of Congress and the Smithsonian; no industry.
+  HSHM: Rule X clause 1(j) gives Homeland Security the Department of Homeland Security and its security functions (border, customs, transportation security, cybersecurity); these are security duties, not the regulation of an industry, so it is not read as covering transportation or technology.
+  HLIG: The Permanent Select Committee on Intelligence oversees the intelligence community; no industry is named in its charter text, and the link to contractors runs through classified budgets that no published text describes.
+  HSJU: Rule X clause 1(l) gives Judiciary courts, criminal law, immigration, and economy-wide legal matters such as patents (14) and antitrust (16); no industry is named, and it is neither a spending nor a tax committee, so it is not treated as broad either (a judgement).
+  HSSM: Rule X clause 1(q) gives Small Business assistance to small business and its part in federal procurement, across all industries; no industry is named, and it does not set taxes or spending for the economy, so it is not treated as broad (a judgement).
+  HSSO: Rule X clause 1(g) gives Ethics the Code of Official Conduct; no industry.
+  HSVR: Rule X clause 1(s) gives Veterans' Affairs veterans' benefits, including veterans' hospitals and medical care run by the Government; that is not jurisdiction over the health care industry, so it is not read as covering healthcare.
+  HSZS: A select committee on strategic competition with the Chinese Communist Party, created by resolution for investigation and policy recommendations; no legislative jurisdiction over an industry.
+  HSQJ: A select subcommittee created to investigate the events of January 6, 2021; no legislative jurisdiction over an industry.
+  # Senate
+  SSFR: Rule XXV paragraph 1(j) gives Foreign Relations diplomacy, foreign assistance, treaties and international organizations; no industry is named.
+  SSJU: Rule XXV paragraph 1(m) gives Judiciary courts, criminal law, immigration, patents and the protection of trade and commerce against monopolies; no industry is named, and it is neither a spending nor a tax committee (a judgement, as for the House Judiciary Committee).
+  SSRA: Rule XXV paragraph 1(n) gives Rules and Administration the Senate's rules, its buildings and federal elections; unlike the House Committee on Rules it does not set the terms of floor consideration of every bill, so it is not treated as broad.
+  SSSB: Rule XXV paragraph 1(o) gives Small Business and Entrepreneurship the Small Business Administration; no industry is named, and it is not treated as broad (a judgement, as for the House committee).
+  SSVA: Rule XXV paragraph 1(p) gives Veterans' Affairs veterans' benefits, including veterans' hospitals and medical care; not read as covering the health care industry.
+  SLIA: The Committee on Indian Affairs handles matters relating to Native Americans; no industry is named.
+  SLIN: The Select Committee on Intelligence oversees the intelligence community; no industry is named, as for the House committee.
+  SLET: The Select Committee on Ethics handles the conduct of Senators and staff; no industry.
+  SPAG: The Special Committee on Aging studies issues affecting older Americans and has no legislative jurisdiction.
+  SCNC: The Caucus on International Narcotics Control monitors drug control policy and has no legislative jurisdiction.
+  # Joint committees (members of both chambers)
+  JCSE: The Commission on Security and Cooperation in Europe monitors the Helsinki commitments; no legislative jurisdiction.
+  JSEC: The Joint Economic Committee studies the economy and reports to Congress but has no legislative jurisdiction, so it is not treated as broad (its members' tax and spending power sits on their standing committees).
+  JSLC: The Joint Committee on the Library oversees the Library of Congress; no industry.
+  JSPR: The Joint Committee on Printing oversees the Government Publishing Office; no industry.
+  JSTX: The Joint Committee on Taxation is a nonpartisan staff committee that estimates revenue and has no legislative jurisdiction; its members' tax power is already counted through Ways and Means and Finance.

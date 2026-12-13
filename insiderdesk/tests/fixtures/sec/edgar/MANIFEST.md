@@ -18,6 +18,12 @@ submission text file, `company_tickers.json`) are therefore represented by synth
 The tests marked `live` in `tests/test_edgar.py` check the real formats once a contact is
 configured; until one of them has run, the synthetic files are an informed guess.
 
+Real submission text files do exist elsewhere in the repository: `tests/fixtures/sec/real/` holds
+documents copied from public GitHub mirrors, never fetched from `sec.gov` by this project and not
+part of this folder (`docs/sources/sec.md`, section 0.3). The parser reads them correctly, and
+`tests/test_edgar.py` keeps minimal copies of three of them inline, cut down line by line with
+their tabs and spacing. Nothing from them was added here.
+
 ## The capture
 
 One recon of twelve `GET` requests, 2026-12-13 05:20:54 to 05:27:56 UTC (shortly after midnight
@@ -105,10 +111,20 @@ What is unverified about them:
   ownership schema as published for earlier versions. The captures show that current filings
   declare `schema_version: "X0609"`, and the fixtures declare the same, but the X0609 element set
   itself was not fetched. Both documents say `Synthetic test fixture. Not a real filing.` in
-  `<remarks>`.
+  `<remarks>`. Compared on 2026-12-13 with the twelve real `X0609` documents of
+  `tests/fixtures/sec/real/`: every element path of the two synthetic documents occurs in them,
+  and no pair of sibling elements appears there in the reverse order. Unseen is only where the
+  `4/A` puts `dateOfOriginalSubmission` relative to `notSubjectToSection16` and the
+  non-derivative table, because the one real `X0609` amendment has neither.
 - That `<ACCEPTANCE-DATETIME>` is Washington wall-clock time is taken from the published format.
   The fixtures are written so that the header stamp and the feed's `<updated>` name the same
-  instant under that reading (`20261210160500` and `2026-12-10T16:05:00-05:00`).
+  instant under that reading (`20261210160500` and `2026-12-10T16:05:00-05:00`). One real pair
+  agrees with the reading: the header of `0000320193-22-000061` and its row in the submissions API,
+  recorded together by another project (`docs/sources/sec.md`, section 0.3).
+- Real headers carry more than the synthetic ones: tabs after block names, a `FILING VALUES`
+  block in each owner block, blank or filled `ORGANIZATION NAME` lines. The parser handles them
+  all; the minimal copies in `tests/test_edgar.py` keep the tabs, the `FILING VALUES` blocks and
+  the blank `ORGANIZATION NAME` lines under test.
 - Whether the real feed lists a filing once per filer, in which order, and with which optional
   elements missing in practice.
 

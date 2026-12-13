@@ -251,6 +251,12 @@ PLAN_STATEMENTS = [
     "The reporting person purchased 1,000 shares pursuant to a Rule 10b5-1 plan.",
     "This transaction was executed in multiple trades pursuant to a 10b5-1 plan.",
     "The transactions reported on this form were made in accordance with a Rule 10b5-1 trading arrangement.",
+    "The purchases were made pursuant to Trading Plan No. 2, a Rule 10b5-1 plan.",  # "No. 2" is not a negation
+    "Purchased in connection with the reporting person's Rule 10b5-1 trading plan.",
+    "The purchases were made pursuant to a Rule 10b5-1 plan that also provides for sales.",
+    # the linking word nearest the rule decides, and the last buy-or-sell word before it
+    "Pursuant to instructions given by the reporting person, the shares were purchased under a Rule 10b5-1 plan.",
+    "The reporting person sold shares in October and purchased these shares pursuant to a Rule 10b5-1 plan.",
 ]
 PLAN_MENTIONS = [
     "This purchase was not made pursuant to a Rule 10b5-1 trading plan.",
@@ -274,11 +280,36 @@ PLAN_MENTIONS = [
     "The purchase was made other than pursuant to a Rule 10b5-1 plan.",
     "The reporting person's 10b5-1 plan does not cover purchases; these shares were bought at her discretion.",
     "Future 10b5-1 plan purchases will be reported separately.",
+    "Each future 10b5-1 plan purchase is reported on a separate Form 4.",
+    "The purchase was made under a trading plan adopted outside Rule 10b5-1.",
+    "The purchase was made at the reporting person's discretion rather than pursuant to a Rule 10b5-1 plan.",
+    "The purchase was made at the reporting person's discretion instead of under a Rule 10b5-1 plan.",
+    "The purchase was made under a trading plan independent of Rule 10b5-1.",
+    "The reporting person adopted a Rule 10b5-1 purchase plan on March 1, 2026.",  # names the plan only
+    "Under the reporting person's Rule 10b5-1 plan, no shares were purchased.",
+    # about sales
+    "The shares were sold pursuant to a Rule 10b5-1 plan.",
+    "The shares were disposed of pursuant to a Rule 10b5-1 plan.",
+    "These sales were 10b5-1 plan transactions.",
+    "Pursuant to a Rule 10b5-1 plan, the broker sold the reporting person's shares of another issuer and the "
+    "reporting person purchased these shares.",
+    "The reporting person has a Rule 10b5-1 plan under which shares are sold, and these shares were purchased "
+    "separately.",
+    # a new clause, or too far from the purchase to be tied to it
+    "The shares were purchased by the reporting person, and her spouse has an arrangement under Rule 10b5-1.",
+    "The shares were purchased pursuant to the Issuer's insider trading policy, which requires every director "
+    "and officer to pre-clear each trade with the general counsel at least two business days in advance, "
+    "observe the quarterly blackout periods set by the Issuer's board of directors and follow the Issuer's "
+    "rules governing the adoption of a Rule 10b5-1 plan.",
+    "These shares were purchased on December 9, 2026 at the prices reported in Column 4 by the trust "
+    "established for the benefit of the reporting person's children, whose trustee administers the trust's "
+    "other investments pursuant to a Rule 10b5-1 plan.",
 ]
 NOT_THE_RULE = [
     "The reporting person disclaims liability under Rule 10b-5.",
     "Purchased in the open market.",
     "See Section 10(b) of the Exchange Act.",
+    "See Exchange Act Rule 10b-5 17 CFR 240.10b-5.",  # "10b-5" followed by another number
     "",
 ]
 
@@ -393,6 +424,14 @@ def test_footnote_no_row_refers_to_is_read_like_the_remarks() -> None:
     assert reasons(judge(doc(row(), notes=note))) == ["f4_plan_10b5_1"]
 
 
+def test_footnote_of_a_holding_line_is_not_read_as_document_text() -> None:
+    note = {"F1": "The shares held by the trust were purchased pursuant to a Rule 10b5-1 trading plan."}
+    trust = Form4Holding(TABLE_NON_DERIVATIVE, "Common Stock", 9_000.0, None, "I", "By Trust", ["F1"])
+    ev = judge(doc(row(), notes=note, holdings=(trust,)))
+    assert reasons(ev) == [None]
+    assert flags(ev) == []
+
+
 def test_negation_in_one_sentence_does_not_shield_the_next() -> None:
     text = (
         "The reporting person did not sell any shares. The purchase was made pursuant to a Rule 10b5-1 plan."
@@ -400,6 +439,12 @@ def test_negation_in_one_sentence_does_not_shield_the_next() -> None:
     assert plan_10b5_1(text).stated
     two_footnotes = "No shares were sold.\nThe purchase was made pursuant to a Rule 10b5-1 plan."
     assert plan_10b5_1(two_footnotes).stated
+    without_a_period = "No shares were sold\nThe purchase was made pursuant to a Rule 10b5-1 plan."
+    assert plan_10b5_1(without_a_period).stated
+    semicolon = (
+        "The reporting person did not sell any shares; the purchase was made pursuant to a Rule 10b5-1 plan."
+    )
+    assert plan_10b5_1(semicolon).stated
 
 
 # --- rule e: not an open-market purchase ------------------------------------------------------------
@@ -430,6 +475,26 @@ VENUE_STATEMENTS = [
     "Shares acquired upon exercise of stock options.",
     "Acquired in a privately negotiated transaction.",
     "Shares were purchased from an unaffiliated third party in a privately negotiated transaction.",
+    "Purchased in the Issuer's at-the-market offering.",
+    "Shares purchased in the Company's ATM program.",
+    "Shares purchased in the Issuer's registered direct financing.",
+    "Shares acquired in the Issuer's tender offer.",
+    "The shares were purchased from the underwriters at the public offering price.",
+    "The shares were acquired pursuant to a purchase agreement with a selling stockholder.",
+    "Shares acquired through the deferred compensation plan.",
+    "The shares were purchased pursuant to the Issuer's offering circular.",  # the circular is the offering
+    # plurals read like the singular
+    "Shares purchased in the PIPE transactions.",
+    "Acquired upon conversions of the Issuer's convertible notes.",
+    "Purchased through the reporting person's savings plans.",
+    "The shares were purchased in the Issuer's concurrent IPOs in the United States and Canada.",
+    "The shares were purchased in two private placements by the Issuer.",
+    "The shares were acquired in two tender offers commenced by the reporting person.",
+    "The reporting person purchased these shares through two directed share programs.",
+    "Purchased through the reporting person's deferred compensation plans.",
+    # the action word nearest the linking word decides
+    "The shares purchased in 2025 were sold, and the reporting person acquired these shares in a private "
+    "placement.",
 ]
 VENUE_MENTIONS = [
     "Following the issuer's public offering in March, the reporting person purchased these shares.",
@@ -445,6 +510,42 @@ VENUE_MENTIONS = [
     "spouse.",
     "The reporting person may be deemed to have acquired shares in the private placement.",
     "The reporting person did not participate in the offering.",
+    "Purchased in the open market following the Issuer's at-the-market offering.",
+    "The Securities Purchase Agreement is filed as Exhibit 10.1 to the Issuer's Form 8-K.",
+    "The securities purchase agreements are filed as exhibits to the Issuer's Form 8-K.",
+    "The offering memorandum describes the transfer restrictions on the shares.",
+    # negated, or moved to another time or person
+    "The reporting person has never acquired shares in a private placement.",
+    "Purchased without participating in the Issuer's offering.",
+    "The reporting person didn't purchase any shares in the offering.",
+    "The reporting person didn\u2019t purchase any shares in the offering.",
+    "Prior to this purchase, the reporting person acquired shares in the Issuer's IPO.",
+    "The reporting person would have purchased shares in the offering at a higher price.",
+    "The reporting person expects to purchase additional shares in the Issuer's offering.",
+    "If any shares are purchased in the offering, they will be reported on a separate Form 4.",
+    "The shares are held by the reporting person's spouse, who purchased them in the Issuer's IPO.",
+    # a description of the holding
+    "The amount shown is the reporting person's total holding, including shares acquired in the Issuer's IPO.",
+    "The reporting person holds 50,000 shares, of which 10,000 were acquired in the Issuer's IPO.",
+    # another clause, a market, or the money used comes between the purchase and the venue
+    "The reporting person purchased the shares, and the Issuer sold other shares in a public offering.",
+    "The reporting person purchased these shares but the Issuer sold shares in its offering.",
+    "The reporting person purchased these shares because demand in the offering exceeded supply.",
+    "The shares were purchased on the exchange in connection with the Issuer's public offering.",
+    "The reporting person purchased the shares out of proceeds received in the Issuer's IPO.",
+    "The reporting person purchased the shares with cash received in the Issuer's IPO.",
+    "The shares were purchased in a transaction funded with proceeds from the IPO.",
+    # the words between the linking word and the venue start something else, or it is not a venue
+    "The shares were purchased in December after the Issuer's offering.",
+    "The shares were purchased in December following the Issuer's IPO.",
+    "The reporting person also holds shares acquired in other offerings by the Issuer.",
+    "The reporting person purchased these shares before this offering.",  # "is" inside "this" is no link
+    "The shares were purchased in the IPO price stabilization period.",
+    # too far from the purchase to be tied to it
+    "These shares were purchased on December 9, 2026 at the prices reported in Column 4 by the reporting "
+    "person's spouse for an account held in the name of the Doe Family Trust established in 2019 for the "
+    "benefit of the reporting person's children, whose trustee also holds shares received under the Issuer's "
+    "employee stock purchase plan.",
 ]
 NO_VENUE = [
     "The price reported in Column 4 is a weighted average price. These shares were purchased in multiple "
@@ -457,6 +558,11 @@ NO_VENUE = [
     "The shares were purchased on the exercise date.",
     "Shares are held by the Doe Family Trust, of which the reporting person is trustee.",
     "The reporting person is the Chief Executive Officer of the Company.",
+    "The shares were purchased at the market price on the Nasdaq Global Market.",
+    "The shares were purchased from a director of the Company.",
+    "The shares were purchased from one of the underwriters' clients.",
+    "The terms of the purchase agreement are described in the Issuer's Form 8-K.",
+    "The reporting person exercises sole voting power over the shares purchased.",
     "",
 ]
 OPEN_MARKET = [
@@ -469,6 +575,7 @@ OPEN_MARKET = [
     "offering.",
     "The shares were purchased in the Issuer's public offering. An additional lot was purchased in the open "
     "market.",
+    "The shares were not acquired from the Issuer but were purchased in the open market.",
 ]
 
 
@@ -520,6 +627,19 @@ def test_open_market_in_another_footnote_of_the_row_blocks_the_kill() -> None:
     ev = judge(doc(row(notes=("F1", "F2")), notes=notes))
     assert reasons(ev) == [None]
     assert flags(ev) == ["offering_hint"]  # the contradiction is left to the caution flag
+
+
+def test_open_market_in_the_remarks_blocks_the_kill() -> None:
+    # Joint filers sometimes describe every row at once in the remarks instead of a footnote.
+    remarks = "The transactions reported herein reflect open market purchases."
+    ev = judge(noted("The shares were acquired in a private placement.", remarks=remarks))
+    assert reasons(ev) == [None]
+    assert flags(ev) == ["offering_hint"]
+    # a footnote no row refers to is read like the remarks
+    notes = {"F1": "The shares were acquired in a private placement.", "F9": remarks}
+    ev = judge(doc(row(notes=("F1",)), notes=notes))
+    assert reasons(ev) == [None]
+    assert flags(ev) == ["offering_hint"]
 
 
 @pytest.mark.parametrize(
@@ -576,6 +696,16 @@ def test_abbreviations_do_not_split_a_sentence() -> None:
         True,
     )
     assert not_open_market("Example Robotics Inc. shares were purchased in the offering.").stated
+    assert not_open_market("No shares held by Jane A. Doe were purchased in the offering.") == (False, True)
+
+
+def test_a_long_footnote_is_read_to_its_end() -> None:
+    # Weighted-average boilerplate followed by the sentence that matters, all in one footnote.
+    footnote = NO_VENUE[0] + " " + PLAN_STATEMENTS[0] + " " + VENUE_STATEMENTS[0]
+    assert len(footnote) > 600
+    assert plan_10b5_1(footnote) == TextFinding(True, True)
+    assert not_open_market(footnote) == TextFinding(True, True)
+    assert reasons(judge(noted(footnote))) == ["f4_plan_10b5_1"]
 
 
 def test_only_the_first_part_of_an_oversized_text_is_read() -> None:
@@ -588,6 +718,19 @@ def test_only_the_first_part_of_an_oversized_text_is_read() -> None:
     # the cut is made on the text as given: padding inside the limit is collapsed, beyond it is dropped
     assert plan_10b5_1("Rule 10" + " " * 50 + "b5-1 plan purchase.") == TextFinding(True, True)
     assert plan_10b5_1("Rule 10" + " " * MAX_TEXT_CHARS + "b5-1 plan purchase.") == TextFinding(False, False)
+
+
+def test_the_amount_owned_column_is_read_apart_from_an_oversized_transaction_footnote() -> None:
+    # The two sides of a row are read separately, so a transaction footnote that fills the length cap
+    # does not push a statement on the amount-owned column out of what is read.
+    padding = "The reporting person is a director. " * (MAX_TEXT_CHARS // 36 + 1)
+    document = doc(
+        row(notes=("F1",), holding_notes=("F2",)),
+        notes={"F1": padding, "F2": "The shares were acquired in a private placement."},
+    )
+    ev = judge(document)
+    assert reasons(ev) == [None]
+    assert flags(ev) == ["offering_hint"]
 
 
 # --- rule f: no usable share count or price ---------------------------------------------------------
@@ -653,6 +796,9 @@ def test_purchase_signature() -> None:
     assert purchase_signature("0000999101", row()) == ("0000999101", "2026-12-09", 10_000, 25.0)
     assert purchase_signature("0000999101", row(shares=10_000.4, price=25.50004)) == (
         "0000999101", "2026-12-09", 10_000, 25.5,
+    )  # fmt: skip
+    assert purchase_signature("0000999101", row(shares=9_999.6, price=12.34564)) == (
+        "0000999101", "2026-12-09", 10_000, 12.3456,
     )  # fmt: skip
     stored = {"tx_date": "2026-12-09", "shares": 10_000.0, "price": 25.5, "tx_code": "P"}
     assert purchase_signature("0000999101", stored) == ("0000999101", "2026-12-09", 10_000, 25.5)
@@ -743,6 +889,14 @@ def test_duplicate_is_matched_on_any_joint_filer() -> None:
 def test_corrected_purchase_in_an_amendment_is_not_a_duplicate(signature) -> None:
     context = ctx(form_type="4/A", known_purchases=frozenset({signature}))
     assert reasons(judge(doc(row(), document_type="4/A"), context)) == [None]
+
+
+def test_sub_cent_price_correction_is_not_a_duplicate() -> None:
+    document = doc(row(price=12.3456), document_type="4/A")
+    same = frozenset({(CEO.cik, "2026-12-09", 10_000, 12.3456)})
+    in_cents = frozenset({(CEO.cik, "2026-12-09", 10_000, 12.35)})
+    assert reasons(judge(document, ctx(form_type="4/A", known_purchases=same))) == ["f4_amendment_duplicate"]
+    assert reasons(judge(document, ctx(form_type="4/A", known_purchases=in_cents))) == [None]
 
 
 def test_amends_key_exists_only_for_amendments() -> None:
@@ -1099,6 +1253,12 @@ def test_joint_entity_filers() -> None:
 def test_one_natural_person_among_the_owners_is_not_an_entity_filing() -> None:
     assert judge(doc(row(), owners=(FUND, DIRECTOR))).signal.details["is_entity"] is False
     assert judge(doc(row(), owners=(FUND,))).signal.details["is_entity"] is True
+    # the fund leads (first of two equal roles), but a person files with it
+    person = ReportingOwner("0000999123", "WINTERBOURNE ADA J", is_ten_percent_owner=True)
+    signal = judge(doc(row(), owners=(FUND, person))).signal
+    assert signal is not None
+    assert signal.actor == f"{FUND.name} and 1 other"
+    assert signal.details["is_entity"] is False
 
 
 def test_title_taken_from_the_remarks() -> None:
@@ -1209,6 +1369,34 @@ def test_final_total_repeated_on_every_row() -> None:
     assert stake(first_shares) == (4_000.0, None, True)
 
 
+def test_repeated_closing_balance_undoes_sales_made_after_the_first_purchase() -> None:
+    sale = row("S", acquired="D", shares=2_000.0, price=26.0, after=12_000.0)
+    between = doc(row(shares=2_000.0, after=12_000.0), sale, row(shares=2_000.0, after=12_000.0))
+    assert stake(between) == (12_000.0, 40.0, False)  # 12,000 - (2,000 - 2,000 + 2,000) = 10,000 before
+    trailing = doc(row(after=105_000.0), row("S", acquired="D", shares=5_000.0, after=105_000.0))
+    assert stake(trailing) == (105_000.0, 10.0, False)  # 105,000 + 5,000 - 10,000 = 100,000 before
+    # a grant before the first purchase is already inside the balance that purchase started from
+    grant = row("A", shares=1_000.0, price=0.0, after=12_000.0)
+    assert stake(doc(grant, row(shares=4_000.0, after=12_000.0))) == (12_000.0, 50.0, False)
+
+
+def test_repeated_closing_balance_with_a_row_that_cannot_be_undone_is_unknown() -> None:
+    unknown = row("J", acquired=None, shares=None, price=None, after=12_000.0)
+    document = doc(row(shares=2_000.0, after=12_000.0), unknown, row(shares=2_000.0, after=12_000.0))
+    assert stake(document) == (12_000.0, None, False)
+    no_side = dataclasses.replace(unknown, shares=500.0)
+    document = doc(row(shares=2_000.0, after=12_000.0), no_side, row(shares=2_000.0, after=12_000.0))
+    assert stake(document) == (12_000.0, None, False)
+    no_count = dataclasses.replace(unknown, acquired_disposed="D")
+    document = doc(row(shares=2_000.0, after=12_000.0), no_count, row(shares=2_000.0, after=12_000.0))
+    assert stake(document) == (12_000.0, None, False)
+
+
+def test_kept_purchase_without_a_side_counts_as_acquired_in_a_repeated_balance() -> None:
+    document = doc(row(shares=2_000.0, acquired=None, after=12_000.0), row(shares=2_000.0, after=12_000.0))
+    assert stake(document) == (12_000.0, 50.0, False)
+
+
 def test_sale_between_two_purchases_keeps_the_running_balance_reading() -> None:
     document = doc(
         row(shares=2_000.0, after=12_000.0),
@@ -1216,6 +1404,19 @@ def test_sale_between_two_purchases_keeps_the_running_balance_reading() -> None:
         row(shares=2_000.0, after=12_000.0),
     )
     assert stake(document) == (12_000.0, 40.0, False)  # 4,000 bought, 10,000 held before the first purchase
+    # the purchases happen to end on the same balance, but the sales between and after them show that
+    # the column is a running balance
+    later_sale = row("S", acquired="D", shares=1_000.0, price=26.0, after=11_000.0)
+    assert stake(doc(*document.rows, later_sale)) == (12_000.0, 40.0, False)
+
+
+def test_rows_of_another_ownership_line_or_table_do_not_decide_how_the_balance_is_read() -> None:
+    purchases = (row(shares=2_000.0, after=12_000.0), row(shares=2_000.0, after=12_000.0))
+    trust = row("J", acquired="A", shares=500.0, price=None, after=30_000.0, ownership="I", nature="By Trust")
+    assert stake(doc(*purchases, trust)) == (12_000.0, 50.0, False)  # 4,000 bought on top of 8,000
+    # a derivative row typed with the same security title is still another table
+    option = row("M", table=TABLE_DERIVATIVE, shares=500.0, price=5.0, after=5_000.0)
+    assert stake(doc(*purchases, option)) == (12_000.0, 50.0, False)
 
 
 def test_first_shares_are_a_new_position() -> None:
@@ -1375,6 +1576,11 @@ def test_timeliness_is_unknown_when_a_date_is_missing(traded, filed, accepted) -
         ("The purchase price was $25.40 per share.", False),
         ("Represents the average price paid.", True),
         ("The range of prices was $24.90 to $25.40.", True),
+        # each wording on its own
+        ("The price shown is a weighted average.", True),
+        ("Prices ranged from $24.90 to $25.40.", True),
+        ("Purchased at various prices.", True),
+        ("Purchased in multiple transactions.", True),
         ("Shares are held by a family trust.", False),
         ("", False),
     ],

@@ -17,10 +17,14 @@ of the five endpoints live there. Their code is written from the published forma
 fixtures are synthetic and labelled as such, and section 9 lists exactly what still has to be
 checked. The live tests of section 8 do that check in a few seconds once `SEC_USER_AGENT` is set.
 
+For one of the three, the complete submission text file, there is a second kind of evidence that
+is not a live check: fourteen real files taken from public mirrors of EDGAR documents, which the
+parser reads correctly, one of them recorded together with its submissions document (section 0.3).
+
 | | Endpoint | Host | Status |
 |---|---|---|---|
 | A | "Latest filings" Atom feed | `www.sec.gov` | Published format. **Not verified** |
-| B | Complete submission text file | `www.sec.gov` | Published format. **Not verified** |
+| B | Complete submission text file | `www.sec.gov` | Published format. **Not verified live**; parser checked against 14 real files from public mirrors (0.3) |
 | C | `company_tickers.json` | `www.sec.gov` | Published format. **Not verified** |
 | D | Full-text search (EFTS), used as a dated list | `efts.sec.gov` | **Verified live** 2026-12-13 |
 | E | Submissions API (one filer's profile and filings) | `data.sec.gov` | **Verified live** 2026-12-13 |
@@ -65,6 +69,58 @@ the hits that were kept.
 | `tickers` and `exchanges` are parallel; share classes use a dash; no SIC is `""` | Berkshire: `["BRK-B","BRK-A"]` / `["NYSE","NYSE"]`; the fund and the person have `"sic": ""` |
 | An unknown CIK answers 404 | Request 11: 404, an XML error document under `Content-Type: application/json` |
 | Neither host offers cache validators | No `ETag`, `Last-Modified`, `Cache-Control` or `Expires` in any of the twelve responses |
+| `filings.recent` comes newest first by filing date, then by acceptance time | No exception among the 3,184 pairs of adjacent rows of the five complete lists (section 2.2) |
+
+### 0.3 Real documents from public mirrors (not fetched by this project)
+
+`tests/fixtures/sec/real/` holds 18 real EDGAR documents copied from public GitHub mirrors (each
+subfolder is named after its source). None was fetched from `sec.gov` by this project, so they are
+not a live check: they show what real files looked like when someone else downloaded them. The
+folder is not this client's (tests of the Form 4 parser are to be written against it), and
+nothing in it was changed. This client was run over it on 2026-12-13, and `tests/test_edgar.py`
+keeps minimal copies of the instructive cases, cut from the originals line by line with their
+tabs and spacing.
+
+| Files | What they are | Result |
+|---|---|---|
+| 13 `*.txt`: 12 filings of October and November 2026, one of January 2025 | complete submission text files (B) | all read; form type, period and issuer CIK agree with the filing's own XML, and so does the set of owners (their order does not, below); the numbers of documents and owner blocks agree with the header's own counts |
+| 1 VCR cassette (`*.yaml`) | two responses recorded by another project on 2026-06-19: a text file from `www.sec.gov` (a filing of May 2022) and its reporting owner's submissions document from `data.sec.gov` | read; it ties the header's clock to the API's (below) |
+| 1 `*.nc` | the dissemination format of EDGAR's daily feed archives | refused, as designed: another format, without `<SEC-HEADER>` or acceptance stamp |
+| 3 bare ownership XML files | input for `form4_xml`, not for this client | not applicable |
+
+What the fourteen submission bodies show:
+
+- **The header layout is the published one**, with details the synthetic files lacked: tabs after
+  the colon of a block name in 13 of the 14 (`REPORTING-OWNER:\t`, `ISSUER:\t\t`), a `FILING
+  VALUES` block inside every owner block, `ORGANIZATION NAME:` lines that are blank in owner blocks
+  and name an SEC office in issuer blocks (`06 Technology`), `FORMER COMPANY` and `FORMER NAME`
+  blocks, `DATE AS OF CHANGE`. All of it is read or passed over correctly.
+- **`<ACCEPTANCE-DATETIME>` is Eastern time.** The cassette holds the header of
+  `0000320193-22-000061`, stamped `20220506183057`, and the same filing's row in the submissions
+  API, `2022-05-06T22:30:57.000Z`. Read as Eastern (daylight) time the stamp is exactly that
+  instant; read as UTC it would be four hours off. The archive's `Last-Modified` for the file,
+  22:31:27 GMT, is thirty seconds later. All fourteen stamps fall inside 06:00-22:00 read as
+  Eastern time, while read as UTC one of them (`20261013080006`) would be 04:00 in Washington.
+- **Owner order.** The header lists the reporting owners in an order of its own. In both
+  multi-owner filings (five owners, four owners) it differs from the order of the
+  `reportingOwner` elements of the XML; the set is the same. `Submission.owner_ciks` keeps the
+  header's order, so the first owner of a filing (the brief's `actor`) has to come from the XML.
+- **No classification.** The issuer block of a trust has no `STANDARD INDUSTRIAL CLASSIFICATION`
+  line at all; `issuer_sic` is `None` then, and `issuer_profile` is the fallback.
+- **Several documents.** Three files carry a second document after the ownership XML (`EX-24` as
+  text or HTML, `EX-99.1` as HTML); the XML is always that of the document of type 4 or 4/A.
+- **Under the owner's folder.** The cassette's request asked for the file under the reporting
+  owner's CIK (`/data/1462356/`, with an accession number of Apple's) and received it: one real
+  instance of the same file being served under another filer's folder than the issuer's.
+- **Validators.** That `www.sec.gov` response carried `ETag` and `Last-Modified`. The
+  `data.sec.gov` response in the same cassette carried `Cache-Control: max-age=0, no-cache,
+  no-store`, `Expires` and `Pragma: no-cache`, which the recon of 2026-12-13 did not receive, but
+  no validator either.
+- **The synthetic ownership XML holds up.** Twelve of the bodies declare schema `X0609`. Every
+  element path of the two synthetic ownership documents occurs in them, and no pair of sibling
+  elements of the synthetic files appears in the reverse order in a real one. Two pairs of the
+  synthetic amendment are never seen together, because the one real `X0609` amendment at hand has
+  neither a non-derivative table nor `notSubjectToSection16`.
 
 ## 1. Access rules
 
@@ -88,8 +144,9 @@ What insiderdesk does with that, all of it in `insiderdesk.http.Http` rather tha
 - A refusal pauses every `sec.gov` host for 11 minutes (`HostBlocked`): a `403` at once, a `429`
   once the HTTP layer's own spaced retries are used up. The client adds no retry of its own and
   never changes its identity.
-- No request of the client is conditional: the two verified hosts send no validators, and for
-  `www.sec.gov` that is unknown (section 9).
+- No request of the client is conditional: the two verified hosts sent no validators, and
+  `www.sec.gov` has not been checked live (another project's recording shows `ETag` and
+  `Last-Modified` on an archive file: section 0.3, section 9).
 
 ### 1.2 EDGAR operating hours
 
@@ -114,7 +171,10 @@ of effectiveness, which SEC issues itself) stamped 00:15. So an acceptance a few
   (Regulation S-T, Rule 13(a)). The captures show both halves. All 1,562 Form 3, 4 and 5 rows have
   a filing date equal to the Eastern calendar date of their acceptance, 1,113 of them accepted at
   or after 17:30. Of the other forms, 112 rows carry a later filing date than their acceptance
-  date, and every one of those was accepted at or after 17:30.
+  date, and every one of those was accepted at or after 17:30; 111 are dated the next business
+  day. The last one, dated 24 days after its acceptance, is a notice of application (`APP NTC`),
+  a document SEC issues itself, and so are the only nine rows dated *before* their acceptance:
+  seven no-action letters (`NO ACT`) and the two notices of effectiveness stamped 00:15.
 - **When they arrive.** Of the 1,480 Form 4 and 4/A rows in the five captured lists, 67 were
   accepted before 16:00 Eastern, 1,411 from 16:00 to 22:00, and 2 just after 22:00. Five filers
   are not a sample of the market, but the shape is the expected one: Form 4s are an
@@ -195,7 +255,8 @@ reconciliation and catch-up by filing date (was anything missed yesterday?), not
 ciks, names, index_url, xml_name)`: `names` are the display names without the ticker and CIK
 groups, `xml_name` is the `_id` suffix, and `index_url` is built on the **last** CIK. Only the
 submission itself says who the issuer is; for the link it does not matter, since the published
-layout serves a filing under every filer's folder (section 3.2).
+layout serves a filing under every filer's folder (section 3.2; one real recording shows it,
+section 0.3).
 
 ### 2.2 E. Submissions API: one filer's profile and filing list
 
@@ -229,8 +290,17 @@ older filings in the files named by `filings.files`, which the client does not r
 | `primaryDocument` | `xslF345X06/form4.xml` | the *rendered* view; the raw XML is the last path segment, `form4.xml`, the same name EFTS gives |
 | `act`, `fileNumber`, `filmNumber` | `34`, `000-23985`, `261642867` | filled on a Form 4 row when this entity is the *reporting owner*, empty when it is the issuer (section 3.5) |
 
-Rows are ordered by filing date descending; rows of one day are not reliably in time order, so
-`recent_form4s` sorts by filing date and then acceptance time, newest first.
+**Order.** The rows come newest first by filing date and, within a day, by acceptance time: in
+the five complete lists there is no exception among 3,184 pairs of adjacent rows, 1,403 of which
+share a filing date. Acceptance time alone would not give that order: in 10 of the pairs the
+newer row was accepted before the older one, and each time a row is dated another day than it was
+accepted on. Six are forms accepted after the 17:30 cut-off and dated the next business day (a
+10-Q, two 8-Ks, three 11-Ks); four involve letters and notices SEC issued itself (no-action
+letters, a notice of application), dated before or long after their acceptance (section 1.3).
+For Forms 3, 4 and 5 the two keys agree, because their filing date is the day of acceptance. SEC
+does not document the order, so `recent_form4s` sorts anyway: by filing date, then acceptance
+time, newest first. (`test_filing_lists_come_newest_first_by_filing_date_then_acceptance_time`
+recomputes these numbers.)
 
 **Errors.** An unknown CIK answers **404** with an XML body (`<Error><Code>NoSuchKey</Code>...`)
 although the header says `application/json`. `fetch_issuer` asks with `ok_statuses=(404,)` and
@@ -247,10 +317,11 @@ with `ticker, cik, name, sic, sic_description, sector, exchange`.
 
 ## 3. The three endpoints written from the published format
 
-Nothing in sections 3.1 to 3.3 has been seen on the wire. The parsers are deliberately tolerant
-(element order, spacing, missing optional parts), and they fail loudly instead of returning an
-empty result when a body is not what they expect, so that a wrong assumption shows up as an error
-on the first live run and not as silence.
+Nothing in sections 3.1 to 3.3 has been seen on the wire by this project. For 3.2 there are real
+files that others downloaded (section 0.3); for 3.1 and 3.3 there is nothing. The parsers are
+deliberately tolerant (element order, spacing, missing optional parts), and they fail loudly
+instead of returning an empty result when a body is not what they expect, so that a wrong
+assumption shows up as an error on the first live run and not as silence.
 
 ### 3.1 A. The "latest filings" Atom feed
 
@@ -317,7 +388,11 @@ Client: `fetch_submission(http, cik, accession)` and `parse_submission(text)`; t
 
 One request returns the SGML-style header and every document of the filing. The published layout
 serves the same file under the folder of **any** filer of the submission, issuer or owner, which
-is why any CIK from a feed entry will do.
+is why any CIK from a feed entry will do. One real recording shows a filing served under its
+reporting owner's folder (section 0.3); this project has not checked it live.
+
+The example is synthetic, like the fixtures. Real headers add tabs after the block names, a
+`FILING VALUES` block in each owner block, address and former-name blocks (section 0.3).
 
 ```
 <SEC-DOCUMENT>0000999001-26-000010.txt : 20261210
@@ -361,8 +436,14 @@ ISSUER:
   `REPORTING-OWNER` blocks; address, former-name and filing-value blocks are passed over.
 - `<ACCEPTANCE-DATETIME>` is read as **Washington wall-clock time** and converted to UTC with
   `timeutil.eastern_to_utc_iso`, daylight saving included. This is the published meaning of the
-  field and the single most important thing the live tests check (section 8), because the same
-  instant is available in verified UTC from the submissions API.
+  field, one real pair of documents agrees with it (section 0.3), and it is the single most
+  important thing the live tests check (section 8), because the same instant is available in
+  verified UTC from the submissions API.
+- `owner_ciks` follows the order of the header's owner blocks. That is not the order of the
+  `reportingOwner` elements in the XML: the two differ in both real multi-owner filings at hand
+  (section 0.3), so which owner comes first is for the XML to say.
+- `issuer_sic` is `None` when the issuer block has no classification line, as in the real header
+  of a trust.
 - `xml` is the `<XML>` block of the first document whose `<TYPE>` is `4` or `4/A`, handed on as
   text for `form4_xml.parse_form4`. A file with no header, no accession number or no such block
   raises `EdgarError`; a `Submission` never has an empty `xml`.
@@ -465,8 +546,11 @@ Consequences in the client:
 - `recent_form4s` only reformats the stamp (`2026-12-11T22:03:48Z`); it never shifts it.
 - The Atom feed's `<updated>` carries an explicit offset and is converted by that offset.
 - The submission header's `<ACCEPTANCE-DATETIME>` has no zone. It is converted from Eastern time,
-  on the strength of the published format alone. If that were wrong, `accepted_at` from a
-  submission would be off by four or five hours, and the live test
+  on the strength of the published format and of one real pair of documents that another project
+  recorded (section 0.3): `20220506183057` in the header of `0000320193-22-000061` is
+  `2022-05-06T22:30:57.000Z` in the submissions API, exactly as the Eastern reading predicts. One
+  pair from 2022 is not a live check; if the reading were wrong, `accepted_at` from a submission
+  would be off by four or five hours, and the live test
   `test_live_submission_header_time_equals_the_utc_time_of_the_submissions_api` would fail.
 
 ## 5. Errors the client raises
@@ -510,6 +594,12 @@ captures exist for EFTS and the submissions API; some are trimmed, and the manif
 feed, the submission text file and the ticker file are represented by files named
 `*_synthetic.*`, written by hand from the formats above.
 
+`tests/test_edgar.py` also keeps, inline, minimal copies of three of the real files of section
+0.3, cut down line by line with their tabs and spacing: a header with five owners in an order of
+its own and no classification line, the recorded header and submissions row that tie the clocks
+together, and a file in the dissemination format, which is refused. The originals stay in
+`tests/fixtures/sec/real/`, which is not part of this client's fixtures.
+
 ## 8. Live tests
 
 Six tests in `tests/test_edgar.py` are marked `live`. They talk to the real endpoints and are
@@ -533,9 +623,14 @@ the client's normal pace and take a few seconds.
 | `test_live_efts_pages_through_a_business_day` | D again, against drift: page size, paging, hit content |
 | `test_live_ticker_file_and_lookup` | C: the file loads; `AAPL`, `NVDA`, `BRK.B`, `BRK-A` resolve to the CIKs and SIC codes verified on `data.sec.gov` |
 
-The tests were dry-run once against a mocked SEC that served the fixtures, to make sure they can
-pass and that the clock test fails when the header stamp is served as UTC. They have **not** run
-against the real site.
+On 2026-12-13 the six tests were dry-run offline, with a scratch harness outside the repository
+that refused every socket connection and answered through respx: EFTS and `data.sec.gov` with the
+raw recon captures, `www.sec.gov` with the synthetic feed (without its last entry, which has no
+link), the synthetic submission files, one generated from them for Apple's newest Form 4 in the
+capture, and a generated ticker file of 5,204 rows (the four real rows of the synthetic file and
+5,200 made-up ones). All six passed, with 15 requests in about 2.4 seconds. Served again with the
+header stamps printed as UTC, exactly the two clock tests failed. That shows the tests can pass
+and can catch a wrong clock; it says nothing about the real site, where they have **not** run.
 
 If one fails, the parser for that format is wrong about something: capture the body that broke
 it (section 7 says where it goes), fix the parser against it, and update this document.
@@ -547,12 +642,19 @@ Everything on `www.sec.gov`:
 1. The Atom feed: its exact elements; whether a filing is listed once per filer; whether
    `type=4&owner=only` returns only forms 4 and 4/A; its order; how far back it reaches; the
    largest `count`; how quickly a filing appears in it.
-2. The submission text file: the header layout in practice; that `<ACCEPTANCE-DATETIME>` is
-   Eastern wall-clock time; that the file is served under every filer's folder; that a missing
-   file answers 404 rather than a redirect or an HTML page with status 200.
+2. The submission text file, live. Real files from public mirrors show the header layout and
+   agree with the parser (section 0.3), but the newest of them dates from November 2026 and none
+   was fetched by this project. That `<ACCEPTANCE-DATETIME>` is Eastern wall-clock time rests on
+   the published format and one real pair of documents from 2022; that the file is served under
+   every filer's folder, on the published layout and one real recording. How a missing file
+   answers is unknown: a 404 is what the client expects; an HTML page with status 200, reached
+   directly or through a redirect (which `Http` follows), would raise `EdgarError` ("not a
+   complete submission text file"); a 403 would be taken by `Http` for a refusal and pause every
+   `sec.gov` host for 11 minutes.
 3. `company_tickers.json`: its shape, the spelling of share-class tickers, its size and how often
    SEC regenerates it.
-4. Whether `www.sec.gov` sends cache validators (the client sends no conditional request), and
+4. Whether `www.sec.gov` sends cache validators to this client (the client sends no conditional
+   request; another project's recording shows `ETag` and `Last-Modified` on an archive file), and
    how it answers a client over the rate limit.
 5. The texts of the fair-access policy, of the operating hours and of the filing-date and
    deadline rules were stated from the published versions and not re-read.
@@ -562,8 +664,11 @@ And beyond that host:
 6. How soon after acceptance EFTS and the submissions API show a filing. The recon ran with
    EDGAR closed.
 7. The element set of ownership schema `X0609`, the version current filings declare according to
-   the EFTS hits. The synthetic submissions declare it too, but their elements follow the schema
-   as published for earlier versions; no real `X0609` document was fetched.
+   the EFTS hits. No real `X0609` document was fetched by this project, but twelve from public
+   mirrors are at hand (section 0.3): every element path of the synthetic submissions occurs in
+   them and no pair of sibling elements is reversed. Unseen is only the order, in the synthetic
+   amendment, of `dateOfOriginalSubmission` relative to `notSubjectToSection16` and the
+   non-derivative table, because the one real `X0609` amendment has neither.
 8. Whether the `act` / file-number pattern of section 3.5 and the "issuer last" order of EFTS
    hits are rules or habits.
 9. How `efts.sec.gov` and `data.sec.gov` treat an undeclared client at a higher rate than the

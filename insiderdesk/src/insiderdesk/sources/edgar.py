@@ -14,12 +14,16 @@ in ``tests/fixtures/sec/edgar/`` and the tests run against them):
   list does include the Form 4s its insiders file; ``acceptanceDateTime`` is **real UTC** (the ``Z``
   is honest); an unknown CIK answers 404.
 
-**Written from the published format, not verified.** ``www.sec.gov`` refuses automated clients that do
-not declare a contact address, and none was configured when this module was written, so no request
-was sent there. That covers the "latest filings" Atom feed, the complete submission text file and
-``company_tickers.json``. Their parsers are tolerant on purpose (element order, spacing, missing
+**Written from the published format, not verified live.** ``www.sec.gov`` refuses automated clients
+that do not declare a contact address, and none was configured when this module was written, so no
+request was sent there. That covers the "latest filings" Atom feed, the complete submission text file
+and ``company_tickers.json``. Their parsers are tolerant on purpose (element order, spacing, missing
 optional parts), their fixtures are synthetic and labelled as such, and ``tests/test_edgar.py`` holds
-live tests that check them against the real site once ``SEC_USER_AGENT`` is set.
+live tests that check them against the real site once ``SEC_USER_AGENT`` is set. The submission text
+file is checked a little further: :func:`parse_submission` was run over fourteen real files taken from
+public mirrors of EDGAR documents (never fetched from ``sec.gov`` by this project), and one of them,
+recorded together with its submissions document, confirms that the header's acceptance stamp is
+Eastern time.
 
 Every request goes through :class:`insiderdesk.http.Http`, which sets the User-Agent, paces sec.gov
 hosts at 4 requests a second, retries, and raises ``ConfigurationError`` when no contact is declared;
@@ -176,6 +180,11 @@ def _utc_stamp(value: object) -> str | None:
 def _day(value: object) -> str | None:
     parsed = parse_date(value) if isinstance(value, str) else None
     return parsed.isoformat() if parsed is not None else None
+
+
+def _calendar_day(value: date) -> date:
+    """A ``datetime`` (which is also a ``date``) stands for its calendar day, so the two compare."""
+    return value.date() if isinstance(value, datetime) else value
 
 
 def _warn_or_raise(what: str, seen: int, unreadable: int) -> None:
@@ -415,9 +424,11 @@ async def search_form4(http: Http, start: date, end: date, *, offset: int = 0) -
     Verified live: the request shape (``from`` is sent only for later pages, exactly as captured), the
     page size, and that pages do not overlap. A weekend day answers an empty page with total 0.
     EFTS serves only the first 10,000 results of a query, so the last usable ``offset`` is 9,900; a
-    range that holds more filings has to be split by date. Raises :class:`EdgarError` for a range or
-    offset that cannot be asked for (no request is sent) and for a body without results.
+    range that holds more filings has to be split by date. A ``datetime`` stands for its calendar
+    day, so dates and datetimes may be mixed. Raises :class:`EdgarError` for a range or offset that
+    cannot be asked for (no request is sent) and for a body without results.
     """
+    start, end = _calendar_day(start), _calendar_day(end)
     if end < start:
         raise EdgarError(f"the date range ends before it starts: {start} to {end}")
     if offset < 0 or offset + EFTS_PAGE_SIZE > EFTS_MAX_WINDOW:
@@ -468,11 +479,14 @@ _ISSUER_KEYS = ("COMPANY CONFORMED NAME", "CENTRAL INDEX KEY", "STANDARD INDUSTR
 class Submission:
     """One Form 4 or 4/A submission: what its header says, and the ownership XML it carries.
 
-    ``accepted_at`` is the header's ``<ACCEPTANCE-DATETIME>``, an Eastern wall-clock stamp according to
-    the published format, converted to UTC. ``filed_date`` and ``period`` are ``YYYY-MM-DD``. The
-    issuer fields and ``issuer_sic`` (the bracketed code of the issuer block) are None when the header
-    does not give them. ``documents`` lists every document in the file as ``{"type", "filename"}``.
-    ``xml`` is never empty.
+    ``accepted_at`` is the header's ``<ACCEPTANCE-DATETIME>``, an Eastern wall-clock stamp, converted to
+    UTC: the published meaning, which one real file confirms against the submissions API.
+    ``filed_date`` and ``period`` are ``YYYY-MM-DD``. The issuer fields and ``issuer_sic`` (the
+    bracketed code of the issuer block) are None when the header does not give them; the header of a
+    real trust has no classification line at all. ``owner_ciks`` follows the order of the header's
+    owner blocks, which is not the order of the ``reportingOwner`` elements in the XML: the two differ
+    in both real multi-owner filings checked, so which owner comes first is for the XML to say.
+    ``documents`` lists every document in the file as ``{"type", "filename"}``. ``xml`` is never empty.
     """
 
     accession: str
@@ -514,11 +528,13 @@ def _numeric_cik(value: str | None) -> str | None:
 def _read_header(header: str) -> tuple[dict[str, str], dict[str, str], list[str]]:
     """``(top-level fields, issuer fields, reporting-owner CIKs in order)`` from the header text.
 
-    Lines are ``KEY:<spaces or tabs>VALUE``; a line without a value opens a block. Only two block
-    names change whose fields are being read: ``ISSUER`` and ``REPORTING-OWNER`` (also written with a
-    space). Every other valueless line (``OWNER DATA``, ``COMPANY DATA``, address and former-name
-    blocks, empty fields) is passed over, so indentation and block order do not matter. The first
-    value of a key wins within its block, and each owner block contributes its first CIK.
+    Lines are ``KEY:<spaces or tabs>VALUE``; a line without a value opens a block (real headers put
+    tabs after the colon of a block name, ``ISSUER:\\t\\t``). Only two block names change whose fields
+    are being read: ``ISSUER`` and ``REPORTING-OWNER`` (also written with a space). Every other
+    valueless line (``OWNER DATA``, ``COMPANY DATA``, ``FILING VALUES``, address and former-company
+    blocks, fields left empty such as ``ORGANIZATION NAME``) is passed over, so indentation and block
+    order do not matter. The first value of a key wins within its block, and each owner block
+    contributes its first CIK.
     """
     top: dict[str, str] = {}
     issuer: dict[str, str] = {}
@@ -554,17 +570,23 @@ def _document_field(block: str, name: str) -> str | None:
 def parse_submission(text: bytes | str) -> Submission:
     """Read a complete submission text file: the SGML-style header and the ownership XML.
 
-    Written from the published format; the fixtures are synthetic. Header fields may come in any
-    order and with any spacing (see :func:`_read_header`). The XML is the ``<XML>`` block of the first
-    document whose ``<TYPE>`` is 4 or 4/A; it is returned as text and not interpreted here. Bytes are
-    read as UTF-8 and, failing that, as Latin-1.
+    Written from the published format, then run over fourteen real files from public mirrors of EDGAR
+    documents (``docs/sources/sec.md``, section 0.3); the test suite uses synthetic files and minimal
+    copies of the real cases. Header fields may come in any order and with any spacing (see
+    :func:`_read_header`). The XML is the ``<XML>`` block of the first document whose ``<TYPE>`` is 4
+    or 4/A; it is returned as text and not interpreted here. Bytes are read as UTF-8 and, failing
+    that, as Latin-1.
 
-    ``<ACCEPTANCE-DATETIME>`` is treated as Eastern wall-clock time, which is what the format says and
-    what the live test compares against the UTC value of the submissions API. A stamp in the hour
-    that repeats when daylight saving ends is read as the first of the two; EDGAR is closed then.
+    ``<ACCEPTANCE-DATETIME>`` is treated as Eastern wall-clock time. That is what the format says, one
+    real pair of documents agrees (``20220506183057`` in the header of ``0000320193-22-000061`` is
+    ``2022-05-06T22:30:57.000Z`` in the submissions API), and a live test compares the two again. A
+    stamp in the hour that repeats when daylight saving ends is read as the first of the two; EDGAR
+    is closed then.
 
     Raises :class:`EdgarError` when there is no ``<SEC-HEADER>``, no accession number, or no ``<XML>``
-    block in a document of type 4 or 4/A. It never returns a submission with empty ``xml``.
+    block in a document of type 4 or 4/A. It never returns a submission with empty ``xml``. The
+    dissemination format of EDGAR's daily feed archives (``<SUBMISSION>`` and tags such as
+    ``<ACCESSION-NUMBER>``, without a ``<SEC-HEADER>``) is another format and is refused.
     """
     if isinstance(text, bytes):
         try:
@@ -617,7 +639,8 @@ async def fetch_submission(http: Http, cik: str | int, accession: str) -> Submis
     """Fetch and read the complete submission text file of one filing.
 
     ``cik`` may be any filer of the submission: the published layout serves the same file under the
-    issuer's and each reporting owner's folder (not verified). A 404 becomes :class:`EdgarError`
+    issuer's and each reporting owner's folder (seen in one real recording, a file served under its
+    reporting owner's folder; not verified live). A 404 becomes :class:`EdgarError`
     carrying the URL; it is requested with ``ok_statuses=(404,)`` so that one missing file is an
     answer, not a failure of the host. A file that answers for another accession is refused.
     """
@@ -699,8 +722,10 @@ def recent_form4s(payload: dict[str, Any], since: date) -> list[FeedEntry]:
     Verified against live captures: the list of an issuer does include the Form 4s its insiders file,
     and ``acceptanceDateTime`` is real UTC, so it is only reformatted, never shifted. ``xml_name`` is
     the last segment of ``primaryDocument``, whose ``xslF345X0N/`` prefix names the rendered view, not
-    the raw file. Rows are sorted here by filing date, then acceptance time: the source orders by
-    filing date only.
+    the raw file. Rows are sorted here by filing date, then acceptance time. The captured lists were
+    already in that order (no exception among 3,184 adjacent rows of five complete lists), but SEC
+    does not document it, and acceptance time alone would not do: a filing accepted after the 17:30
+    cut-off can carry the next day's filing date (Forms 4 cannot; theirs is the day of acceptance).
 
     A filer's list mixes two roles. A company that also files as a reporting owner (Berkshire
     Hathaway does) has Form 4s about *other* issuers in its list, so a row here is not proof that the
@@ -723,7 +748,7 @@ def recent_form4s(payload: dict[str, Any], since: date) -> list[FeedEntry]:
         )
     accessions, forms, filed, accepted, documents = columns
 
-    floor = since.date() if isinstance(since, datetime) else since
+    floor = _calendar_day(since)
     name = _text(payload.get("name")) or ""
     entries: list[FeedEntry] = []
     for i, raw_form in enumerate(forms):

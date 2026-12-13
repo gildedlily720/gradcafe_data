@@ -344,6 +344,26 @@ def test_footnote_ids_are_collected_in_document_order_without_repeats() -> None:
     assert doc.footnotes["F4"] == "Nobody refers to this one."
 
 
+def test_footnote_ids_are_read_without_surrounding_spaces() -> None:
+    row = transaction().replace(v("transactionShares", "1000"), v("transactionShares", "1000", note=" F1 "))
+    notes = '<footnotes><footnote id=" F1 ">Purchased in the open market.</footnote></footnotes>'
+    doc = parse_form4(document(non_derivative(row) + notes))
+    assert doc.rows[0].footnote_ids == doc.rows[0].tx_footnote_ids == ["F1"]
+    assert footnote_text(doc, doc.rows[0]) == "Purchased in the open market."
+
+
+def test_stray_markup_inside_a_footnote_or_the_remarks_keeps_all_of_its_text() -> None:
+    body = (
+        non_derivative(transaction())
+        + '<footnotes><footnote id="F1">Purchased in the <b>open market</b> on Nasdaq.</footnote></footnotes>'
+        + "<remarks>Exhibit 24 - <i>Power of Attorney</i></remarks>"
+    )
+    doc = parse_form4(document(body))
+    # the text of an element is all the text inside it, as XPath reads it
+    assert doc.footnotes["F1"] == "Purchased in the open market on Nasdaq."
+    assert doc.remarks == "Exhibit 24 - Power of Attorney"
+
+
 def test_row_without_footnotes_has_empty_text() -> None:
     doc = parse_form4((FORM4 / "ceo_single_purchase.xml").read_bytes())
     assert footnote_text(doc, doc.rows[0]) == ""
@@ -358,6 +378,21 @@ def test_bom_leading_whitespace_and_encoding_declaration() -> None:
     from_text = parse_form4("﻿\n  " + xml)
     assert from_bytes == from_text
     assert from_bytes.rows[0].shares == 1000.0
+
+
+def test_bytes_like_input_is_read_like_bytes() -> None:
+    data = document(non_derivative(transaction())).encode("utf-8")
+    expected = parse_form4(data)
+    assert parse_form4(bytearray(data)) == expected
+    assert parse_form4(memoryview(data)) == expected
+
+
+def test_wrapper_tag_inside_the_document_is_not_mistaken_for_the_submission_wrapper() -> None:
+    # Only an <XML> tag before the root opens the complete-submission wrapper.
+    remarks = "<remarks><![CDATA[Exhibit list: <XML> attachments follow.]]></remarks>"
+    doc = parse_form4(document(non_derivative(transaction()) + remarks))
+    assert doc.remarks == "Exhibit list: <XML> attachments follow."
+    assert len(doc.rows) == 1
 
 
 def test_non_ascii_text_survives() -> None:
@@ -447,6 +482,7 @@ def test_row_without_a_code_and_code_in_lower_case() -> None:
         ("1e5", None),
         ("NaN", None),
         ("Infinity", None),
+        ("1" + "0" * 400, None),  # plain digits, but too large for a float: overflows to infinity
         ("$5", None),
         ("five", None),
         ("", None),
@@ -482,6 +518,19 @@ def test_relationship_flags(text: str, expected: bool) -> None:
     assert (owner.is_director, owner.is_officer, owner.is_ten_percent_owner, owner.is_other) == (
         expected,
     ) * 4
+
+
+def test_officer_title_and_other_text_are_read() -> None:
+    relationship = (
+        "<isOfficer>1</isOfficer><officerTitle> EVP &amp; CFO </officerTitle>"
+        "<isOther>1</isOther><otherText>Member of a 13(d) group</otherText>"
+    )
+    owner = parse_form4(document(owners=owner_xml(relationship=relationship))).owners[0]
+    assert (owner.officer_title, owner.other_text) == ("EVP & CFO", "Member of a 13(d) group")
+    group_member = owner_xml(
+        relationship="<isOther>1</isOther><otherText>Member of a 13(d) group</otherText>"
+    )
+    assert role_title(parse_form4(document(owners=group_member)).owners[0]) == "Member of a 13(d) group"
 
 
 @pytest.mark.parametrize(
@@ -602,6 +651,9 @@ ENTITY_BOMB = (
     '<!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;">]><ownershipDocument><issuer><issuerCik>&b;</issuerCik></issuer>'
     "</ownershipDocument>"
 )
+# Digits that str.isdigit() accepts but a CIK never uses ("999001" written in other scripts).
+FULL_WIDTH_CIK = "\uff19\uff19\uff19\uff10\uff10\uff11"
+ARABIC_INDIC_CIK = "\u0669\u0669\u0669\u0660\u0660\u0661"
 EXTERNAL_ENTITY = (
     '<?xml version="1.0"?><!DOCTYPE ownershipDocument [<!ENTITY x SYSTEM "file:///nonexistent">]>'
     "<ownershipDocument><issuer><issuerCik>&x;</issuerCik></issuer></ownershipDocument>"
@@ -622,6 +674,8 @@ EXTERNAL_ENTITY = (
         (document(issuer="<issuer><issuerName>Example Robotics Inc</issuerName></issuer>"), "issuer CIK"),
         (document(issuer="<issuer><issuerCik>ABC123</issuerCik></issuer>"), "issuer CIK"),
         (document(issuer="<issuer><issuerCik>12345678901</issuerCik></issuer>"), "issuer CIK"),
+        (document(issuer=f"<issuer><issuerCik>{FULL_WIDTH_CIK}</issuerCik></issuer>"), "issuer CIK"),
+        (document(issuer=f"<issuer><issuerCik>{ARABIC_INDIC_CIK}</issuerCik></issuer>"), "issuer CIK"),
         (document(issuer=""), "issuer CIK"),
         (document(owners=""), "no reporting owner"),
         (document(owners=owner_xml(cik=None)), "reporting owner has no usable CIK"),
@@ -727,6 +781,16 @@ def officer(title: str | None, **boxes: bool) -> ReportingOwner:
         ("Chair of the Board", "chair"),
         ("COO", "coo"),
         ("CEO of the General Partner", "ceo"),
+        ("CEO & Director", "ceo"),
+        ("CEO, Director", "ceo"),
+        ("Chief Exec. Officer", "ceo"),
+        ("President and Chief Executive", "ceo"),
+        ("PEO", "ceo"),
+        ("Chief Financial and Accounting Officer", "cfo"),
+        ("PFO", "cfo"),
+        ("COB", "chair"),
+        ("Pres.", "president"),
+        ("Chief Operations Officer", "coo"),
         ("Chief Accounting Officer", "officer"),
         ("Treasurer and Secretary", "officer"),
         # somebody else's office, or not held now
@@ -738,12 +802,31 @@ def officer(title: str | None, **boxes: bool) -> ReportingOwner:
         ("CEO-Elect", "officer"),
         ("Vice-Chairman", "officer"),
         ("Executive Vice President", "officer"),
+        # a preposition reaches every office listed after it; a modifier binds one word
+        ("Assistant to the President and CEO", "officer"),
+        ("Chief of Staff to the Chairman, President and CEO", "officer"),
+        ("Office of the CEO and President", "officer"),
+        ("Executive Assistant to the CEO", "officer"),
+        ("Vice President and Chief Financial Officer", "cfo"),
+        ("Assistant to the President; Chief Financial Officer", "cfo"),  # a new clause is not reached
+        ("Assistant to the President and Director of Finance and CFO", "cfo"),  # nor a later title
+        ("Assistant to the President and the CEO", "officer"),
         # scoped to a unit of the company
         ("CEO, North America", "officer"),
         ("President - Refining", "officer"),
         ("Division President", "officer"),
         ("President of Example Subsidiary", "officer"),
         ("President and CEO, Example Division", "officer"),
+        ("CEO North America", "officer"),
+        ("President Asia Pacific", "officer"),
+        ("CEO of Example Division, Member of the Board of Directors", "officer"),  # "of" stops at the comma
+        # a scope or a "not now" binds its own title only
+        ("President of Example Subsidiary and Chief Financial Officer", "cfo"),
+        ("CEO, North America and CFO", "cfo"),
+        ("Chief Financial Officer and CEO-Elect", "cfo"),
+        # stated at company level
+        ("Chief Executive Officer for the General Partner", "ceo"),
+        ("CFO at the Company", "cfo"),
     ],
 )
 def test_role_class_from_officer_title(title: str | None, expected: str) -> None:
@@ -797,6 +880,40 @@ def test_role_class_reads_the_remarks_only_when_the_title_points_there() -> None
     assert role_class(officer("See Remarks")) == "officer"
     assert role_class(officer("Vice President"), "Chief Executive Officer") == "officer"
     assert role_class(officer(None), "Chief Executive Officer") == "officer"
+    # somebody else's office named in the remarks is not the owner's
+    reports = "Chief Financial Officer. The reporting person reports to the President and CEO."
+    assert role_class(officer("See Remarks"), reports) == "cfo"
+    # the pointer is cut out of a title that also names an office, and the remarks start a new clause
+    assert (
+        role_class(officer("Chief Financial Officer, see Remarks"), "Exhibit 24 - Power of Attorney") == "cfo"
+    )
+    assert role_class(officer("See Remark 1"), "Chief Executive Officer") == "ceo"
+
+
+# Labelled titles in the shape of two real filings (the wording is shortened and the names left out).
+LABELLED_CEO = (
+    "Officer title: Chief Executive Officer. This Form 4 has been compiled to reflect the specific "
+    "transactions described herein and is not intended to disclose all securities held by the Reporting Person."
+)
+LABELLED_SVP = "Title: Senior Vice President of Quality and Enabling Functions"
+
+
+@pytest.mark.parametrize(
+    ("remarks", "expected"),
+    [
+        (LABELLED_CEO, "ceo"),
+        (LABELLED_SVP, "officer"),
+        ("Exhibit 24 - Power of Attorney. Officer's title: Chief Financial Officer", "cfo"),
+        # the labelled title is read alone, so a later sentence cannot raise the class
+        (
+            "Title: Vice President, Sales. The reporting person reports to the Chief Executive Officer.",
+            "officer",
+        ),
+        ("Officer title: Chief Financial Officer. The Chairman and CEO of the Issuer is her spouse.", "cfo"),
+    ],
+)
+def test_role_class_reads_a_labelled_title_in_the_remarks(remarks: str, expected: str) -> None:
+    assert role_class(officer("See Remarks"), remarks) == expected
 
 
 @pytest.mark.parametrize(
@@ -826,6 +943,39 @@ def test_role_class_reads_the_remarks_only_when_the_title_points_there() -> None
         (officer("See Remarks"), "Exhibit 24 - Power of Attorney", "See Remarks"),
         (officer("See Remarks"), "Chief Financial Officer. " + "Additional explanation. " * 5, "See Remarks"),
         (officer("Vice President"), "Chief Executive Officer", "Vice President"),
+        # a title the remarks label is taken whatever the length of the remarks
+        (officer("See Remarks"), LABELLED_CEO, "Chief Executive Officer"),
+        (officer("See Remarks"), LABELLED_SVP, "Senior Vice President of Quality and Enabling Functions"),
+        (
+            officer("See Remarks"),
+            "Title: Sr. Vice President, Sales. Exhibit 24 - Power of Attorney",
+            "Sr. Vice President, Sales",
+        ),
+        (officer("See Remarks"), "Title: CEO. Exhibit 24 - Power of Attorney", "CEO"),
+        (officer("See Remarks"), "Remark 1: Officer Title: President & COO; Exhibit 24", "President & COO"),
+        (
+            officer("See Remarks"),
+            "Exhibit 24 - Officer Title: Chief Financial Officer",
+            "Chief Financial Officer",
+        ),
+        (
+            officer("See Remarks"),
+            "Officer title: Chief Financial Officer,; Exhibit 24",
+            "Chief Financial Officer",
+        ),
+        (officer("See Remark 1"), "Chief Executive Officer", "Chief Executive Officer"),
+        (
+            officer("see remarks"),
+            "Exhibit 24. Officer's title: Chief Financial Officer.",
+            "Chief Financial Officer",
+        ),
+        # not a label, or a label with nothing usable after it
+        (officer("See Remarks"), "Security title: Common Stock", "See Remarks"),
+        (officer("See Remarks"), "Title:", "See Remarks"),
+        (officer("See Remarks"), "Title: 2026-12-09", "See Remarks"),
+        (officer("See Remarks"), "Title: " + "Senior Vice President " * 5, "See Remarks"),
+        # a label is only read when the title field points at the remarks
+        (officer("Vice President"), "Officer title: Chief Executive Officer", "Vice President"),
     ],
 )
 def test_role_title(owner: ReportingOwner, remarks: str, expected: str) -> None:
@@ -900,6 +1050,8 @@ def test_entity_tokens_mark_an_entity_in_any_case(token: str) -> None:
         "Doe Jane Q Revocable Trust",
         "BANK OF EXAMPLE",
         "EXAMPLE CORP /DE/",
+        "EXAMPLE AG /FI/",  # EDGAR's state or country tag is not the last word of the name
+        "EXAMPLE INDUSTRIAS S.A.B. DE C.V.",  # a dotted form that is not the last word
         "Example Holdings, Inc.",
         "EXAMPLE & CO",
     ],
@@ -918,6 +1070,10 @@ def test_entity_names(name: str) -> None:
         "GROUPER FINN",
         "INCE MARK",
         "CORPUS ELENA",
+        "DOE VINCENT A",  # "INC" inside a word is not the word
+        "ROE RALPH J",  # nor "LP"
+        "DOE A.GRACE",  # initials run into a name are not a dotted form ("A.G")
+        "ROE N.VALERIE",
         "BANK JANE Q",  # EDGAR writes the surname first, so a first word alone is a surname
         "HOLDING JANE Q",
         "CORP ALEX",

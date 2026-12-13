@@ -24,7 +24,7 @@ import respx
 
 import insiderdesk.sources as sources_package
 from helpers import FIXTURES, no_sleep, run
-from insiderdesk.bots import congress
+from insiderdesk.bots import congress, convergence
 from insiderdesk.bots.base import Context
 from insiderdesk.bots.congress import CongressRadar, RosterUnavailable
 from insiderdesk.bots.convergence import Convergence
@@ -79,6 +79,7 @@ from insiderdesk.sources.ptr import (
     ReportRef,
 )
 from insiderdesk.store import SIG_KILLED, SIG_NEW, SIG_PASSED, Store
+from insiderdesk.timeutil import parse_iso
 
 # --- the invented world ------------------------------------------------------------------------------
 NOW = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)  # a Thursday, 10:00 in Washington
@@ -206,6 +207,19 @@ class Clock:
         return self.now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+@dataclass(frozen=True)
+class UnconfirmedMatch:
+    """A roster answer marked provisional: the legislator is listed as serving, but no published
+    term covers the filing date yet. ``provisional`` is outside the contract the bot was written
+    against (the bot reads it when present), so the answer is built here rather than with the
+    roster module's own ``MemberMatch``."""
+
+    status: str
+    member: Member | None
+    how: str
+    provisional: bool = True
+
+
 class FakeRoster:
     """The roster contract over four invented legislators. Filers are recognised by the name the
     source prints; terms are inclusive date ranges (no entry: in office on every day)."""
@@ -224,6 +238,7 @@ class FakeRoster:
         }
         self.terms: dict[str, list[tuple[str, str]]] = {"L000903": [("2023-01-03", "2026-11-15")]}
         self.ambiguous: set[str] = set()
+        self.provisional: set[str] = set()  # printed names whose current term is not published yet
         self.specific = {"HSAS": "defense", "SSBK": "financials"}
         self.broad = {"HSWM"}
         self.asked_about: list[str] = []
@@ -241,7 +256,7 @@ class FakeRoster:
         terms = self.terms.get(bioguide)
         return terms is None or any(start <= text <= end for start, end in terms)
 
-    def match(self, ref: ReportRef, report: PtrReport | None = None) -> MemberMatch:
+    def match(self, ref: ReportRef, report: PtrReport | None = None) -> MemberMatch | UnconfirmedMatch:
         self.asked_about.append(ref.report_id)
         name = (report.filer_name if report is not None else "") or ref.filer_name
         if name in self.ambiguous:
@@ -254,11 +269,14 @@ class FakeRoster:
             return MemberMatch(
                 MATCH_SITTING, member, f"the name {name} belongs to {member.bioguide}, in office on {day}"
             )
-        return MemberMatch(
-            MATCH_FORMER, member, f"the name {name} belongs to {member.bioguide}, not in office on {day}"
-        )
+        how = f"the name {name} belongs to {member.bioguide}, not in office on {day}"
+        if name in self.provisional:
+            return UnconfirmedMatch(MATCH_FORMER, member, f"{how} by the published terms, but still listed")
+        return MemberMatch(MATCH_FORMER, member, how)
 
-    def committee_match(self, member: Member, *, sector: str | None, sic: str | None = None) -> dict[str, Any]:
+    def committee_match(
+        self, member: Member, *, sector: str | None, sic: str | None = None
+    ) -> dict[str, Any]:
         nothing = {
             "level": None,
             "committee": None,
@@ -541,7 +559,12 @@ def report(
     **more: Any,
 ) -> PtrReport:
     return PtrReport(
-        ref=of, filer_name=of.filer_name, filed_at=filed_at, filed_precision=precision, rows=list(rows or []), **more
+        ref=of,
+        filer_name=of.filer_name,
+        filed_at=filed_at,
+        filed_precision=precision,
+        rows=list(rows or []),
+        **more,
     )
 
 
@@ -578,7 +601,9 @@ def snapshot(store: Store) -> dict[str, Any]:
             "SELECT id, source, ext_id, disposition, kill_reason, is_backfill, n_rows, n_kept, payload "
             "FROM filings ORDER BY id"
         ),
-        "rows": store.query("SELECT id, filing_id, seq, disposition, kill_reason FROM transactions ORDER BY id"),
+        "rows": store.query(
+            "SELECT id, filing_id, seq, disposition, kill_reason FROM transactions ORDER BY id"
+        ),
         "signals": store.query(
             "SELECT id, key, status, rescore, is_backfill, filing_ids, details FROM signals ORDER BY id"
         ),
@@ -753,7 +778,14 @@ def test_the_scorer_and_the_brief_accept_the_signal_as_emitted(settings: Setting
     assert signal is not None and (scored.scanned, scored.kept, scored.errors) == (1, 1, 0)
     assert signal["status"] == SIG_PASSED and signal["kill_reason"] is None
     parts = signal["score_detail"]["components"]
-    assert [c["code"] for c in parts] == ["base", "amount", "committee", "committee_rank", "freshness", "owner"]
+    assert [c["code"] for c in parts] == [
+        "base",
+        "amount",
+        "committee",
+        "committee_rank",
+        "freshness",
+        "owner",
+    ]
     assert signal["score"] == sum(c["points"] for c in parts) >= signal["score_detail"]["threshold"]
     assert [m["name"] for m in signal["score_detail"]["evidence"]["cluster"]] == ["Dana Whitfield"]
 
@@ -802,7 +834,11 @@ def test_sales_and_options_reported_to_the_senate_carry_the_senators_seat_and_le
     sale = d.signal(SENATE_ID, "7", SRC_SENATE)
     assert sale is not None and sale["key"] == f"senate_ptr:{SENATE_ID}:7"
     assert (sale["direction"], sale["amount_min"], sale["amount_max"]) == (DIR_SELL, 50_000_001.0, None)
-    assert (sale["actor"], sale["actor_role"], sale["official_url"]) == ("James Okafor", "Sen. GA (D)", listed.url)
+    assert (sale["actor"], sale["actor_role"], sale["official_url"]) == (
+        "James Okafor",
+        "Sen. GA (D)",
+        listed.url,
+    )
     assert sale["published_at"] == "2026-12-09T05:00:00Z"  # the filing date at 00:00 in Washington
     details = sale["details"]
     assert details["member"] == {
@@ -860,7 +896,11 @@ ROW_RULES = [
     ("fund by its name", {"name": "Short Term Corporate Bond ETF", "ticker": "STCB"}, "ptr_fund_or_etf"),
     ("no ticker", {"ticker": None}, "ptr_no_ticker"),
     ("placeholder ticker", {"ticker": "--"}, "ptr_no_ticker"),
-    ("ticker hinted in the name only", {"ticker": None, "details": {"ticker_in_name": "ACME"}}, "ptr_no_ticker"),
+    (
+        "ticker hinted in the name only",
+        {"ticker": None, "details": {"ticker_in_name": "ACME"}},
+        "ptr_no_ticker",
+    ),
     ("below the minimum", BELOW, "ptr_below_min_amount"),
     # two rules at once: the earlier one decides
     ("unreadable before exchange", {"tx": TX_EXCHANGE, "low": None, "high": None}, "ptr_unreadable_row"),
@@ -873,7 +913,9 @@ ROW_RULES = [
 ]
 
 
-@pytest.mark.parametrize("changes, reason", [case[1:] for case in ROW_RULES], ids=[case[0] for case in ROW_RULES])
+@pytest.mark.parametrize(
+    "changes, reason", [case[1:] for case in ROW_RULES], ids=[case[0] for case in ROW_RULES]
+)
 def test_each_row_rule_kills_its_row_and_the_first_that_fires_decides(
     settings: Settings, store: Store, changes: dict[str, Any], reason: str
 ) -> None:
@@ -907,10 +949,18 @@ def test_a_row_dated_outside_the_filers_time_in_office_is_not_a_members_trade(
     stats = d.go()
 
     filing = d.filing("20039030")
-    assert (filing["disposition"], filing["actor"], filing["actor_id"]) == (KEPT, "Maren Lindqvist", "L000903")
+    assert (filing["disposition"], filing["actor"], filing["actor_id"]) == (
+        KEPT,
+        "Maren Lindqvist",
+        "L000903",
+    )
     assert filing["payload"]["match"]["status"] == MATCH_FORMER
     inside, outside, undated = d.rows("20039030")
-    assert [t["kill_reason"] for t in (inside, outside, undated)] == [None, "ptr_not_member", "ptr_not_member"]
+    assert [t["kill_reason"] for t in (inside, outside, undated)] == [
+        None,
+        "ptr_not_member",
+        "ptr_not_member",
+    ]
     assert {t["actor_role"] for t in (inside, outside, undated)} == {"former Rep. AK-AL (R)"}
     assert inside["details"]["committee_match"] == NOT_IN_OFFICE
     assert (inside["details"]["sector"], inside["details"]["lag_days"]) == ("defense", 29)
@@ -1101,7 +1151,10 @@ def test_a_scanned_paper_report_is_unparsed_and_names_the_member_when_the_roster
         assert (filing["form_type"], filing["n_rows"], filing["payload"]["paper"]) == ("PTR-paper", 0, True)
         assert filing["published_at"] == "2026-12-09T05:00:00Z"
     assert (known["actor"], known["actor_id"]) == ("Dana Whitfield", "W000901")
-    assert (unknown["actor"], unknown["actor_id"]) == ("Hon. Priya Raman", None)  # as printed: nobody is guessed
+    assert (unknown["actor"], unknown["actor_id"]) == (
+        "Hon. Priya Raman",
+        None,
+    )  # as printed: nobody is guessed
     assert unknown["payload"]["match"]["status"] == MATCH_UNKNOWN
     assert counts(stats) == (2, 0, 0, 2, 0, 0) and stats.kill_reasons == {}
     assert stats.note.startswith("House: 2 new reports, 0 kept;")
@@ -1253,6 +1306,65 @@ def test_a_roster_snapshot_without_a_date_is_asked_on_every_pass(settings: Setti
     assert d.house.fetched == ["20039050"] * 2  # nothing says the snapshot is the same one
 
 
+def unconfirmed_whitfield(d: Desk) -> None:
+    """The roster still lists Whitfield as serving, but her new term is not published: its last
+    published term ended on 2026-12-01, so on the filing date it can only say "former"."""
+    d.roster.terms["W000901"] = [("2025-01-03", "2026-12-01")]
+    d.roster.provisional.add("Hon. Dana Whitfield")
+    d.house.add(report(ref("20039001"), [row("1", on="2026-11-20"), row("2")]))
+
+
+def test_a_provisional_answer_of_the_roster_waits_like_an_unknown_filer_until_the_term_is_published(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store)
+    unconfirmed_whitfield(d)
+    first = d.go()
+
+    assert counts(first) == (0, 0, 0, 0, 1, 0)
+    assert first.note.startswith(
+        "House: 1 filed by a legislator whose current term the roster does not show yet;"
+    )
+    held = d.filing("20039001")
+    assert (held["disposition"], held["actor"], held["actor_id"]) == (ERROR, "Dana Whitfield", "W000901")
+    assert held["payload"]["match"]["status"] == MATCH_FORMER
+    assert held["payload"]["match"]["provisional"] is True
+    assert "(former, provisional)" in held["payload"]["error"] and d.rows("20039001") == []
+
+    # The same snapshot is not asked again; the next one publishes the term and both trades count.
+    assert counts(d.later()) == (0, 0, 0, 0, 0, 0) and d.house.fetched == ["20039001"]
+    d.roster.terms["W000901"] = [("2025-01-03", "2027-01-03")]
+    d.roster.provisional.clear()
+    d.roster.as_of = "2026-12-10T18:00:00Z"
+    stats = d.later()
+
+    assert counts(stats) == (1, 1, 0, 0, 0, 2)
+    filing = d.filing("20039001")
+    assert filing["payload"]["match"]["status"] == MATCH_SITTING
+    assert "provisional" not in filing["payload"]["match"]
+    assert {t["actor_role"] for t in d.rows("20039001")} == {"Rep. TX-7 (R)"}
+
+
+def test_a_provisional_answer_still_standing_after_five_days_is_judged_on_the_published_terms(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store)
+    unconfirmed_whitfield(d)
+    d.go()
+
+    d.clock.now = NOW + timedelta(days=5)
+    closed = d.go()
+
+    final = d.filing("20039001")
+    assert (final["disposition"], final["actor_id"], final["is_backfill"]) == (KEPT, "W000901", 1)
+    assert final["payload"]["match"]["provisional"] is True and "error" not in final["payload"]
+    inside, after = d.rows("20039001")
+    assert (inside["kill_reason"], after["kill_reason"]) == (None, "ptr_not_member")
+    assert {t["actor_role"] for t in (inside, after)} == {"former Rep. TX-7 (R)"}
+    assert inside["details"]["committee_match"] == NOT_IN_OFFICE
+    assert counts(closed) == (0, 0, 0, 0, 0, 1)  # old news by now: history, kept as context
+
+
 # --- history, live, seen to appear -------------------------------------------------------------------
 def test_old_reports_are_history_recent_ones_are_live_and_one_seen_to_appear_is_live_whatever_its_stamp(
     settings: Settings, store: Store
@@ -1275,7 +1387,9 @@ def test_old_reports_are_history_recent_ones_are_live_and_one_seen_to_appear_is_
     assert store.funnel()["scanned"] == 1 and store.history_counts()["records"] == 1
 
     # Fifteen minutes later a report with a six-day-old stamp shows up in the list.
-    d.house.add(report(ref("20038500", filed="2026-12-04"), [row(on="2026-11-30")], filed_at="2026-12-04T15:00:00Z"))
+    d.house.add(
+        report(ref("20038500", filed="2026-12-04"), [row(on="2026-11-30")], filed_at="2026-12-04T15:00:00Z")
+    )
     second = d.later()
     seen = d.clock.stamp
     surfaced = d.filing("20038500")
@@ -1290,7 +1404,11 @@ def test_old_reports_are_history_recent_ones_are_live_and_one_seen_to_appear_is_
     d.score()
     assert {
         key: (s["status"], s["kill_reason"])
-        for key, s in (("old", d.signal("20038001")), ("recent", d.signal("20039001")), ("late", d.signal("20038500")))
+        for key, s in (
+            ("old", d.signal("20038001")),
+            ("recent", d.signal("20039001")),
+            ("late", d.signal("20038500")),
+        )
         if s is not None
     } == {
         "old": (SIG_KILLED, "stale_at_first_sight"),
@@ -1299,14 +1417,18 @@ def test_old_reports_are_history_recent_ones_are_live_and_one_seen_to_appear_is_
     }
 
     # After a gap longer than ALERT_MAX_AGE_HOURS the previous list proves nothing any more.
-    d.house.add(report(ref("20038600", filed="2026-12-05"), [row(on="2026-12-01")], filed_at="2026-12-05T15:00:00Z"))
+    d.house.add(
+        report(ref("20038600", filed="2026-12-05"), [row(on="2026-12-01")], filed_at="2026-12-05T15:00:00Z")
+    )
     third = d.later(hours=49)
     after_gap = d.filing("20038600")
     assert (after_gap["is_backfill"], after_gap["payload"]["visible_at"]) == (1, None)
     assert counts(third) == (0, 0, 0, 0, 0, 1)
 
     # With polls close together again, the next one to appear is seen appearing.
-    d.house.add(report(ref("20038700", filed="2026-12-06"), [row(on="2026-12-02")], filed_at="2026-12-06T15:00:00Z"))
+    d.house.add(
+        report(ref("20038700", filed="2026-12-06"), [row(on="2026-12-02")], filed_at="2026-12-06T15:00:00Z")
+    )
     d.later()
     assert d.filing("20038700")["payload"]["visible_at"] == d.clock.stamp
 
@@ -1326,7 +1448,12 @@ def test_reports_left_over_by_the_per_run_cap_are_not_taken_for_new_arrivals(
 
     assert d.house.fetched == ["20039002", "20039001"]  # newest first, two per run
     assert first.note.startswith("House: 2 new reports, 2 kept, 2 more waiting for the next run;")
-    assert store.kv_get("congress:house_ptr:listed")["ids"] == ["20038001", "20039002", "20039001", "20038002"]
+    assert store.kv_get("congress:house_ptr:listed")["ids"] == [
+        "20038001",
+        "20039002",
+        "20039001",
+        "20038002",
+    ]
 
     second = d.later()
     assert d.house.fetched[2:] == ["20038002", "20038001"]
@@ -1355,7 +1482,10 @@ def test_reports_older_than_the_previous_listings_window_are_not_seen_to_appear(
     d.later()
 
     widened, appeared = d.filing("20038001"), d.filing("20038900")
-    assert (widened["is_backfill"], widened["payload"]["visible_at"]) == (1, None)  # the old list never looked there
+    assert (widened["is_backfill"], widened["payload"]["visible_at"]) == (
+        1,
+        None,
+    )  # the old list never looked there
     assert (appeared["is_backfill"], appeared["payload"]["visible_at"]) == (0, d.clock.stamp)
 
 
@@ -1366,9 +1496,69 @@ def test_without_an_age_limit_nothing_is_history(settings: Settings, store: Stor
     stats = d.go()
 
     assert d.filing("20038001")["is_backfill"] == 0 and counts(stats) == (1, 1, 0, 0, 0, 1)
-    d.house.add(report(ref("20038002", filed="2026-12-02"), [row(on="2026-11-26")], filed_at="2026-12-02T15:00:00Z"))
+    d.house.add(
+        report(ref("20038002", filed="2026-12-02"), [row(on="2026-11-26")], filed_at="2026-12-02T15:00:00Z")
+    )
     d.later(days=30)  # no limit: the previous list still counts however old it is
     assert d.filing("20038002")["payload"]["visible_at"] == d.clock.stamp
+
+
+# The report of each case is filed on 2026-12-08; with no stamp of its own it stands at 00:00 in
+# Washington (05:00 UTC). ALERT_MAX_AGE_HOURS is 48; a stamp that is only a date gets CONVERGENCE's
+# day of slack on top (72 hours in all).
+AGE_LIMIT = [
+    # (case, the report's own stamp, its precision, the moment of the poll, history)
+    ("date, exactly 72 h", None, PRECISION_DATE, "2026-12-11T05:00:00Z", False),
+    ("date, 72 h and a second", None, PRECISION_DATE, "2026-12-11T05:00:01Z", True),
+    ("date, 58 h: inside the slack", None, PRECISION_DATE, "2026-12-10T15:00:00Z", False),
+    (
+        "date at midnight UTC, exactly 72 h",
+        "2026-12-08T00:00:00Z",
+        PRECISION_DATE,
+        "2026-12-11T00:00:00Z",
+        False,
+    ),
+    (
+        "date at midnight UTC, a second more",
+        "2026-12-08T00:00:00Z",
+        PRECISION_DATE,
+        "2026-12-11T00:00:01Z",
+        True,
+    ),
+    ("minute, exactly 48 h", "2026-12-08T05:00:00Z", PRECISION_MINUTE, "2026-12-10T05:00:00Z", False),
+    ("minute, 48 h and a second", "2026-12-08T05:00:00Z", PRECISION_MINUTE, "2026-12-10T05:00:01Z", True),
+]
+
+
+@pytest.mark.parametrize(
+    "filed_at, precision, polled, history",
+    [case[1:] for case in AGE_LIMIT],
+    ids=[case[0] for case in AGE_LIMIT],
+)
+def test_history_follows_the_age_rule_convergence_applies_with_its_day_of_slack_for_dates(
+    settings: Settings, store: Store, filed_at: str | None, precision: str, polled: str, history: bool
+) -> None:
+    moment = parse_iso(polled)
+    assert moment is not None
+    d = desk(settings, store, now=moment)
+    d.house.add(report(ref("20039001", filed="2026-12-08"), [row()], filed_at=filed_at, precision=precision))
+    stats = d.go()
+
+    filing, signal = d.filing("20039001"), d.signal("20039001")
+    assert signal is not None and signal["details"]["published_precision"] == precision
+    assert (filing["is_backfill"], signal["is_backfill"]) == (int(history), int(history))
+    assert counts(stats) == ((0, 0, 0, 0, 0, 1) if history else (1, 1, 0, 0, 0, 1))
+    # CONVERGENCE, at the same moment, reaches the same verdict from the age alone ...
+    assert Convergence(d.bot.ctx)._is_stale({**signal, "is_backfill": 0}) is history
+    # ... so a live report is never killed there for its age, and history always is.
+    d.score()
+    scored = d.signal("20039001")
+    assert scored is not None
+    assert (scored["status"], scored["kill_reason"]) == (
+        (SIG_KILLED, "stale_at_first_sight") if history else (SIG_PASSED, None)
+    )
+    # The slack is CONVERGENCE's own number, imported rather than copied.
+    assert congress.DATE_PRECISION_SLACK_HOURS is convergence.DATE_PRECISION_SLACK_HOURS
 
 
 def test_a_report_listed_without_a_filing_date_takes_the_day_of_its_stamp_and_is_read_first(
@@ -1467,7 +1657,9 @@ def test_a_row_the_house_marks_amended_is_compared_the_same_way(settings: Settin
             [
                 row("1", details=marked),  # the same trade again
                 row("2", ticker="BOLT", on="2026-12-04", details=marked),  # the date corrected
-                row("3", details={"filing_status": "New"}),  # not marked: a second trade, as far as anyone knows
+                row(
+                    "3", details={"filing_status": "New"}
+                ),  # not marked: a second trade, as far as anyone knows
             ],
         )
     )
@@ -1626,7 +1818,11 @@ def test_a_refusal_stops_that_chamber_for_the_pass_and_stores_no_placeholders(
     settings: Settings, store: Store, refusal: Exception
 ) -> None:
     d = desk(settings, store, senate=True)
-    newest, refused, oldest = (ref("20039003"), ref("20039002", filed="2026-12-08"), ref("20039001", filed="2026-12-07"))
+    newest, refused, oldest = (
+        ref("20039003"),
+        ref("20039002", filed="2026-12-08"),
+        ref("20039001", filed="2026-12-07"),
+    )
     d.house.add(report(newest, [row()]))
     d.house.break_report(refused, refusal)
     d.house.add(report(oldest, [row()], filed_at="2026-12-08T22:00:00Z"))
@@ -1677,7 +1873,9 @@ def test_a_source_that_switches_itself_off_mid_pass_is_treated_as_refused(
 
     assert d.house.fetched == ["20039002"] and store.scalar("SELECT COUNT(*) FROM filings") == 0
     off = d.later()
-    assert off.note == "House: off (paused for 30 minutes after a refusal); Senate: off (agreement not accepted)"
+    assert (
+        off.note == "House: off (paused for 30 minutes after a refusal); Senate: off (agreement not accepted)"
+    )
 
 
 # --- placeholders ------------------------------------------------------------------------------------
@@ -1700,7 +1898,9 @@ def test_a_report_that_cannot_be_read_waits_as_a_placeholder_and_counts_once_whe
     )
     assert held["payload"]["error"] == "ValueError: the PDF could not be read"
     assert held["payload"]["match"] is None and held["payload"]["first_seen_at"] == T0
-    assert held["published_at"] == "2026-12-09T05:00:00Z"  # the listed date: there is no report to read a stamp from
+    assert (
+        held["published_at"] == "2026-12-09T05:00:00Z"
+    )  # the listed date: there is no report to read a stamp from
     assert store.kv_get("congress:house_ptr:listed")["ids"] == ["20039001"]  # the listing itself went through
 
     d.house.outcomes["20039001"] = report(target, [row()])
@@ -1715,7 +1915,9 @@ def test_a_report_that_cannot_be_read_waits_as_a_placeholder_and_counts_once_whe
     assert counts(third) == (0, 0, 0, 0, 0, 0) and len(d.house.fetched) == 2
 
 
-def test_a_report_that_keeps_failing_is_asked_for_less_and_less_often(settings: Settings, store: Store) -> None:
+def test_a_report_that_keeps_failing_is_asked_for_less_and_less_often(
+    settings: Settings, store: Store
+) -> None:
     d = desk(settings, store)
     d.house.break_report(ref("20039001"), ValueError("unreadable"))
     d.go()  # fails: asked for again at the next poll
@@ -1756,7 +1958,9 @@ def test_an_issuer_the_reference_data_cannot_classify_is_kept_and_the_match_says
     settings: Settings, store: Store
 ) -> None:
     d = desk(settings, store)
-    d.house.add(report(ref("20039001"), [row("1", ticker="ZZZZ", name="Zeta Holdings"), row("2", ticker="ODDX")]))
+    d.house.add(
+        report(ref("20039001"), [row("1", ticker="ZZZZ", name="Zeta Holdings"), row("2", ticker="ODDX")])
+    )
     stats = d.go()
 
     unknown, unmapped = d.signal("20039001", "1"), d.signal("20039001", "2")
@@ -1889,7 +2093,9 @@ def test_reference_data_that_cannot_answer_means_unknown_for_now_and_never_a_fai
         assert failure is not None
         raise failure
 
-    planted = None if failure is None else module("edgar", lookup_ticker=lookup_ticker, EdgarError=LookupFailed)
+    planted = (
+        None if failure is None else module("edgar", lookup_ticker=lookup_ticker, EdgarError=LookupFailed)
+    )
     plant(monkeypatch, "edgar", planted)
     d = desk(settings, store, own_resolver=False)
     d.house.add(report(ref("20039001"), [row("1"), row("2", ticker="BOLT")]))
@@ -1931,40 +2137,59 @@ def test_at_most_forty_reference_lookups_per_pass_ten_of_them_reserved_for_live_
     settings: Settings, store: Store
 ) -> None:
     def many(prefix: str, n: int) -> list[PtrRow]:
-        return [row(str(i), ticker=f"{prefix}{i:02d}", name=f"Company {prefix}{i:02d}") for i in range(1, n + 1)]
+        return [
+            row(str(i), ticker=f"{prefix}{i:02d}", name=f"Company {prefix}{i:02d}") for i in range(1, n + 1)
+        ]
 
     d = desk(settings, store)
     d.house.add(report(ref("20039001"), many("L", 45)))
     live = d.go()
 
     assert len(d.resolver.calls) == congress.RESOLVER_BUDGET == 40 and live.signals == 45
-    left_out = [t for t in d.rows("20039001") if t["details"]["committee_match"]["why"].startswith("not looked up")]
+    left_out = [
+        t for t in d.rows("20039001") if t["details"]["committee_match"]["why"].startswith("not looked up")
+    ]
     assert [t["ticker"] for t in left_out] == ["L41", "L42", "L43", "L44", "L45"]
     assert left_out[0]["details"]["committee_match"]["why"] == (
         "not looked up: the limit of 40 reference lookups per run was reached"
     )
     assert "reference data: the limit of 40 lookups per run was reached, 5 tickers not looked up" in live.note
 
-    # History may use what is left after the reserve: 30 of the 40.
+    # History may use what is left after the reserve: 30 of the 40. The poll comes after a gap
+    # longer than ALERT_MAX_AGE_HOURS, so the report is not seen to appear: its old stamp decides.
     d.resolver.calls.clear()
     d.house.add(report(ref("20038001", filed="2026-12-01"), many("H", 35), filed_at=OLD))
-    history = d.later()
+    history = d.later(hours=49)
+    assert d.filing("20038001")["is_backfill"] == 1
     assert len(d.resolver.calls) == congress.RESOLVER_BUDGET - congress.LIVE_RESERVE == 30
     assert "5 tickers not looked up" in history.note
 
     # Live rows are read first and may use the whole budget; history then stops at 30 in all.
+    # Again after a gap, so that each report's own stamp decides (now: 2026-12-14T17:00Z).
     d.resolver.calls.clear()
     d.house.add(
-        report(ref("20039002"), many("M", 12)),
+        report(ref("20039002", filed="2026-12-14"), many("M", 12), filed_at="2026-12-14T15:00:00Z"),
         report(ref("20038002", filed="2026-12-02"), many("N", 35), filed_at="2026-12-02T15:00:00Z"),
     )
-    mixed = d.later()
-    assert [c[0] for c in d.resolver.calls].count("M") == 12 and [c[0] for c in d.resolver.calls].count("N") == 18
+    mixed = d.later(hours=49)
+    assert (d.filing("20039002")["is_backfill"], d.filing("20038002")["is_backfill"]) == (0, 1)
+    assert [c[0] for c in d.resolver.calls].count("M") == 12 and [c[0] for c in d.resolver.calls].count(
+        "N"
+    ) == 18
     assert "17 tickers not looked up" in mixed.note
+
+    # A report seen to appear between two close polls is live whatever its stamp: the full budget.
+    d.resolver.calls.clear()
+    d.house.add(report(ref("20038003", filed="2026-12-03"), many("S", 35), filed_at="2026-12-03T15:00:00Z"))
+    surfaced = d.later()
+    assert d.filing("20038003")["payload"]["visible_at"] == d.clock.stamp
+    assert len(d.resolver.calls) == 35 and "not looked up" not in surfaced.note
 
 
 # --- prices ------------------------------------------------------------------------------------------
-def test_prices_are_context_for_kept_live_rows_only_at_most_ten_per_pass(settings: Settings, store: Store) -> None:
+def test_prices_are_context_for_kept_live_rows_only_at_most_ten_per_pass(
+    settings: Settings, store: Store
+) -> None:
     d = desk(settings, store, own_pricer=True)
     d.pricer.known["P03"] = None  # the helper has no price for this one
     d.pricer.known["P04"] = {"date": None, "close": None, "last": 12.0, "source": "fake prices"}
@@ -1978,15 +2203,16 @@ def test_prices_are_context_for_kept_live_rows_only_at_most_ten_per_pass(setting
     )
     stats = d.go()
 
-    assert [c[0] for c in d.pricer.calls] == [f"P{i:02d}" for i in range(1, 11)]  # ten lookups, kept live rows only
+    # Ten lookups, for kept rows of the live report only.
+    assert [c[0] for c in d.pricer.calls] == [f"P{i:02d}" for i in range(1, 11)]
     assert d.pricer.calls[0] == ("P01", "2026-12-03")
-    prices_by_row = {t["details"]["row"]: d.signal("20039001", t["details"]["row"]) for t in d.rows("20039001")}
+    by_row = {t["details"]["row"]: d.signal("20039001", t["details"]["row"]) for t in d.rows("20039001")}
     quoted = {"date": "2026-12-03", "close": 50.0, "last": 55.0, "source": "fake prices"}
-    assert (prices_by_row["1"] or {})["details"]["ref_price"] == quoted  # exactly the four keys of the contract
-    assert (prices_by_row["13"] or {})["details"]["ref_price"] == quoted  # same ticker and date: asked once
+    assert (by_row["1"] or {})["details"]["ref_price"] == quoted  # exactly the four keys of the contract
+    assert (by_row["13"] or {})["details"]["ref_price"] == quoted  # same ticker and date: asked once
     for without in ("3", "4", "11", "12"):  # no answer, no close, and two beyond the limit
-        assert "ref_price" not in (prices_by_row[without] or {})["details"]
-    assert prices_by_row["14"] is None  # below the minimum: never priced
+        assert "ref_price" not in (by_row[without] or {})["details"]
+    assert by_row["14"] is None  # below the minimum: never priced
     context = d.signal("20038001")
     assert context is not None and "ref_price" not in context["details"]  # history is never priced
     assert counts(stats) == (1, 1, 0, 0, 0, 14)
@@ -2019,7 +2245,9 @@ def test_the_default_pricer_takes_the_close_of_the_trade_date_from_the_price_hel
 ) -> None:
     settings.price_provider = "yahoo"
     chart = json.loads((FIXTURES / "prices" / "yahoo_chart_AAPL.json").read_text())
-    route = respx.get(prices.CHART_URL.format(symbol="AAPL")).mock(return_value=httpx.Response(200, json=chart))
+    route = respx.get(prices.CHART_URL.format(symbol="AAPL")).mock(
+        return_value=httpx.Response(200, json=chart)
+    )
     unknown = respx.get(prices.CHART_URL.format(symbol="NOPE")).mock(return_value=httpx.Response(500))
     d = desk(settings, store, now=datetime(2026, 12, 11, 22, 0, tzinfo=timezone.utc))
     d.house.add(
@@ -2127,8 +2355,8 @@ def test_the_numbers_and_the_note_of_a_mixed_pass(settings: Settings, store: Sto
     assert stats.requests == 0
     house, senate = stats.note.split("; ")
     assert house == (
-        "House: 5 new reports, 1 kept, 1 older stored as history, 1 could not be read (asked for again later), "
-        "1 filed by someone the roster does not know yet"
+        "House: 5 new reports, 1 kept, 1 older stored as history, "
+        "1 could not be read (asked for again later), 1 filed by someone the roster does not know yet"
     )
     assert senate.startswith("Senate: failed (HTTPError: HTTP 503 for ")
     lower = store.funnel()["by_source"][SRC_HOUSE]
@@ -2138,7 +2366,9 @@ def test_the_numbers_and_the_note_of_a_mixed_pass(settings: Settings, store: Sto
 
 @respx.mock
 def test_requests_made_during_a_pass_are_counted(settings: Settings, store: Store) -> None:
-    page = respx.get("https://reports.example.test/20039001").mock(return_value=httpx.Response(200, text="ok"))
+    page = respx.get("https://reports.example.test/20039001").mock(
+        return_value=httpx.Response(200, text="ok")
+    )
     d = desk(settings, store)
 
     class Fetching(FakeSource):
@@ -2155,7 +2385,9 @@ def test_requests_made_during_a_pass_are_counted(settings: Settings, store: Stor
 
 
 # --- enabled, interval, describe, doctor -------------------------------------------------------------
-def test_the_bot_is_on_while_one_chamber_is_and_says_why_when_none_is(settings: Settings, store: Store) -> None:
+def test_the_bot_is_on_while_one_chamber_is_and_says_why_when_none_is(
+    settings: Settings, store: Store
+) -> None:
     d = desk(settings, store, senate=True)
     assert d.bot.enabled() == (True, "") and d.bot.interval() == 600.0  # the shorter of 600 and 900
 
@@ -2168,7 +2400,10 @@ def test_the_bot_is_on_while_one_chamber_is_and_says_why_when_none_is(settings: 
     )
     stats = d.go()  # nothing to poll is not a failure
     assert counts(stats) == (0, 0, 0, 0, 0, 0)
-    assert stats.note == "House: off (paused for 25 minutes after a refusal); Senate: off (agreement not accepted)"
+    assert (
+        stats.note
+        == "House: off (paused for 25 minutes after a refusal); Senate: off (agreement not accepted)"
+    )
     assert d.house.asked_since == [] and d.senate.asked_since == []
 
     d.house.on = (True, "")
@@ -2281,7 +2516,9 @@ def test_doctor_names_what_is_missing(
         raise RuntimeError("the roster data could not be fetched")
 
     http = Http(settings, store, sleep=no_sleep, retries=0)
-    bot = CongressRadar(Context(settings=settings, store=store, http=http, now=clock), roster_loader=no_roster)
+    bot = CongressRadar(
+        Context(settings=settings, store=store, http=http, now=clock), roster_loader=no_roster
+    )
 
     on, why = bot.enabled()
     assert on is False
@@ -2341,7 +2578,10 @@ def test_the_default_sources_are_the_two_chambers_clients_built_on_first_use(
 
     assert built == []  # nothing is imported or built at start-up
     assert bot.enabled() == (True, "") and bot.interval() == 600.0
-    assert built == [("HouseClerk", (http, settings, store, clock)), ("SenateEFD", (http, settings, store, clock))]
+    assert built == [
+        ("HouseClerk", (http, settings, store, clock)),
+        ("SenateEFD", (http, settings, store, clock)),
+    ]
     stats = run(bot.run_once())
     assert stats.note == "House: nothing new; Senate: off (Senate feed is off)"
     assert len(built) == 2  # built once, kept
@@ -2363,7 +2603,9 @@ def test_the_default_roster_loader_is_load_roster_with_the_desks_http_store_and_
     house = FakeSource(SRC_HOUSE)
     house.add(report(ref("20039001"), [row()]))
     bot = CongressRadar(
-        Context(settings=settings, store=store, http=http, now=clock), sources=[house], resolver=FakeResolver()
+        Context(settings=settings, store=store, http=http, now=clock),
+        sources=[house],
+        resolver=FakeResolver(),
     )
     stats = run(bot.run_once())
 
@@ -2423,13 +2665,15 @@ def test_small_helpers() -> None:
     )
     assert congress.display_name("  Acme   Robotics Inc  ", "ACME") == "Acme Robotics Inc"
     assert congress.display_name("", "ACME") == "ACME"
-    assert [congress.direction_of(t) for t in (TX_PURCHASE, TX_SALE_FULL, TX_SALE_PARTIAL, TX_EXCHANGE, None)] == [
-        DIR_BUY,
-        DIR_SELL,
-        DIR_SELL,
-        DIR_OTHER,
-        DIR_OTHER,
-    ]
+    types_and_directions = {
+        TX_PURCHASE: DIR_BUY,
+        TX_SALE_FULL: DIR_SELL,
+        TX_SALE_PARTIAL: DIR_SELL,
+        TX_EXCHANGE: DIR_OTHER,
+        None: DIR_OTHER,
+    }
+    for tx_type, direction in types_and_directions.items():
+        assert congress.direction_of(tx_type) == direction
     # Filing stamps: midnight UTC names the day itself, any other time is read in Washington.
     assert congress.eastern_day("2026-12-09T00:00:00Z") == "2026-12-09"
     assert congress.eastern_day("2026-12-10T01:30:00Z") == "2026-12-09"

@@ -13,7 +13,10 @@ rows; every brief is written and delivered (to a muted console) by the real BRIE
 paper position is opened, priced and closed by the real ledger, fed with fictional price series
 and a clock that steps through the story. Nothing here writes a score, a brief or a ledger
 number of its own. No network request is made: the HTTP client is given a transport that refuses
-to send.
+to send. The few things that go wrong in the story are recorded the way the bots record them:
+one EDGAR poll fails with an HTTP 503 error; the muted console refuses to print for the last
+minutes, so BRIEF itself records a failed delivery and schedules its retry; and one whale cluster
+carries a figure the scorer cannot read, which CONVERGENCE itself parks as ``score_error``.
 
 Two things are adjusted so that the result is repeatable and reads as one desk:
 
@@ -48,7 +51,7 @@ import logging
 import os
 import random
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -87,13 +90,13 @@ from .sectors import sector_label
 from .sources import prices
 from .store import Store
 from .timeutil import (
+    EASTERN,
     UTC,
     business_days_between,
     eastern_to_utc_iso,
     edgar_is_open,
     is_business_day,
     iso,
-    next_edgar_open,
     parse_iso,
     to_eastern,
     utcnow,
@@ -129,6 +132,9 @@ PINNED_SETTINGS = (
     "congress_cluster_days",
     "congress_backfill_days",
     "whale_top_n",
+    "whale_leaderboard_period",
+    "whale_active_days",
+    "whale_min_profit_ratio",
     "whale_poll_seconds",
     "whale_window_seconds",
     "whale_min_wallets",
@@ -182,14 +188,14 @@ ISSUERS = {
         Issuer("PNYEX", "Pennywise Example Minerals Ltd", "0000999013", "1040", "materials", 0.62),
         Issuer("LONGN", LONG_ISSUER_NAME, "0000999014", "3559", "industrials", 46.8),
         Issuer(None, "Untraded Sample Holdings LLC", "0000999015", "7389", "services", 15.0),
-        Issuer("HYPO", "Hypothetical Hotels & Resorts Inc", "0000999016", "7011", "consumer", 38.2),
+        Issuer("HYPTH", "Hypothetical Hotels & Resorts Inc", "0000999016", "7011", "consumer", 38.2),
         Issuer("MADEM", "Made-Up Motors Inc", "0000999017", "3711", "autos", 21.4),
         Issuer("PRTND", "Pretend Parcel Logistics Corp", "0000999018", "7389", "services", 57.9),
     )
 }
 NO_TICKER = "CIK0000999015"
 NOISE_TICKERS = ("EXMPL", "SMPLB", "PLCH", "DEMO", "FICTN", "MOCKB", "NOTRL", "SPECM", "TMPLT", "IMAGN",
-                 "DUMMY", "LONGN", "HYPO", "MADEM", "PRTND")  # fmt: skip
+                 "DUMMY", "LONGN", "HYPTH", "MADEM", "PRTND")  # fmt: skip
 # No signal of the story is about these three, so their small purchases and older congressional
 # trades cannot change the evidence behind a score the story depends on.
 QUIET_TICKERS = ("TMPLT", "IMAGN", "DUMMY")
@@ -285,6 +291,10 @@ AMOUNT_RANGES = (
 WALLET_FIRST = ("Example", "Sample", "Placeholder", "Fictional", "Madeup", "Imaginary", "Pretend",
                 "Notreal", "Mock", "Demo")  # fmt: skip
 WALLET_SECOND = ("Orca", "Narwhal", "Kraken", "Beluga", "Marlin")
+# The tracked list is not the top of the profit board: the tracker skips dormant wallets and
+# market makers, so the board ranks of the tracked wallets have gaps (docs/ARCHITECTURE.md).
+BOARD_FIRST_RANK = 3
+BOARD_GAPS = (1, 2, 1, 1, 3, 1, 2, 4, 1, 1, 2, 5)
 
 
 @dataclass(frozen=True)
@@ -294,6 +304,7 @@ class Market:
     slug: str
     liquidity: float
     volume: float
+    version: str = "v1"  # the market's position system on Polymarket
 
     @property
     def number(self) -> int:
@@ -311,7 +322,7 @@ LONG_MARKET_TITLE = (
     "Will the entirely fictional Republic of Examplestan hold its made-up placeholder referendum on "
     "the sample harbour bridge before the end of the demo quarter?"
 )
-MARKET_ORDER = ("cup", "monorail", "referendum", "bowl", "league", "samplecoin", "launch", "census")
+MARKET_ORDER = ("cup", "monorail", "referendum", "bowl", "league", "samplecoin", "launch", "census", "parade")
 MARKETS = {
     m.key: m
     for m in (
@@ -333,6 +344,8 @@ MARKETS = {
         Market("census", "Will the made-up Examplestan census count more than one million placeholders?",
                "will-the-examplestan-census-count-more-than-one-million-placeholders",
                143_000.0, 1_020_000.0),
+        Market("parade", "Will the imaginary Placeholder Parade be postponed for fictional rain?",
+               "will-the-imaginary-placeholder-parade-be-postponed-for-fictional-rain", 58_000.0, 640_000.0),
     )
 }  # fmt: skip
 
@@ -377,7 +390,12 @@ class Offline(httpx.AsyncBaseTransport):
 @contextlib.contextmanager
 def quiet(console: Console) -> Iterator[None]:
     """Keep the pipeline's console output and log lines to itself for the length of the build."""
-    names = ("insiderdesk.bots.brief", "insiderdesk.bots.convergence", "insiderdesk.engine", "insiderdesk.paper")
+    names = (
+        "insiderdesk.bots.brief",
+        "insiderdesk.bots.convergence",
+        "insiderdesk.engine",
+        "insiderdesk.paper",
+    )
     loggers = [logging.getLogger(name) for name in names]
     before = [logger.disabled for logger in loggers]
     for logger in loggers:
@@ -410,7 +428,9 @@ class PriceBook:
         ripple = 0.01 * ((day.toordinal() * 7 + len(symbol) * 3) % 11 - 5) / 5.0
         return round(level * (1.0 + drift * days) * (1.0 + ripple), 4 if level < 1 else 2)
 
-    async def history(self, _http: Http, ticker: str, start: date, end: date) -> tuple[prices.Quote, list[prices.Bar]]:
+    async def history(
+        self, _http: Http, ticker: str, start: date, end: date
+    ) -> tuple[prices.Quote, list[prices.Bar]]:
         symbol = ticker.upper()
         if symbol != "SPY" and (symbol not in ISSUERS or ISSUERS[symbol].ticker is None):
             raise prices.PriceError(f"no price series for {symbol}")
@@ -423,10 +443,11 @@ class PriceBook:
                 bars.append(prices.Bar(day=day.isoformat(), close=self.close(symbol, day)))
             day += timedelta(days=1)
         latest = bars[-1] if bars else None
+        closed_at = iso(eastern(date.fromisoformat(latest.day), time(16, 0))) if latest else None
         quote = prices.Quote(
             symbol=symbol,
             price=latest.close if latest else None,
-            at=eastern_to_utc_iso(datetime.combine(date.fromisoformat(latest.day), time(16, 0))) if latest else None,
+            at=closed_at,
             currency="USD",
             instrument_type="ETF" if symbol == "SPY" else "EQUITY",
             name="Sample benchmark fund" if symbol == "SPY" else ISSUERS[symbol].name,
@@ -457,9 +478,7 @@ class PriceBook:
 # --- calendar helpers -------------------------------------------------------------------------------
 def eastern(day: date, at: time) -> datetime:
     """A Washington wall-clock moment as an aware UTC datetime."""
-    stamp = parse_iso(eastern_to_utc_iso(datetime.combine(day, at)))
-    assert stamp is not None
-    return stamp
+    return datetime.combine(day, at, tzinfo=EASTERN).astimezone(UTC)
 
 
 def business_day_on_or_before(day: date) -> date:
@@ -507,17 +526,6 @@ def edgar_moments(start: datetime, end: datetime, count: int, rng: random.Random
                 break
             offset -= length
     return moments
-
-
-def last_edgar_moment(at: datetime) -> datetime:
-    """``at`` itself while EDGAR is open, otherwise the minute before it last closed."""
-    moment = at
-    while not edgar_is_open(moment):
-        moment -= timedelta(minutes=10)
-    if moment == at:
-        return at
-    local = to_eastern(moment)
-    return eastern(local.date(), time(21, 58))
 
 
 # --- what a source bot finds ------------------------------------------------------------------------
@@ -626,11 +634,12 @@ class Records:
             code, table = row["code"], row.get("table", "non_derivative")
             shares, price = row.get("shares"), row.get("price")
             acquired = row.get("ad", "A")
+            direction = DIR_BUY if code == "P" and acquired != "D" else DIR_SELL if code == "S" else DIR_OTHER
             transactions.append(
                 Transaction(
                     seq=seq,
                     tx_code=code,
-                    direction=DIR_BUY if code == "P" and acquired != "D" else DIR_SELL if code == "S" else DIR_OTHER,
+                    direction=direction,
                     disposition=KILLED if row.get("reason") else KEPT,
                     kill_reason=row.get("reason"),
                     actor=name,
@@ -693,7 +702,9 @@ class Records:
         else:
             issuer = ISSUERS[NO_TICKER] if rng.random() < 0.02 else ISSUERS[rng.choice(NOISE_TICKERS)]
         person = rng.randrange(40, 420)
-        role = rng.choice(("director", "director", "officer", "officer", "cfo", "ceo", "coo", "ten_percent_owner"))
+        role = rng.choice(
+            ("director", "director", "officer", "officer", "cfo", "ceo", "coo", "ten_percent_owner")
+        )
         filed = to_eastern(published).date()
         late = reason in {"f4_grant_award", "f4_gift"} and rng.random() < 0.06
         traded = business_days_back(filed, rng.randrange(5, 10) if late else rng.choice((0, 1, 1, 1, 2, 2)))
@@ -822,11 +833,12 @@ class Records:
             issuer = ISSUERS.get(row.get("ticker") or "")
             kind = row.get("kind", "stock")
             traded = row.get("date")
+            direction = DIR_BUY if tx == "purchase" else DIR_SELL if tx.startswith("sale") else DIR_OTHER
             transactions.append(
                 Transaction(
                     seq=seq,
                     tx_code=tx,
-                    direction=DIR_BUY if tx == "purchase" else DIR_SELL if tx.startswith("sale") else DIR_OTHER,
+                    direction=direction,
                     disposition=KILLED if row.get("reason") else KEPT,
                     kill_reason=row.get("reason"),
                     actor=actor,
@@ -877,10 +889,14 @@ class Records:
                 "published_precision": "date" if dated else "minute",
                 "visible_at": None,  # set by the run that sees the report appear between two polls
                 "first_seen_at": None,  # set by the run that finds it
-                "state_district": f"{member.state}{int(member.district):02d}" if member and member.district else None,
+                "state_district": f"{member.state}{int(member.district):02d}"
+                if member and member.district
+                else None,
                 "match": {
                     "status": "sitting" if member else "unknown",
-                    "how": "name, state and district as printed on the report" if member else "no legislator of that name",
+                    "how": "name, state and district as printed on the report"
+                    if member
+                    else "no legislator of that name",
                 },
                 "warnings": [],
                 "amendment": amendment,
@@ -940,25 +956,35 @@ class Records:
 
     # -- whale fills -----------------------------------------------------------------------------
     def _wallets(self) -> list[dict[str, Any]]:
+        """The tracked wallets in list order. ``rank`` is the place on the fictional profit board,
+        ``details["list_rank"]`` the place on the tracked list; ``volume`` is in shares, as the
+        board reports it. Every ninth wallet has no name, as a profile without one would."""
         wallets = []
-        for rank in range(1, TRACKED_WALLETS + 1):
-            name = WALLET_FIRST[(rank - 1) % len(WALLET_FIRST)] + WALLET_SECOND[(rank - 1) // len(WALLET_FIRST)]
-            pnl = round(9_400_000.0 / rank**0.82 + self.rng.uniform(0, 9_000), 2)
+        rank = BOARD_FIRST_RANK
+        for place in range(1, TRACKED_WALLETS + 1):
+            if place > 1:
+                rank += BOARD_GAPS[place % len(BOARD_GAPS)]
+            name = (
+                WALLET_FIRST[(place - 1) % len(WALLET_FIRST)]
+                + WALLET_SECOND[(place - 1) // len(WALLET_FIRST)]
+            )
+            pnl = round(22_000_000.0 / rank**0.55 + self.rng.uniform(0, 9_000), 2)
+            volume = round(pnl * self.rng.uniform(6.0, 31.0), 2)
             wallets.append(
                 {
-                    "address": "0x" + f"{0x10 + rank:02x}" * 20,
+                    "address": "0x" + f"{0x10 + place:02x}" * 20,
                     "rank": rank,
-                    "name": None if rank % 9 == 0 else name,  # some profiles carry no name
+                    "name": None if place % 9 == 0 else name,
                     "pnl": pnl,
-                    "volume": round(pnl * self.rng.uniform(6.0, 31.0), 2),
-                    "details": {},
+                    "volume": volume,
+                    "details": {"list_rank": place, "profit_ratio": round(pnl / volume, 4)},
                 }
             )
         return wallets
 
     def fill(
         self,
-        rank: int,
+        place: int,
         market: Market,
         outcome_index: int,
         side: str,
@@ -969,11 +995,11 @@ class Records:
         reason: str | None,
         backfill: bool = False,
     ) -> dict[str, Any]:
-        """One fill of a tracked wallet (``reason`` None: kept as part of a cluster)."""
+        """One fill of the tracked wallet in ``place`` (``reason`` None: kept as part of a cluster)."""
         priced = usd is not None and price
         return {
             "ext_id": f"sample-fill-{self.serial():06d}",
-            "address": self.wallets[rank - 1]["address"],
+            "address": self.wallets[place - 1]["address"],
             "condition_id": market.condition_id,
             "token_id": market.token(outcome_index) if priced else "",
             "outcome": ("Yes", "No")[outcome_index] if priced else None,
@@ -1000,30 +1026,37 @@ class Records:
         first_at: datetime,
         *,
         opposing: tuple[int, float] = (0, 0.0),
-        closed: bool = False,
     ) -> tuple[list[dict[str, Any]], Signal]:
-        """A whale cluster: ``buys`` lists ``(wallet rank, dollars, price, seconds after the first
-        fill)``. Returns the kept fills and the ``whale_cluster`` signal computed from them."""
+        """A whale cluster: ``buys`` lists ``(place on the tracked list, dollars, price, seconds
+        after the first fill)``. Returns the kept fills and the ``whale_cluster`` signal computed
+        from them, shaped as docs/ARCHITECTURE.md describes (profile names are never kept)."""
         fills = [
-            self.fill(rank, market, outcome_index, "BUY", usd, price, first_at + timedelta(seconds=after), reason=None)
-            for rank, usd, price, after in buys
+            self.fill(
+                place,
+                market,
+                outcome_index,
+                "BUY",
+                usd,
+                price,
+                first_at + timedelta(seconds=after),
+                reason=None,
+            )
+            for place, usd, price, after in buys
         ]
         by_wallet: dict[int, list[dict[str, Any]]] = {}
-        for (rank, _usd, _price, _after), row in zip(buys, fills, strict=True):
-            by_wallet.setdefault(rank, []).append(row)
+        for (place, _usd, _price, _after), row in zip(buys, fills, strict=True):
+            by_wallet.setdefault(place, []).append(row)
         wallets = []
-        for rank, rows in by_wallet.items():
+        for place, rows in by_wallet.items():
             usd = sum(r["usd"] for r in rows)
             shares = sum(r["size"] for r in rows)
-            who = self.wallets[rank - 1]
+            who = self.wallets[place - 1]
             wallets.append(
-                {"address": who["address"], "name": who["name"], "rank": rank, "pnl": who["pnl"],
-                 "usd": round(usd, 2), "shares": round(shares, 2), "avg_price": round(usd / shares, 4),
-                 "first_trade_at": min(r["traded_at"] for r in rows), "tx_hash": None}
+                {"address": who["address"], "name": None, "rank": who["rank"], "list_rank": place,
+                 "pnl": who["pnl"], "profit_ratio": who["details"]["profit_ratio"], "usd": round(usd, 2),
+                 "shares": round(shares, 2), "avg_price": round(usd / shares, 4),
+                 "first_trade_at": min(r["traded_at"] for r in rows), "tx_hash": None, "taker": None}
             )  # fmt: skip
-        total = round(sum(w["usd"] for w in wallets), 2)
-        shares = round(sum(w["shares"] for w in wallets), 2)
-        price = round(total / shares, 4)
         last_at = first_at + timedelta(seconds=max(after for *_rest, after in buys))
         signal = Signal(
             kind=KIND_WHALE_CLUSTER,
@@ -1031,12 +1064,9 @@ class Records:
             bot=BOT_WHALES,
             subject=market.slug,
             subject_name=market.title,
-            actor=f"{len(wallets)} of top-{TRACKED_WALLETS} wallets",
+            actor="",
             direction=DIR_BUY,
             official_url=POLYMARKET_URL,
-            amount_usd=total,
-            quantity=shares,
-            entry_price=price,
             event_time=iso(first_at),
             published_at=iso(last_at),
             details={
@@ -1049,19 +1079,42 @@ class Records:
                 "first_trade_at": iso(first_at),
                 "last_trade_at": iso(last_at),
                 "span_seconds": int((last_at - first_at).total_seconds()),
-                "wallets": wallets,
-                "wallet_count": len(wallets),
                 "tracked_count": TRACKED_WALLETS,
                 "opposing": {"wallets": opposing[0], "usd": opposing[1]},
-                "market": {"end_date": iso(first_at + timedelta(days=19)), "liquidity": market.liquidity,
-                           "volume": market.volume, "closed": closed},
-                "price_now": {"best_bid": round(price - 0.005, 3), "best_ask": round(price + 0.005, 3),
-                              "mid": round(price, 3), "at": iso(last_at)},
+                "market": {
+                    "end_date": iso(first_at + timedelta(days=19)),
+                    "liquidity": market.liquidity,
+                    "volume": market.volume,
+                    "closed": False,
+                    "neg_risk": False,
+                    "version": market.version,
+                },
                 "onchain_verified": None,
                 "tx_hashes": [],
+                "min_wallets": int(self.settings.whale_min_wallets),
+                "board": {
+                    "period": self.settings.whale_leaderboard_period,
+                    "min_profit_ratio": self.settings.whale_min_profit_ratio,
+                    "active_days": int(self.settings.whale_active_days),
+                },
             },  # fmt: skip
         )
-        return fills, signal
+        return fills, with_wallets(signal, wallets, last_at)
+
+
+def with_wallets(signal: Signal, wallets: list[dict[str, Any]], at: datetime) -> Signal:
+    """``signal`` with ``wallets`` as the wallets that count, and every figure derived from them:
+    the combined net dollars and tokens, their dollar-weighted price, and the book at ``at``."""
+    total = round(sum(w["usd"] for w in wallets), 2)
+    shares = round(sum(w["shares"] for w in wallets), 2)
+    price = round(total / shares, 4)
+    book = {"best_bid": round(price - 0.005, 3), "best_ask": round(price + 0.005, 3), "mid": round(price, 3),
+            "at": iso(at)}  # fmt: skip
+    details = {**signal.details, "wallets": wallets, "wallet_count": len(wallets), "price_now": book}
+    return replace(
+        signal, actor=f"{len(wallets)} of {TRACKED_WALLETS} tracked wallets", amount_usd=total, quantity=shares,
+        entry_price=price, details=details,
+    )  # fmt: skip
 
 
 def committee_match(member: Member | None, issuer: Issuer | None) -> dict[str, Any]:
@@ -1092,7 +1145,14 @@ FORM4_TODAY = 470  # published between the previous session and the newest FORM 
 FILLS_HISTORY = 24
 FILLS_PER_EARLIER_SESSION = 7
 FILLS_TODAY = 125
-PTR_HISTORY = ((14, 7), (5, 3), (6, 3), (4, 2), (3, 2), (2, 1))  # (House, Senate) older reports per earlier session
+PTR_HISTORY = (
+    (14, 7),
+    (5, 3),
+    (6, 3),
+    (4, 2),
+    (3, 2),
+    (2, 1),
+)  # (House, Senate) older reports per earlier session
 # PTR rows the hard filter kills: reason -> (type, ticker, amount bracket, further row fields).
 PTR_NOISE: dict[str, tuple[str, str | None, int | None, dict[str, Any]]] = {
     "ptr_non_equity_asset": ("purchase", None, 3, {"asset": "Placeholder Municipal Authority 4.0% Bond due 2099 (fictional)",
@@ -1105,11 +1165,16 @@ PTR_NOISE: dict[str, tuple[str, str | None, int | None, dict[str, Any]]] = {
     "ptr_unreadable_row": ("purchase", "DUMMY", None, {}),
 }  # fmt: skip
 PTR_FILING_REASONS = (*PTR_NOISE, "ptr_not_member", "ptr_paper_unparsed", "ptr_no_transactions")
-OPEN_MARKETS = ("cup", "monorail", "referendum", "bowl", "league", "census")
+OPEN_MARKETS = ("cup", "monorail", "referendum", "parade", "league", "census")  # "bowl" resolves in the story
+WINDOW_MARGIN_SECONDS = 120  # a cluster's window stays open this much longer for late rows
 
 
 # --- the desk: runs the story through the real pipeline ---------------------------------------------
-POLL_SETTING = {BOT_FORM4: "form4_poll_seconds", BOT_CONGRESS: "house_poll_seconds", BOT_WHALES: "whale_poll_seconds"}
+POLL_SETTING = {
+    BOT_FORM4: "form4_poll_seconds",
+    BOT_CONGRESS: "house_poll_seconds",
+    BOT_WHALES: "whale_poll_seconds",
+}
 RUN_SECONDS = {BOT_FORM4: 3, BOT_CONGRESS: 2, BOT_WHALES: 1}  # how long a source bot's run takes in the story
 LEDGER = "ledger"
 PIPELINE_DEPTHS = ("none", "score", "full")
@@ -1152,10 +1217,12 @@ class Desk:
         self.sessions = self._sessions()
         self._ptr_reasons = itertools.cycle(PTR_FILING_REASONS)
         self.finds: dict[tuple[str, datetime], list[Find]] = {}  # (bot, run start) -> what that run finds
+        self._windows: list[tuple[str, str, str]] = []  # (condition id, from, to) around each cluster
         # Rows stamped by the wall clock when they are stored, and the moment of the story they belong to.
         self._filing_stamps: list[tuple[str, int]] = []
         self._fill_stamps: list[tuple[str, int]] = []
         self._signal_stamps: list[tuple[str, str, int]] = []
+        self._refresh_stamps: list[tuple[str, int]] = []  # signals emitted again: only updated_at moves
         self._run_stamps: list[tuple[str, str, int]] = []
 
     # -- the calendar of the story -----------------------------------------------------------------
@@ -1167,12 +1234,16 @@ class Desk:
         hours = timedelta(hours=SESSION_HOURS)
         while eastern(latest, SESSION_OPENS) + hours > self.opened - timedelta(hours=2):
             latest = business_day_on_or_before(latest - timedelta(days=1))
-        sessions = [Session(eastern(d, SESSION_OPENS), eastern(d, SESSION_OPENS) + hours) for d in (*days, latest)]
+        sessions = [
+            Session(eastern(d, SESSION_OPENS), eastern(d, SESSION_OPENS) + hours) for d in (*days, latest)
+        ]
         for session in sessions:
             for bot, setting in POLL_SETTING.items():
                 every = timedelta(seconds=float(getattr(self.settings, setting)))
                 first = session.start + timedelta(seconds=RUN_SECONDS[bot])
-                session.slots[bot] = [first + every * k for k in range(int((session.end - first) / every) + 1)]
+                session.slots[bot] = [
+                    first + every * k for k in range(int((session.end - first) / every) + 1)
+                ]
         current = Session(self.opened, self.now)
         # The newest runs end as the snapshot is taken: WHALE TRACKER two seconds before, CONGRESS RADAR on it.
         whales = timedelta(seconds=float(self.settings.whale_poll_seconds))
@@ -1183,7 +1254,10 @@ class Desk:
         every = timedelta(seconds=float(self.settings.form4_poll_seconds))
         first = self.opened + timedelta(seconds=2)
         last = self.now - timedelta(seconds=20)
-        runs = [first, *(t for k in range(1, int((last - first) / every) + 1) if edgar_is_open(t := first + every * k))]
+        runs = [
+            first,
+            *(t for k in range(1, int((last - first) / every) + 1) if edgar_is_open(t := first + every * k)),
+        ]
         # The most recent of them failed (EDGAR answered 503). The engine tries again one interval
         # later; that retry is part of the story only when it is already due.
         current.failed[BOT_FORM4] = runs[-1]
@@ -1220,7 +1294,9 @@ class Desk:
         self._run_stamps.append((stamp, iso(at + timedelta(seconds=RUN_SECONDS[bot])), run_id))
         if session.failed.get(bot) == at:
             error = HTTPError(503, EDGAR_URL, EDGAR_503)
-            self.store.finish_run(run_id, RunStats(requests=1), ok=False, error=f"{type(error).__name__}: {error}")
+            self.store.finish_run(
+                run_id, RunStats(requests=1), ok=False, error=f"{type(error).__name__}: {error}"
+            )
             return ""
         polls = 2 if bot == BOT_CONGRESS and index % 2 == 0 else 1
         stats = RunStats(requests=polls)
@@ -1263,9 +1339,12 @@ class Desk:
                     stats.killed += 1
                     stats.kill_reasons[row["kill_reason"]] = stats.kill_reasons.get(row["kill_reason"], 0) + 1
             for signal in find.signals:
-                signal_id, _ = self.store.upsert_signal(signal)
-                self._signal_stamps.append((stamp, stamp, signal_id))
-                stats.signals += not signal.is_backfill
+                signal_id, created = self.store.upsert_signal(signal)
+                if created:
+                    self._signal_stamps.append((stamp, stamp, signal_id))
+                    stats.signals += not signal.is_backfill
+                else:  # the same cluster again, recomputed: its facts are refreshed and it is re-scored
+                    self._refresh_stamps.append((stamp, signal_id))
                 self._flag_neighbours(signal, signal_id)
                 shallowest = min(PIPELINE_DEPTHS.index(depth or "full"), PIPELINE_DEPTHS.index(find.pipeline))
                 depth = PIPELINE_DEPTHS[shallowest]
@@ -1399,16 +1478,27 @@ class Desk:
         shares = float(round(usd / price / 10) * 10)
         row = {"code": "P", "reason": "f4_below_threshold", "shares": shares, "price": price,
                "date": traded.isoformat(), "after": shares * 6}  # fmt: skip
-        self.add(session, BOT_FORM4, at, Find(filing=self.records.form4(issuer, person, "director", [row], at)))
+        self.add(
+            session, BOT_FORM4, at, Find(filing=self.records.form4(issuer, person, "director", [row], at))
+        )
 
     def form4_noise(
-        self, session: Session, moments: list[datetime], reasons: list[str] | None = None, *, backfill: bool = False
+        self,
+        session: Session,
+        moments: list[datetime],
+        reasons: list[str] | None = None,
+        *,
+        backfill: bool = False,
     ) -> None:
         """One Form 4 the hard filter kills per moment; the reasons follow their weights unless given."""
         if reasons is None:
-            reasons = self.rng.choices(list(NOISE_WEIGHTS), weights=list(NOISE_WEIGHTS.values()), k=len(moments))
+            reasons = self.rng.choices(
+                list(NOISE_WEIGHTS), weights=list(NOISE_WEIGHTS.values()), k=len(moments)
+            )
         for at, reason in zip(moments, reasons, strict=True):
-            self.add(session, BOT_FORM4, at, Find(filing=self.records.form4_noise(reason, at, backfill=backfill)))
+            self.add(
+                session, BOT_FORM4, at, Find(filing=self.records.form4_noise(reason, at, backfill=backfill))
+            )
 
     def report(
         self, session: Session, at: datetime, source: str, who: str | None, rows: list[tuple[Any, ...]], *,
@@ -1431,17 +1521,21 @@ class Desk:
         if error:
             filing.disposition, filing.kill_reason = ERROR, None
             filing.payload["error"] = error
-        signals = self.records.congress_signals(filing, member) if member and filing.disposition == KEPT else []
+        signals = (
+            self.records.congress_signals(filing, member) if member and filing.disposition == KEPT else []
+        )
         find = Find(filing=filing, signals=signals, pipeline=pipeline)
         self.add(session, BOT_CONGRESS, at, find, senate=source == SRC_SENATE)
         return filing
 
-    def dead_report(self, session: Session, at: datetime, source: str, reason: str, *, backfill: bool = False) -> None:
+    def dead_report(
+        self, session: Session, at: datetime, source: str, reason: str, *, backfill: bool = False
+    ) -> None:
         """A PTR the hard filter kills, or cannot read, for ``reason``."""
         rng = self.rng
         chamber = "house" if source == SRC_HOUSE else "senate"
         who = rng.choice([m.key for m in MEMBERS.values() if m.chamber == chamber])
-        lag = rng.randrange(5, 44)
+        lag = int(rng.triangular(5, 45, 33))
         if reason in ("ptr_paper_unparsed", "ptr_no_transactions"):
             self.report(session, at, source, who, [], paper=reason == "ptr_paper_unparsed", backfill=backfill)
         elif reason == "ptr_not_member":
@@ -1449,7 +1543,13 @@ class Desk:
             self.report(session, at, source, None, [row], backfill=backfill)
         else:
             tx, ticker, amount, more = PTR_NOISE[reason]
-            row = (tx, ticker, amount, None if reason == "ptr_unreadable_row" else lag, {**more, "reason": reason})
+            row = (
+                tx,
+                ticker,
+                amount,
+                None if reason == "ptr_unreadable_row" else lag,
+                {**more, "reason": reason},
+            )
             self.report(session, at, source, who, [row] * rng.choice((1, 1, 2)), backfill=backfill)
 
     def history(self, session: Session, previous: Session | None, house: int, senate: int) -> None:
@@ -1466,7 +1566,7 @@ class Desk:
             for _ in range(count):
                 filed = oldest + (newest - oldest) * rng.random()
                 if rng.random() < 0.6:
-                    lag = rng.randrange(46, 75) if rng.random() < 0.1 else int(rng.triangular(5, 45, 29))
+                    lag = rng.randrange(46, 75) if rng.random() < 0.1 else int(rng.triangular(5, 45, 33))
                     row = (rng.choice(("purchase", "purchase", "sale_full", "sale_partial")), rng.choice(QUIET_TICKERS),
                            rng.choice((1, 1, 2, 2, 3, 4)), lag,
                            {"owner": rng.choice(("self", "self", "spouse", "joint", "child"))})  # fmt: skip
@@ -1478,36 +1578,59 @@ class Desk:
         self, session: Session, first_at: datetime, market: str, outcome: int, buys: list[tuple[int, float, float, int]],
         *, pipeline: str = "full", opposing: tuple[tuple[int, float], ...] = (), dust: tuple[tuple[int, float], ...] = (),
     ) -> Signal:  # fmt: skip
-        """A cluster of tracked wallets (``buys``: wallet rank, dollars, price, seconds after the
-        first fill), the fills around it that the tracker kills, and its signal. ``opposing``:
-        wallets that went the other way (rank, dollars); ``dust``: buyers too small to count."""
+        """A cluster of tracked wallets (``buys``: place on the tracked list, dollars, price,
+        seconds after the first fill), the fills around it that the tracker kills, and its signal.
+        ``opposing``: wallets that went the other way (place, dollars); ``dust``: buyers too small
+        to count."""
         where = MARKETS[market]
         fills, signal = self.records.cluster(
             where, outcome, buys, first_at, opposing=(len(opposing), sum(usd for _, usd in opposing))
         )
         price = float(signal.entry_price or 0.0)
-        for number, (rank, usd) in enumerate(opposing):
+        for number, (place, usd) in enumerate(opposing):
             at = first_at + timedelta(seconds=40 + 35 * number)
             if number == 0:  # one sells the outcome, the others buy the other side
-                fills.append(self.records.fill(rank, where, outcome, "SELL", usd, round(price - 0.004, 3), at,
+                fills.append(self.records.fill(place, where, outcome, "SELL", usd, round(price - 0.004, 3), at,
                                                reason="pm_not_buy"))  # fmt: skip
             else:
-                fills.append(self.records.fill(rank, where, 1 - outcome, "BUY", usd, round(1.0 - price, 3), at,
+                fills.append(self.records.fill(place, where, 1 - outcome, "BUY", usd, round(1.0 - price, 3), at,
                                                reason="pm_no_cluster"))  # fmt: skip
-        for rank, usd in dust:
+        for place, usd in dust:
             at = first_at + timedelta(seconds=25)
-            fills.append(self.records.fill(rank, where, outcome, "BUY", usd, round(price, 3), at, reason="pm_dust"))
+            fills.append(
+                self.records.fill(place, where, outcome, "BUY", usd, round(price, 3), at, reason="pm_dust")
+            )
         self.book.quote_token(where.token(outcome), first_at, round(price - 0.01, 3), round(price + 0.01, 3))
         last = first_at + timedelta(seconds=max(after for *_rest, after in buys))
+        # No stray fill may share the window, nor open an earlier window that would take it in.
+        window = timedelta(seconds=float(self.settings.whale_window_seconds) + WINDOW_MARGIN_SECONDS)
+        self._windows.append((where.condition_id, iso(first_at - window), iso(first_at + window)))
         self.add(session, BOT_WHALES, last, Find(fills=fills, signals=[signal], pipeline=pipeline))
         return signal
+
+    def dissolve(self, session: Session, signal: Signal, place: int, at: datetime) -> None:
+        """Before the window of ``signal``'s cluster closes, the wallet in ``place`` buys the other
+        outcome back to a flat position. The tracker stores that fill and recomputes the cluster,
+        which now has fewer wallets than it needs: the same signal, refreshed, scored as dissolved."""
+        details = signal.details
+        where = next(m for m in MARKETS.values() if m.condition_id == details["condition_id"])
+        leaving = next(w for w in details["wallets"] if w["list_rank"] == place)
+        other = round(1.0 - float(signal.entry_price or 0.0), 3)
+        hedge = self.records.fill(place, where, 1 - details["outcome_index"], "BUY", round(leaving["shares"] * other, 2),
+                                  other, at, reason="pm_no_cluster")  # fmt: skip
+        remaining = [w for w in details["wallets"] if w is not leaving]
+        self.add(session, BOT_WHALES, at, Find(fills=[hedge], signals=[with_wallets(signal, remaining, at)]))
 
     def fill_noise(self, session: Session, moments: list[datetime], *, backfill: bool = False) -> None:
         """One fill per moment that belongs to no cluster."""
         rng = self.rng
         for at in moments:
-            rank = rng.randrange(1, TRACKED_WALLETS + 1)
-            usd = round(rng.choice((180, 420, 950, 1_800, 3_600, 7_500, 12_000, 26_000, 61_000)) * rng.uniform(0.6, 1.4), 2)
+            place = rng.randrange(1, TRACKED_WALLETS + 1)
+            usd = round(
+                rng.choice((180, 420, 950, 1_800, 3_600, 7_500, 12_000, 26_000, 61_000))
+                * rng.uniform(0.6, 1.4),
+                2,
+            )
             price: float | None = round(rng.uniform(0.06, 0.94), 3)
             market, side, reason = rng.choice(OPEN_MARKETS), "BUY", "pm_no_cluster"
             kind = rng.random()
@@ -1519,11 +1642,30 @@ class Desk:
                 side, reason = "SELL", "pm_not_buy"
             elif kind < 0.29:  # a redemption is activity, not a trade: it has no price
                 side, reason, price = "REDEEM", "pm_not_buy", None
-            fill = self.records.fill(rank, MARKETS[market], rng.randrange(2), side, usd, price, at, reason=reason,
+            fill = self.records.fill(place, MARKETS[market], rng.randrange(2), side, usd, price, at, reason=reason,
                                      backfill=backfill)  # fmt: skip
             self.add(session, BOT_WHALES, at, Find(fills=[fill]))
 
-    def during(self, session: Session, bot: str, count: int, *, until: datetime | None = None) -> list[datetime]:
+    def _clear_windows(self) -> None:
+        """Noise is drawn before the story places its clusters, so a stray fill can land on a
+        cluster's market around its window, where the tracker would have netted it into that
+        cluster. Such a fill moves to the first open market that has no cluster at the time."""
+        noise = [
+            row for finds in self.finds.values() for find in finds if not find.signals for row in find.fills
+        ]
+        for row in noise:
+            busy = {cid for cid, start, end in self._windows if start <= row["traded_at"] <= end}
+            if row["condition_id"] not in busy:
+                continue
+            market = next(MARKETS[k] for k in OPEN_MARKETS if MARKETS[k].condition_id not in busy)
+            row.update(condition_id=market.condition_id, market_slug=market.slug, event_slug=market.slug,
+                       title=market.title)  # fmt: skip
+            if row["outcome_index"] is not None:
+                row["token_id"] = market.token(row["outcome_index"])
+
+    def during(
+        self, session: Session, bot: str, count: int, *, until: datetime | None = None
+    ) -> list[datetime]:
         """``count`` moments of ``session``, in order, that a run of ``bot`` still comes after."""
         span = int(((until or session.slots[bot][-1]) - session.start).total_seconds())
         return sorted(session.start + timedelta(seconds=self.rng.randrange(60, span)) for _ in range(count))
@@ -1537,6 +1679,7 @@ class Desk:
         self._earlier(earlier, chief_traded, officer_traded)
         self._today_congress(today)
         self._today_whales(today)
+        self._clear_windows()
 
     def _background(self, earlier: list[Session]) -> None:
         """The noise of the older sessions, and the history each of them stored as it opened."""
@@ -1550,10 +1693,14 @@ class Desk:
             self.fill_noise(session, self.during(session, BOT_WHALES, FILLS_PER_EARLIER_SESSION))
             previous = session
         first = earlier[0]
-        older = edgar_moments(first.start - timedelta(days=6), first.start - timedelta(hours=49), FORM4_HISTORY, rng)
+        older = edgar_moments(
+            first.start - timedelta(days=6), first.start - timedelta(hours=49), FORM4_HISTORY, rng
+        )
         self.insider(first, older.pop(len(older) // 2), "MOCKB", 19, "director", 420_000, backfill=True)
         self.form4_noise(first, older, backfill=True)
-        before = sorted(first.start - timedelta(seconds=rng.randrange(3_600, 250_000)) for _ in range(FILLS_HISTORY))
+        before = sorted(
+            first.start - timedelta(seconds=rng.randrange(3_600, 250_000)) for _ in range(FILLS_HISTORY)
+        )
         self.fill_noise(first, before, backfill=True)
 
     def _earlier(self, earlier: list[Session], chief_traded: date, officer_traded: date) -> None:
@@ -1563,10 +1710,10 @@ class Desk:
         # 1: a chief executive adds half again to a holding (90: briefed; the position has since closed).
         self.insider(e1, e1.at(50), "EXMPL", 1, "ceo", 1_250_000, increase=50.0)
         # 2: a member buys in an industry her committee oversees (85), a lone director buys (55).
-        self.report(e2, e2.at(40), SRC_HOUSE, "placeholder", [("purchase", "PLCH", 4, 6)])
+        self.report(e2, e2.at(40), SRC_HOUSE, "placeholder", [("purchase", "PLCH", 4, 7)])
         self.insider(e2, e2.at(120), "SPECM", 2, "director", 300_000)
         # 3: a committee chair sells (85: briefed, but the ledger is long-only); a party whip sells (64).
-        self.report(e3, e3.at(35), SRC_HOUSE, "example", [("sale_full", "FICTN", 6, 5)])
+        self.report(e3, e3.at(35), SRC_HOUSE, "example", [("sale_full", "FICTN", 6, 7)])
         self.report(e3, e3.at(140), SRC_HOUSE, "madeup", [("sale_partial", "NOTRL", 5, 12)])
         # 4: three insiders of one issuer buy within hours. The first (70) is re-scored and briefed
         #    when the second arrives (85); the later ones clear the threshold inside the cool-down.
@@ -1577,7 +1724,9 @@ class Desk:
         bowl = MARKETS["bowl"]
         self.cluster(e4, e4.at(200), "bowl", 0, [(4, 52_000, 0.55, 0), (17, 38_000, 0.55, 60), (23, 41_000, 0.56, 120),
                                                  (31, 27_000, 0.56, 180), (38, 22_000, 0.57, 240)])  # fmt: skip
-        self.book.resolve(bowl.condition_id, e4.end + timedelta(days=4), {bowl.token(0): 1.0, bowl.token(1): 0.0})
+        self.book.resolve(
+            bowl.condition_id, e4.end + timedelta(days=4), {bowl.token(0): 1.0, bowl.token(1): 0.0}
+        )
         # 5: a chief executive buys at an issuer without a ticker (85: briefed, nothing to price);
         #    a president opens a position (88); four wallets at modest size (70).
         self.insider(e5, e5.at(45), NO_TICKER, 6, "ceo", 2_000_000)
@@ -1587,8 +1736,14 @@ class Desk:
         # 6: a member buys options (85: briefed, but a PTR gives no strike or expiry to price);
         #    three wallets buy an outcome already priced as certain (32).
         calls = {"kind": "option", "asset": "Placeholder Energy Partners LP (PLCH) call options"}
-        self.report(e6, e6.at(60), SRC_HOUSE, "placeholder", [("purchase", "PLCH", 3, 4, calls)])
-        self.cluster(e6, e6.at(180), "census", 0, [(8, 40_000, 0.985, 0), (19, 30_000, 0.985, 300), (41, 20_000, 0.986, 700)])
+        self.report(e6, e6.at(60), SRC_HOUSE, "placeholder", [("purchase", "PLCH", 3, 7, calls)])
+        self.cluster(
+            e6,
+            e6.at(180),
+            "census",
+            0,
+            [(8, 40_000, 0.985, 0), (19, 30_000, 0.985, 300), (41, 20_000, 0.986, 700)],
+        )
         #    Among the older reports it stored as it opened are the purchases that corroborate
         #    today's signals: two senators in SPECM, one in FICTN, a representative in NOTRL. Each
         #    was traded more than 30 days before the insider purchase it supports, so the support
@@ -1617,7 +1772,9 @@ class Desk:
         def moment(share: float) -> datetime:
             return pool.pop(int(share * (len(pool) - 1)))
 
-        amended_at, director_at, second_at, first_at, chief_at = (moment(q) for q in (0.97, 0.95, 0.94, 0.93, 0.9))
+        amended_at, director_at, second_at, first_at, chief_at = (
+            moment(q) for q in (0.97, 0.95, 0.94, 0.93, 0.9)
+        )
         # A chief executive buys where a senator on the committee of jurisdiction bought before (95).
         chief = self.insider(today, chief_at, "FICTN", 8, "ceo", 1_600_000)
         # A director joins a president and two smaller buyers: a cluster of four (85).
@@ -1631,7 +1788,7 @@ class Desk:
         repeat = self.records.form4(ISSUERS["FICTN"], 8, "ceo", [again], amended_at, form_type="4/A")
         self.add(today, BOT_FORM4, amended_at, Find(filing=repeat))
         # One purchase per remaining component: a new position (63), a plain congressional overlap
-        # (64), a blank-check issuer (60), a late filing (50), a penny stock (45), a footnote that
+        # (64), a blank-check issuer (55), a late filing (50), a penny stock (45), a footnote that
         # hints at an offering (44), a fund as the buyer (40).
         self.insider(today, moment(0.72), "EXMPL", 12, "director", 260_000, increase=None)
         officer = self.insider(today, moment(0.6), "NOTRL", 13, "officer", 450_000)
@@ -1639,41 +1796,61 @@ class Desk:
         self.insider(today, moment(0.42), "PRTND", 15, "cfo", 350_000, days_before=6)
         self.insider(today, moment(0.34), "PNYEX", 16, "director", 300_000)
         self.insider(today, moment(0.26), "MADEM", 17, "officer", 800_000, flags=("offering_hint",))
-        self.insider(today, moment(0.18), "HYPO", 18, "ten_percent_owner", 700_000, entity=True)
+        self.insider(today, moment(0.18), "HYPTH", 18, "ten_percent_owner", 700_000, entity=True)
         for share, disposition in ((0.8, UNPARSED), (0.66, ERROR), (0.3, UNPARSED), (0.1, ERROR)):
             at = moment(share)
             self.add(today, BOT_FORM4, at, Find(filing=self.records.form4_unread(at, disposition)))
         # Everything else is noise: every reason at least once, the rest by weight.
-        extra = rng.choices(list(NOISE_WEIGHTS), weights=list(NOISE_WEIGHTS.values()), k=len(pool) - len(NOISE_WEIGHTS))
+        extra = rng.choices(
+            list(NOISE_WEIGHTS), weights=list(NOISE_WEIGHTS.values()), k=len(pool) - len(NOISE_WEIGHTS)
+        )
         reasons = [*NOISE_WEIGHTS, *extra]
         rng.shuffle(reasons)
         self.form4_noise(today, pool, reasons)
-        return date.fromisoformat(chief.transactions[0].tx_date), date.fromisoformat(officer.transactions[0].tx_date)
+        return date.fromisoformat(chief.transactions[0].tx_date), date.fromisoformat(
+            officer.transactions[0].tx_date
+        )
 
     def _today_congress(self, today: Session) -> None:
         def after(hours: float) -> datetime:
             return today.start + timedelta(seconds=int(hours * 3600))
 
         # A third member in SPECM, after the two senators: a cluster (83: briefed).
-        third = self.report(today, after(3.2), SRC_HOUSE, "notreal", [("purchase", "SPECM", 4, 6, {"owner": "spouse"})])
+        third = self.report(
+            today, after(3.2), SRC_HOUSE, "notreal", [("purchase", "SPECM", 4, 7, {"owner": "spouse"})]
+        )
         # A party whip on an economy-wide committee (66); a child's small sale (20); a senator
         # buying where insiders bought three weeks ago (67); a purchase disclosed late (35).
         self.report(today, after(7.5), SRC_HOUSE, "madeup", [("purchase", "LONGN", 3, 12)])
-        self.report(today, after(11), SRC_HOUSE, "specimen", [("sale_partial", "SMPLB", 1, 22, {"owner": "child"})])
-        self.report(today, after(14), SRC_SENATE, "sampleton", [("purchase", "DEMO", 1, 16, {"owner": "joint"})])
+        self.report(
+            today, after(11), SRC_HOUSE, "specimen", [("sale_partial", "SMPLB", 1, 22, {"owner": "child"})]
+        )
+        self.report(
+            today, after(14), SRC_SENATE, "sampleton", [("purchase", "DEMO", 1, 16, {"owner": "joint"})]
+        )
         self.report(today, after(18), SRC_SENATE, "mockford", [("purchase", "PLCH", 3, 52)])
         # The SPECM purchase again, in an amended report: killed as a repeat.
-        repeat = {"owner": "spouse", "date": third.transactions[0].tx_date, "reason": "ptr_amendment_duplicate"}
-        self.report(today, after(21), SRC_HOUSE, "notreal", [("purchase", "SPECM", 4, None, repeat)], amendment=1)
+        repeat = {
+            "owner": "spouse",
+            "date": third.transactions[0].tx_date,
+            "reason": "ptr_amendment_duplicate",
+        }
+        self.report(
+            today, after(21), SRC_HOUSE, "notreal", [("purchase", "SPECM", 4, None, repeat)], amendment=1
+        )
         for hours, source in ((1.4, SRC_HOUSE), (5.1, SRC_HOUSE), (8.8, SRC_HOUSE), (12.6, SRC_HOUSE), (16.3, SRC_HOUSE),
                               (19.7, SRC_HOUSE), (24.2, SRC_HOUSE), (27.9, SRC_HOUSE), (6.4, SRC_SENATE),
                               (15.2, SRC_SENATE), (23.3, SRC_SENATE), (26.1, SRC_SENATE)):  # fmt: skip
             self.dead_report(today, after(hours), source, next(self._ptr_reasons))
         refused = HTTPError(502, HOUSE_URL, "Bad Gateway")
-        self.report(today, after(22.5), SRC_HOUSE, "example", [], error=f"{type(refused).__name__}: {refused}")
+        self.report(
+            today, after(22.5), SRC_HOUSE, "example", [], error=f"{type(refused).__name__}: {refused}"
+        )
         # Twenty minutes ago: a member of the committee of jurisdiction buys (85). The brief went
         # out; the ledger cannot enter before the next close.
-        self.report(today, self.now - timedelta(seconds=1300), SRC_HOUSE, "specimen", [("purchase", "MOCKB", 4, 5)])
+        self.report(
+            today, self.now - timedelta(seconds=1300), SRC_HOUSE, "specimen", [("purchase", "MOCKB", 4, 7)]
+        )
         # In the run that ends as the snapshot is taken: a sale CONVERGENCE has not seen yet.
         self.report(today, self.now - timedelta(seconds=100), SRC_HOUSE, "long", [("sale_full", "LONGN", 6, 9)],
                     pipeline="none")  # fmt: skip
@@ -1681,12 +1858,19 @@ class Desk:
     def _today_whales(self, today: Session) -> None:
         now, cup = self.now, MARKETS["cup"]
         # A long shot in a thin market with two wallets against it (16), and a cluster whose
-        # signal the scorer cannot read: one wallet's rank is not a number.
+        # signal the scorer cannot read: one wallet's net dollars arrived as formatted text, so
+        # CONVERGENCE parks it as a scoring error.
         self.cluster(today, today.at(300), "league", 1, [(11, 2_400, 0.02, 0), (27, 2_100, 0.02, 90), (40, 1_500, 0.021, 200)],
                      opposing=((5, 3_000), (18, 1_200)), dust=((49, 40),))  # fmt: skip
         unread = self.cluster(today, today.at(540), "census", 0, [(15, 9_000, 0.44, 0), (30, 7_000, 0.44, 200),
                                                                   (42, 5_000, 0.45, 500)])  # fmt: skip
-        unread.details["wallets"][0]["rank"] = "unranked"
+        garbled = unread.details["wallets"][0]
+        garbled["usd"] = f"{garbled['usd']:,.2f}"
+        # Three small wallets make a cluster (60); six minutes later, with the window still open,
+        # one of them buys the other outcome back to a flat position. Two are left: dissolved (0).
+        parade = self.cluster(today, today.at(960), "parade", 0, [(19, 2_600, 0.27, 0), (34, 1_900, 0.27, 120),
+                                                                  (46, 1_400, 0.28, 230)])  # fmt: skip
+        self.dissolve(today, parade, 34, today.at(966))
         # Nine hours ago: four wallets, two of them in the top ten (92: briefed; the price has
         # risen since). Five hours later six more buy the same outcome (90): inside the cool-down.
         self.cluster(today, now - timedelta(hours=9), "cup", 0, [(3, 190_000, 0.41, 0), (9, 150_000, 0.41, 150),
@@ -1695,16 +1879,18 @@ class Desk:
         self.cluster(today, now - timedelta(hours=4), "cup", 0, [(7, 14_000, 0.47, 0), (14, 12_000, 0.47, 100),
                                                                  (22, 10_000, 0.48, 250), (29, 9_000, 0.48, 400),
                                                                  (33, 8_000, 0.48, 520), (47, 7_000, 0.49, 700)])  # fmt: skip
-        # Seven minutes ago, after the console stopped printing: five wallets (94). The brief exists
-        # but every delivery attempt has failed so far.
-        self.cluster(today, now - timedelta(seconds=420), "monorail", 0, [(2, 45_000, 0.62, 0), (13, 35_000, 0.62, 12),
-                                                                          (24, 30_000, 0.62, 25), (37, 22_000, 0.63, 33),
-                                                                          (45, 18_000, 0.63, 40)])  # fmt: skip
+        # Seven minutes ago, after the console stopped printing: five wallets in the market with the
+        # longest title (94). The brief exists but every delivery attempt has failed so far.
+        self.cluster(today, now - timedelta(seconds=420), "referendum", 0, [(2, 45_000, 0.62, 0), (13, 35_000, 0.62, 12),
+                                                                            (24, 30_000, 0.62, 25), (37, 22_000, 0.63, 33),
+                                                                            (45, 18_000, 0.63, 40)])  # fmt: skip
         # A minute ago: four wallets (91). CONVERGENCE has passed it; BRIEF has not run yet.
-        self.cluster(today, now - timedelta(seconds=60), "referendum", 1, [(6, 80_000, 0.3, 0), (10, 60_000, 0.3, 15),
-                                                                           (16, 40_000, 0.31, 30), (28, 30_000, 0.31, 48)],
+        self.cluster(today, now - timedelta(seconds=60), "monorail", 1, [(6, 80_000, 0.3, 0), (10, 60_000, 0.3, 15),
+                                                                         (16, 40_000, 0.31, 30), (28, 30_000, 0.31, 48)],
                      pipeline="score")  # fmt: skip
-        self.fill_noise(today, self.during(today, BOT_WHALES, FILLS_TODAY, until=now - timedelta(seconds=500)))
+        self.fill_noise(
+            today, self.during(today, BOT_WHALES, FILLS_TODAY, until=now - timedelta(seconds=500))
+        )
 
     # -- playing it ----------------------------------------------------------------------------------
     async def run(self) -> None:
@@ -1741,19 +1927,27 @@ class Desk:
         first_run = self.sessions[0].slots[BOT_WHALES][0]
         opened_run = self.sessions[-1].slots[BOT_WHALES][0]
         every = float(self.settings.whale_leaderboard_refresh_seconds)
-        refreshed = opened_run + timedelta(seconds=every * int((self.now - opened_run).total_seconds() // every))
+        refreshed = opened_run + timedelta(
+            seconds=every * int((self.now - opened_run).total_seconds() // every)
+        )
         with self.store.tx() as conn:
             conn.executemany("UPDATE filings SET observed_at = ? WHERE id = ?", self._filing_stamps)
             conn.executemany("UPDATE whale_trades SET observed_at = ? WHERE id = ?", self._fill_stamps)
-            conn.executemany("UPDATE signals SET created_at = ?, updated_at = ? WHERE id = ?", self._signal_stamps)
-            conn.executemany("UPDATE bot_runs SET started_at = ?, finished_at = ? WHERE id = ?", self._run_stamps)
+            conn.executemany(
+                "UPDATE signals SET created_at = ?, updated_at = ? WHERE id = ?", self._signal_stamps
+            )
+            conn.executemany("UPDATE signals SET updated_at = ? WHERE id = ?", self._refresh_stamps)
+            conn.executemany(
+                "UPDATE bot_runs SET started_at = ?, finished_at = ? WHERE id = ?", self._run_stamps
+            )
             conn.execute("UPDATE whales SET first_seen = ?, updated_at = ?", (iso(first_run), iso(refreshed)))
             conn.execute("UPDATE kv SET updated_at = ?", (iso(self.opened),))
 
 
 def build(settings: Settings, store: Store, *, now: datetime | None = None) -> dict[str, int]:
-    """Fill an empty database with the sample desk as of ``now`` (an aware datetime; default: the
-    present moment) and return what was stored, in the order of a one-line summary.
+    """Fill an empty database with the sample desk as of ``now`` (default: the present moment; a
+    naive datetime is taken as UTC, as everywhere in the project) and return what was stored, in
+    the order of a one-line summary.
 
     Raises ``ValueError`` when the database already holds a filing, a fill or a signal: sample
     records never mix with real ones. Makes no network request. The same ``now`` always gives
@@ -1765,7 +1959,9 @@ def build(settings: Settings, store: Store, *, now: datetime | None = None) -> d
     defaults = Settings()
     for name in PINNED_SETTINGS:
         setattr(settings, name, getattr(defaults, name))
-    desk = Desk(settings, store, (now or utcnow()).astimezone(UTC).replace(microsecond=0))
+    moment = now or utcnow()
+    moment = moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
+    desk = Desk(settings, store, moment.replace(microsecond=0))
     with quiet(desk.console):
         asyncio.run(desk.run())
     stored = {"filings": "filings", "whale fills": "whale_trades", "signals": "signals", "briefs": "alerts",

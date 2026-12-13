@@ -328,7 +328,15 @@ def test_index_fixture_parses_to_the_facts_of_its_golden(year: int):
     with zipfile.ZipFile(io.BytesIO(INDEX_ZIP[year])) as archive:
         members = [{"name": info.filename, "size": info.file_size} for info in archive.infolist()]
     assert members == expected["zip_members"]
-    assert len(read_index_zip(INDEX_ZIP[year], year)) == expected["zip_members"][0]["size"]
+    text = read_index_zip(INDEX_ZIP[year], year)
+    assert expected["txt"]["member"] == f"{year}FD.txt" and len(text) == expected["zip_members"][0]["size"]
+    facts = tuple(expected["txt"][key] for key in ("encoding", "bom", "line_ending", "delimiter"))
+    assert facts == ("utf-8", False, "CRLF", "TAB")
+    assert not text.startswith(b"\xef\xbb\xbf") and text.count(b"\n") == text.count(b"\r\n") == len(rows) + 1
+    assert all(line.count(b"\t") == 8 for line in text.split(b"\r\n")[:-1])
+    assert text.decode("utf-8")
+    paper = expected["ptr"]["paper_7_digit_doc_id"]
+    assert expected["ptr"]["paper_share_pct"] == round(100 * paper / len(ptrs), 1)
 
     by_doc = {row["DocID"]: row for row in rows}
     for sample in expected["sample_rows"]:
@@ -1753,8 +1761,26 @@ def test_live_search_index_and_one_document(tmp_path: Path):
             http.request = watched
             client = HouseClerk(http, settings, store)
             refs = await client.discover(since)
+            live_log.info(
+                "live discover: %s PTRs filed since %s, %s listed by the search only, %s by the index only",
+                len(refs),
+                since,
+                sum(not ref.extra["in_index"] for ref in refs),
+                sum(not ref.extra["in_search"] for ref in refs),
+            )
             newest = next((ref for ref in refs if not ref.paper and ref.filing_date), None)
-            return refs, (await client.fetch(newest) if newest else None)
+            report = await client.fetch(newest) if newest else None
+            if report is not None:
+                live_log.info(
+                    "live document %s: %s rows, %s warnings, filed at %s (%s), sha256 %s",
+                    report.ref.report_id,
+                    len(report.rows),
+                    len(report.warnings),
+                    report.filed_at,
+                    report.filed_precision,
+                    report.extra["sha256"],
+                )
+            return refs, report
 
     try:
         with respx.mock(assert_all_called=False) as router:

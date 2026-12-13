@@ -140,6 +140,26 @@ def report_as_golden(report: PtrReport) -> dict:
     }
 
 
+def golden_differences(report: PtrReport, expected: dict) -> list[str]:
+    """Every field where a parsed report and its golden disagree, each named (``row 3 ticker: 'A' != 'B'``)."""
+    mine = report_as_golden(report)
+    differences = [
+        f"{key}: {mine.get(key)!r} != {expected.get(key)!r}"
+        for key in sorted(set(mine) | set(expected))
+        if key != "transactions" and mine.get(key) != expected.get(key)
+    ]
+    rows, golden_rows = mine["transactions"], expected.get("transactions") or []
+    if len(rows) != len(golden_rows):
+        differences.append(f"{len(rows)} rows parsed but {len(golden_rows)} in the golden")
+    for row, golden_row in zip(rows, golden_rows, strict=False):  # a length mismatch is reported above
+        differences += [
+            f"row {golden_row.get('n')} {key}: {row.get(key)!r} != {golden_row.get(key)!r}"
+            for key in sorted(set(row) | set(golden_row))
+            if row.get(key) != golden_row.get(key)
+        ]
+    return differences
+
+
 def tiny_pdf(pages: list[list[str]]) -> bytes:
     """A minimal, valid text PDF (Helvetica 10 pt): one list of lines per page, no parentheses in them."""
     bodies: dict[int, bytes] = {3: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"}
@@ -220,7 +240,7 @@ def test_report_parses_to_exactly_its_golden(doc_id: str):
     expected = golden(doc_id)
     source = expected.pop("source")
     report = parsed(doc_id)
-    assert report_as_golden(report) == expected
+    assert golden_differences(report, expected) == []
     assert report.warnings == []
     assert report.paper is False
     assert report.ref.report_id == doc_id == report.extra["filing_id"]
@@ -229,6 +249,19 @@ def test_report_parses_to_exactly_its_golden(doc_id: str):
     assert report.extra["signed_date"] == source["index_filing_date"]
     assert [row.row for row in report.rows] == [str(n) for n in range(1, len(report.rows) + 1)]
     assert report.extra["status_labels"] == len(report.rows) == len(expected["transactions"])
+
+
+def test_a_golden_mismatch_names_the_field_that_differs():
+    expected = golden("20036867")
+    expected.pop("source")
+    expected["signed_date"] = "2026-12-11"
+    expected["transactions"][0]["ticker"] = "XYZ"
+    assert golden_differences(parsed("20036867"), expected) == [
+        "signed_date: '2026-12-10' != '2026-12-11'",
+        "row 1 ticker: 'STT' != 'XYZ'",
+    ]
+    expected["transactions"].append(dict(expected["transactions"][0], n=2))
+    assert "1 rows parsed but 2 in the golden" in golden_differences(parsed("20036867"), expected)
 
 
 def test_the_fixture_set_holds_223_transactions_on_15_reports():
@@ -759,6 +792,14 @@ def test_a_missing_signature_line_is_a_warning_and_the_header_is_checked_against
     nothing = parse_ptr_pdf(pdf_bytes("20037958"), ref_for("20037958", filing_date=None))
     assert (nothing.filed_at, nothing.filed_precision) == (None, "date")
     assert any("no filing time is known" in w for w in nothing.warnings)
+
+    indexed = parse_ptr_pdf(pdf_bytes("20037958"), ref_for("20037958"))  # no header: the index date stands
+    assert (indexed.filed_at, indexed.filed_precision) == ("2026-12-03T05:00:00Z", "date")
+    assert indexed.warnings == [
+        "the report has no signature line that can be read",
+        "the filing time shown is the filing date of the index, 2026-12-03, at 00:00 Eastern: the report "
+        "prints no signature date that can be read and no Last-Modified header was used",
+    ]
 
 
 def test_a_table_that_never_ends_is_not_the_verified_layout(monkeypatch):
