@@ -272,7 +272,7 @@ All settings are environment variables, read from the real environment first and
 | `HOUSE_POLL_SECONDS` | `600` | How often to re-check the House Clerk disclosure index. |
 | `SENATE_POLL_SECONDS` | `900` | How often to re-check the Senate eFD search. |
 | `CONGRESS_MIN_USD` | `15001` | Ignore PTR rows whose amount range tops out below this (lowest bracket is $1,001-$15,000). |
-| `CONGRESS_CLUSTER_DAYS` | `30` | Look-back window for counting distinct members trading the same ticker. |
+| `CONGRESS_CLUSTER_DAYS` | `30` | Days either side of a trade for counting distinct members trading the same ticker the same way. |
 | `CONGRESS_BACKFILL_DAYS` | `45` | Days of PTRs, by filing date, that each listing reads. On first start, reports in that window published more than ALERT_MAX_AGE_HOURS earlier (a day more for a date-only stamp) are loaded as context and never alerted; newer ones are news and can alert. |
 
 **Bot 3 - WHALE TRACKER**

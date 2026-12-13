@@ -1875,6 +1875,119 @@ def test_in_january_the_other_year_s_table_does_not_start_the_count_again(
     assert store.kv_get("house:pause") is None and store.kv_get("house:strange") is None
 
 
+@pytest.mark.parametrize(
+    ("first", "last", "old_year"),
+    [
+        # 31 January, 23:30 and 23:50 in Washington. From 1 February 2026 is looked at once a day, and
+        # not before a day has passed since the last poll of January read it.
+        ("2027-02-01T04:30:00Z", "2027-02-01T04:50:00Z", 2026),
+        # 30 December, 23:45, and the daily look at 2025 on 31 December, 23:50. From 1 January 2025 is
+        # not looked at any more.
+        ("2026-12-31T04:45:00Z", "2027-01-01T04:50:00Z", 2025),
+    ],
+)
+def test_an_odd_answer_for_a_year_the_next_poll_does_not_ask_about_does_not_hold_the_count(
+    site: FakeSite, settings: Settings, store: Store, first: str, last: str, old_year: int
+):
+    """R3X-02: an odd answer for the old year in the last poll of January held the count of odd search
+    answers for a day, while the new year's table came in at every poll, so one odd answer for the new
+    year hours later paused the feed, and each later one doubled the pause. Only a year that the next
+    poll asks about again can hold the count (S39 stays: in January both years are asked)."""
+    clock = Clock(parse_iso(first))
+    site.index[2027] = (index_zip(2027, []), "Thu, 31 Dec 2026 09:00:00 GMT")
+    since = date(2026, 12, 1)
+
+    def poll() -> None:
+        drive(settings, store, lambda client, http: client.discover(since), clock=clock)
+
+    poll()
+    site.canned[f"POST search {old_year}"] = answer(200, CHALLENGE, content_type="text/html")
+    clock.now = parse_iso(last)
+    poll()  # one odd answer: a failed search
+    assert store.kv_get("house:strange")["the member search"]["years"] == [old_year]
+    del site.canned[f"POST search {old_year}"]
+    for _round in range(3):
+        clock.now += timedelta(hours=1)
+        poll()
+        assert store.kv_get("house:strange") is None, "the table of 2027 did not start the count again"
+        site.canned["POST search 2027"] = answer(200, CHALLENGE, content_type="text/html")
+        clock.now += timedelta(minutes=10)
+        poll()  # one odd answer for 2027 between its tables: a failed search, no pause
+        assert store.kv_get("house:pause") is None
+        del site.canned["POST search 2027"]
+        clock.now += timedelta(minutes=10)
+        poll()
+    assert site.log.count(f"POST search {old_year}") == 2
+
+
+def test_the_old_year_s_daily_look_holds_the_count_of_odd_answers_outside_january(
+    site: FakeSite, settings: Settings, store: Store
+):
+    """R3X review: from February to December the old year is looked at once a day and the new year at
+    every poll. Two odd answers in a row for the old year's daily look are a refusal: the new year's
+    tables between them do not start the count again, because the old year is still due (its look
+    failed). Before the hold was checked against the years due, this branch had no test: asking
+    about every watched year instead passed the whole suite."""
+    clock = Clock(datetime(2027, 3, 10, 12, 0, tzinfo=timezone.utc))
+    site.index[2027] = (index_zip(2027, []), "Sat, 02 Jan 2027 09:00:00 GMT")
+    since = date(2027, 2, 1)
+
+    def poll() -> None:
+        drive(settings, store, lambda client, http: client.discover(since), clock=clock)
+
+    poll()
+    clock.now += timedelta(days=1, minutes=5)  # the daily look at 2026 is due again
+    site.canned["POST search 2026"] = answer(200, CHALLENGE, content_type="text/html")
+    poll()  # one odd answer: a failed search, no pause
+    assert store.kv_get("house:pause") is None
+    clock.now += timedelta(minutes=10)
+    with pytest.raises(HostBlocked) as blocked:
+        poll()
+    pause = store.kv_get("house:pause")
+    assert (blocked.value.status, pause["request"], pause["minutes"]) == (200, "the member search", 15)
+    assert site.log.count("POST search 2026") == 3
+
+
+def test_an_odd_answer_holds_the_count_for_a_day_at_most_while_that_year_s_search_keeps_failing(
+    site: FakeSite, settings: Settings, store: Store
+):
+    """R3X review: after one odd answer for 2026, its search only failed (HTTP 500), so 2026 stayed due
+    and held the count, renewed by every odd answer for 2027; isolated odd answers for 2027 about a day
+    apart then paused the feed for days, each pause twice as long (30 minutes after 1 day 16 hours,
+    60 after 2 days 13 hours). A year holds the count for a day at most after its own last odd answer:
+    "the second in a row within a day"."""
+    clock = Clock(datetime(2027, 3, 10, 12, 0, tzinfo=timezone.utc))
+    site.index[2027] = (index_zip(2027, []), "Sat, 02 Jan 2027 09:00:00 GMT")
+    since = date(2027, 2, 1)
+
+    def poll() -> None:
+        drive(settings, store, lambda client, http: client.discover(since), clock=clock)
+
+    poll()
+    clock.now += timedelta(days=1, minutes=5)  # the daily look at 2026 is due
+    site.canned["POST search 2026"] = answer(200, CHALLENGE, content_type="text/html")
+    poll()  # 2026's only odd answer
+    odd_2026_at = clock.now
+    site.canned["POST search 2026"] = answer(500, b"busy", content_type="text/html")  # then it only fails
+    pauses = []
+    for _round in range(3):
+        for _ in range(4):
+            clock.now += timedelta(hours=5)
+            poll()  # 2027 answers its table at every poll
+        site.canned["POST search 2027"] = answer(200, CHALLENGE, content_type="text/html")
+        clock.now += timedelta(minutes=10)
+        try:
+            poll()
+        except HostBlocked:
+            pause = store.kv_get("house:pause")
+            pauses.append((clock.now - odd_2026_at, pause["minutes"], pause["refusals"]))
+            clock.now = _until(pause)
+        del site.canned["POST search 2027"]
+    # The first odd answer for 2027 comes 20 hours 10 minutes after 2026's, with no answer of 2026's own
+    # between them: that is a refusal. The later ones come more than a day after it: failed searches.
+    assert pauses == [(timedelta(hours=20, minutes=10), 15, 1)]
+
+
 def test_an_answer_that_is_not_the_site_s_own_never_clears_the_record_of_a_refusal(
     site: FakeSite, settings: Settings, store: Store
 ):

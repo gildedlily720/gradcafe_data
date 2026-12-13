@@ -5,9 +5,10 @@
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 // Bidirectional embedding, override and isolate controls (U+202A-U+202E, U+2066-U+2069) and the
-// invisible direction marks (U+200E, U+200F, U+061C). Inside a name from an outside feed they would
-// reverse or reorder the page's own words and numbers around it.
-const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g;
+// invisible direction marks (U+200E, U+200F, U+061C, U+070F). Inside a name from an outside feed they
+// would reverse or reorder the page's own words and numbers around it. The same class as the brief's
+// and the console's (briefing.BIDI_CONTROLS); tests/test_briefing.py checks that they agree.
+const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u070F]/g;
 
 /** Text as it may enter the page: a string with the bidi controls taken out. */
 export function clean(value) {

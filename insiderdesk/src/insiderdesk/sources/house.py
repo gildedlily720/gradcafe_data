@@ -1227,9 +1227,12 @@ class HouseClerk:
         refusal: the pause starts or lengthens and ``HostBlocked`` is raised. A challenge page
         served with HTTP 200 looks like this; none was seen on 2026-12-13, so the rule is inferred.
         The site's own answer to that kind of request starts the count again (:meth:`_answered`).
-        For the search it has to be an answer for the year (``year``) that had the odd one: in
-        January both years are asked at every poll, and before, the table of one year started the
-        count again between two odd answers for the other, so they never counted as a refusal.
+        For the search it has to be an answer for the year (``year``) that had the odd one, while the
+        next poll asks about that year again: in January both years are asked at every poll, and
+        before, the table of one year started the count again between two odd answers for the other,
+        so they never counted as a refusal. A year holds the count for a day at most after its own last
+        odd answer (``year_at``): a year whose search kept failing afterwards held it for days, renewed
+        by every odd answer for the other year.
         """
         now = self._now()
         record = self._kv_get(KV_STRANGE)
@@ -1237,15 +1240,16 @@ class HouseClerk:
         entry = record.get(what)
         last = parse_iso(entry.get("at")) if isinstance(entry, dict) else None
         count = 1
-        years: list[int] = []
+        held: dict[int, str] = {}
         if last is not None and timedelta(0) <= now - last < PAUSE_MEMORY:
             count = _count(entry.get("count")) + 1
-            years = self._odd_years(entry)
-        if year is not None and year not in years:
-            years.append(year)
+            held = self._odd_years(entry, now)
+        if year is not None:
+            held[year] = iso(now)
         record[what] = {"count": count, "at": iso(now), "status": status, "why": why}
-        if years:
-            record[what]["years"] = sorted(years)
+        if held:
+            record[what]["years"] = sorted(held)
+            record[what]["year_at"] = {str(odd): at for odd, at in sorted(held.items())}
         self._kv_set(KV_STRANGE, record)
         log.warning("House Clerk answered %s with %s (%s in a row)", what, why, count)
         if count >= STRANGE_IN_A_ROW:
@@ -1256,15 +1260,27 @@ class HouseClerk:
         """The site gave its own answer to ``what``: the count of answers that were not its own starts
         again, and the record of a refusal of that kind of request is cleared. A search answer for
         ``year`` does neither while the count, less than a day old, holds odd answers for another
-        year (see :meth:`_strange`)."""
+        year that the next poll asks about again (see :meth:`_strange`). A year it does not ask about
+        holds nothing: before, an odd answer for the old year in the last poll of January, which is
+        not asked about again for a day, held the count while the new year's table came in at every
+        poll, and one odd answer for the new year then paused the feed (R3X-02). Nor does a year
+        whose own last odd answer is a day old."""
         strange = self._kv_get(KV_STRANGE)
         if isinstance(strange, dict) and what in strange:
             entry = strange[what]
+            now = self._now()
             last = parse_iso(entry.get("at")) if isinstance(entry, dict) else None
-            if year is not None and last is not None and timedelta(0) <= self._now() - last < PAUSE_MEMORY:
-                others = [odd for odd in self._odd_years(entry) if odd != year]
+            if year is not None and last is not None and timedelta(0) <= now - last < PAUSE_MEMORY:
+                due = self._years_due(now)
+                others = {
+                    odd: at for odd, at in self._odd_years(entry, now).items() if odd != year and odd in due
+                }
                 if others:
-                    self._kv_set(KV_STRANGE, {**strange, what: {**entry, "years": others}})
+                    kept = {
+                        "years": sorted(others),
+                        "year_at": {str(odd): at for odd, at in sorted(others.items())},
+                    }
+                    self._kv_set(KV_STRANGE, {**strange, what: {**entry, **kept}})
                     return
             rest = {key: value for key, value in strange.items() if key != what}
             if rest:
@@ -1277,10 +1293,20 @@ class HouseClerk:
             log.info("House Clerk answered %s again; the record of its refusal is cleared", what)
 
     @staticmethod
-    def _odd_years(entry: dict[str, Any]) -> list[int]:
-        """The years whose search answers are in a count of answers that were not the site's own."""
+    def _odd_years(entry: dict[str, Any], now: datetime) -> dict[int, str]:
+        """The years whose search answers are in a count of answers that were not the site's own, with
+        the time of each one's last odd answer; a year whose last odd answer is a day old is left out."""
         years = entry.get("years")
-        return [year for year in years if isinstance(year, int)] if isinstance(years, list) else []
+        stamps = entry.get("year_at") if isinstance(entry.get("year_at"), dict) else {}
+        out: dict[int, str] = {}
+        for year in years if isinstance(years, list) else []:
+            if not isinstance(year, int) or isinstance(year, bool):
+                continue
+            at = stamps.get(str(year)) or entry.get("at")
+            seen = parse_iso(at) if isinstance(at, str) else None
+            if seen is not None and timedelta(0) <= now - seen < PAUSE_MEMORY:
+                out[year] = at
+        return out
 
     def _active_pause(self) -> dict[str, Any] | None:
         """The pause left by a refusal, while it has not run out."""

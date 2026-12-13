@@ -3,7 +3,11 @@ break a Discord channel."""
 
 from __future__ import annotations
 
+import functools
 import re
+import sys
+import unicodedata
+from pathlib import Path
 
 import pytest
 
@@ -11,6 +15,7 @@ from factories import ARMED_SERVICES_MATCH, as_row, congress_signal, insider_sig
 from insiderdesk.briefing import (
     MAX_BRIEF,
     MAX_LINE,
+    UNSAFE_CHARS,
     amount_range,
     build_brief,
     duration,
@@ -18,6 +23,7 @@ from insiderdesk.briefing import (
     plain,
     short_address,
 )
+from insiderdesk.config import STATIC_DIR
 from insiderdesk.models import DIR_BUY, DIR_SELL
 from insiderdesk.scoring import load_rubric, score_signal
 from insiderdesk.scoring.evidence import ClusterMember, Evidence
@@ -298,14 +304,57 @@ def test_outside_text_cannot_reverse_the_line_or_reach_the_terminal():
     assert "\n" not in cleaned  # one brief line stays one line
 
 
-@pytest.mark.parametrize("mark", ["\u200f", "\u061c", "\u200e"])
+@pytest.mark.parametrize("mark", ["\u200f", "\u061c", "\u070f", "\u200e"])
 def test_an_invisible_direction_mark_cannot_reorder_the_figures_after_it(mark):
-    """S09: a right-to-left mark (U+200F) or an Arabic letter mark (U+061C) is invisible, yet at the
-    end of an officer title it made the WHY line after it display "+20 $1.25M paid" as
-    "$1.25 20+ ;M paid" (headless Chromium). The left-to-right mark goes with them."""
+    """S09: a right-to-left mark (U+200F), an Arabic letter mark (U+061C) or a Syriac abbreviation mark
+    (U+070F, R3X-01) is invisible, yet at the end of an officer title it made the WHY line after it
+    display "+20 $1.25M paid" as "$1.25 20+ ;M paid" (headless Chromium). The left-to-right mark goes
+    with them."""
     assert esc(f"Chief Executive Officer{mark}") == "Chief Executive Officer"
     brief = build_brief(scored(insider_signal(role=f"Chief Executive Officer{mark}")))
     assert mark not in brief and "WHY: +25 buyer is Chief Executive Officer" in brief
+
+
+# Bidi classes with which a character steers the direction of the text around it: right-to-left, and
+# the embedding, override and isolate controls with the two that end them.
+STEERING = {"R", "AL", "LRE", "RLE", "LRO", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI"}
+
+
+@functools.cache
+def direction_formats() -> tuple[str, ...]:
+    """Every format character (category Cf) with a steering bidi class, from the Unicode data of the
+    Python that runs the tests: each is invisible, and each reorders or reverses the text around it."""
+    return tuple(
+        ch
+        for ch in map(chr, range(sys.maxunicode + 1))
+        if unicodedata.category(ch) == "Cf" and unicodedata.bidirectional(ch) in STEERING
+    )
+
+
+def _matched(pattern: re.Pattern[str]) -> set[str]:
+    """The characters of the Basic Multilingual Plane that ``pattern`` matches."""
+    return {ch for ch in map(chr, range(0x10000)) if pattern.match(ch)}
+
+
+def test_no_invisible_character_that_steers_the_direction_survives_in_a_brief():
+    """R3X-01: U+070F was left out, though it has the strong right-to-left class of an Arabic letter.
+    The characters come from the Unicode data, so one that a later version adds is caught here too."""
+    marks = direction_formats()
+    assert {"\u061c", "\u070f", "\u200f", "\u202e", "\u2067"} <= set(marks)
+    kept = [f"U+{ord(ch):04X}" for ch in marks if ch in esc(f"Officer{ch} +20 $1.25M paid")]
+    assert not kept, f"esc() keeps {', '.join(kept)}"
+
+
+def test_the_terminal_and_its_browser_check_drop_what_the_brief_drops():
+    """dom.js takes these characters out of every string that enters the page, and the browser check
+    looks for them on the page: both classes must be the brief's, so the lists cannot drift apart."""
+    controls = {chr(cp) for cp in (*range(0x20), *range(0x7F, 0xA0))}
+    in_brief = _matched(UNSAFE_CHARS) - controls
+    assert set(direction_formats()) <= in_brief
+    for path in (STATIC_DIR / "js" / "dom.js", Path(__file__).parent / "e2e" / "terminal.mjs"):
+        found = re.search(r"const BIDI_CONTROLS = /(\[[^\]]+\])/", path.read_text(encoding="utf-8"))
+        assert found is not None, f"{path.name} has no BIDI_CONTROLS class"
+        assert _matched(re.compile(found.group(1))) == in_brief, f"{path.name} drops other characters"
 
 
 def test_a_sub_cent_share_price_is_never_shown_as_zero():

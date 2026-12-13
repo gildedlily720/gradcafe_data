@@ -1835,11 +1835,18 @@ below; the rest of 12.1 stands.
    be read (or is over the size limit), a PTR answer that is not a PDF, and a redirect of any
    request are counted per kind of request; the second in a row within a day is handled as a
    refusal (point 4). Such an answer never clears a pause. The site's own answer of that kind resets
-   the count; for the search, only an answer for the year that had the odd one. In January both
-   years are asked at every poll, and before, the table of one year reset the count between two odd
-   answers for the other, which therefore never counted as a refusal: a failed search at every poll
-   and a pass note of "nothing new" while that year's index still answered (S39, reproduced with a
-   challenge page for one year). An index answer that is not the ZIP stays with the index back-off.
+   the count; for the search, an answer for another year than the one that had the odd answer
+   resets it only when the next poll does not ask about that year. In January both years are asked
+   at every poll, and before, the table of one year reset the count between two odd answers for the
+   other, which therefore never counted as a refusal: a failed search at every poll and a pass note
+   of "nothing new" while that year's index still answered (S39, reproduced with a challenge page
+   for one year). From February the old year is asked about once a day, so an odd answer for it in
+   the last poll of January no longer holds the count while the new year's tables come in: it did,
+   and one odd answer for the new year hours later paused the feed, each later one for twice as
+   long (R3X-02). A year holds the count for a day at most after its own last odd answer: before, a
+   year whose search kept failing afterwards (HTTP 500 or a timeout, so it stayed due) held it for
+   days, renewed by every odd answer for the other year, and the pauses kept doubling (found in the
+   review of the R3X-02 fix). An index answer that is not the ZIP stays with the index back-off.
    What a challenge page from this site looks like is still unknown (section 10, point 8): this
    rule is inferred.
 6. **Filing dates lost with an index row (F2).** Reproduced: on a new desk whose first index read

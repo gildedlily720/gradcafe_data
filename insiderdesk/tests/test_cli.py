@@ -22,6 +22,7 @@ from insiderdesk import cli, config
 from insiderdesk.config import env_example
 from insiderdesk.store import Store
 from seeding import seed
+from test_briefing import direction_formats
 
 PROJECT = Path(__file__).resolve().parent.parent
 WEBHOOK = "https://discord.com/api/webhooks/123456789012345678/abcDEF_ghi-JKL.mno"
@@ -483,10 +484,19 @@ def test_console_output_never_carries_terminal_controls_or_direction_overrides(c
 
 
 def test_console_output_never_carries_an_invisible_direction_mark(capsys):
-    """S09: U+200F, U+061C and U+200E reorder the figures next to them as the controls above do."""
-    cli.out("buyer is Chief Executive Officer\u200f +20 $1.25M paid \u061c\u200e")
+    """S09: U+200F, U+061C, U+070F (R3X-01) and U+200E reorder the figures next to them as the controls
+    above do."""
+    cli.out("buyer is Chief Executive Officer\u200f +20 $1.25M paid \u061c\u070f\u200e")
     printed = capsys.readouterr().out
-    assert printed == "buyer is Chief Executive Officer\ufffd +20 $1.25M paid \ufffd\ufffd\n"
+    assert printed == "buyer is Chief Executive Officer\ufffd +20 $1.25M paid \ufffd\ufffd\ufffd\n"
+
+
+def test_console_output_drops_what_the_brief_drops(capsys):
+    """R3X-01: every invisible character that steers the direction of the text, taken from the Unicode
+    data (see test_briefing), reaches the console as U+FFFD, as it is dropped from a brief."""
+    marks = direction_formats()
+    cli.out("".join(marks))
+    assert capsys.readouterr().out == "\ufffd" * len(marks) + "\n"
 
 
 def test_a_value_with_line_breaks_or_tabs_keeps_to_its_own_cell():

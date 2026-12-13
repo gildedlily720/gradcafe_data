@@ -20,6 +20,7 @@ from factories import (
     as_row,
     congress_signal,
     form4_filing,
+    house_filing,
     insider_signal,
     wallet,
     whale_signal,
@@ -35,7 +36,7 @@ from insiderdesk.config import ENV_VARS, settings_markdown
 from insiderdesk.http import RETRY_STATUSES, Http
 from insiderdesk.models import DIR_SELL, KILL_REASONS, KILLED, Score, ScoreComponent
 from insiderdesk.scoring import load_rubric, score_signal
-from insiderdesk.scoring.evidence import ClusterMember, Evidence
+from insiderdesk.scoring.evidence import ClusterMember, Evidence, gather
 from insiderdesk.store import Store
 from insiderdesk.timeutil import iso
 
@@ -197,6 +198,23 @@ def test_readme_settings_table_is_generated_from_the_code():
     block = text[text.index(start) + len(start) : text.index(end)]
     assert block == settings_markdown(), "regenerate the table: see config.settings_markdown()"
     assert all(name in block for name in ENV_VARS)
+
+
+def test_the_congress_cluster_setting_says_its_window_reaches_both_sides_of_the_trade(settings, store):
+    """R3X-03: CONGRESS_CLUSTER_DAYS was described as a look-back window, yet a member's trade 29 days
+    after the signal's counts toward its cluster, as a later purchase does for FORM4_CLUSTER_DAYS. A
+    trade on the other side of the ticker does not count."""
+    later = {"tx_date": "2027-01-01", "published_at": "2027-01-05T00:00:00Z"}  # 29 days after the signal's
+    store.save_filing(house_filing())  # bought on 2026-12-03, the signal's trade
+    store.save_filing(house_filing(doc_id="20039030", member="Hon. Luis Ortega", bioguide="O000902", **later))
+    seller = {"member": "Hon. Seller", "bioguide": "S000904", "tx_code": "sale_full"}
+    store.save_filing(house_filing(doc_id="20039031", **seller, **later))
+    signal_id, _ = store.upsert_signal(congress_signal())
+    cluster = gather(store.get_signal(signal_id), store, settings).cluster
+    assert sorted(member.name for member in cluster) == ["Hon. Dana Whitfield", "Hon. Luis Ortega"]
+    for name, trade in (("FORM4_CLUSTER_DAYS", "a purchase"), ("CONGRESS_CLUSTER_DAYS", "a trade")):
+        assert ENV_VARS[name][1].startswith(f"Days either side of {trade} for counting distinct "), name
+    assert "the same way" in ENV_VARS["CONGRESS_CLUSTER_DAYS"][1]
 
 
 def test_readme_documents_every_command():

@@ -74,9 +74,10 @@ const SCRIPT_LINK = "javascript:window.__owned=4";
 const OUTSIDE_HTTP = "http://records.invalid/report";
 const OFFICIAL = "https://www.sec.gov/Archives/edgar/data/9990002/";
 // A right-to-left override inside a name would reverse the page's own words and numbers after it;
-// an invisible right-to-left mark at its end would reorder the figures after it (S09).
-const BIDI_NAME = "Sample \u202Eeman desrever\u202C Filer\u200F";
-const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/;
+// an invisible right-to-left mark or Syriac abbreviation mark at its end would reorder the figures
+// after it (S09, R3X-01). The class is dom.js's (tests/test_briefing.py checks that they agree).
+const BIDI_NAME = "Sample \u202Eeman desrever\u202C Filer\u200F\u070F";
+const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u070F]/;
 const LONG_ERROR =
   "EdgarError: HTTP 503 Service Unavailable " +
   "[https://www.sec.gov/Archives/edgar/data/9990002/000999990126000123/0009999901-26-000123-index.htm]";

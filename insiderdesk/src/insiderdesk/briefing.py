@@ -19,13 +19,19 @@ MAX_LINE = 330
 MAX_BRIEF = 1900  # Discord rejects message content over 2000 characters
 _MD_SPECIAL = re.compile(r"([\\*_~`|<\[\]])")
 ZWSP = "\u200b"  # zero-width space: breaks a mention or an auto-link without changing how the text reads
+# The bidirectional controls, as the inside of a regex character class: the Unicode embedding, override
+# and isolate controls (a right-to-left override inside a market title would make everything after it
+# on the line, the amount included, display reversed) and the invisible direction marks U+200E, U+200F,
+# U+061C and U+070F (S09: a right-to-left mark at the end of an officer title made "+20 $1.25M paid"
+# after it display as "$1.25 20+ ;M paid" in a browser; the Syriac abbreviation mark U+070F does the
+# same, R3X-01). Apart from the left-to-right mark these are all the format characters (Unicode
+# category Cf) whose bidi class is right-to-left, embedding, override or isolate. The console's filter
+# (cli) is built from this; the terminal's dom.js and its browser check (tests/e2e/terminal.mjs) carry
+# the same class, and tests/test_briefing.py checks both claims.
+BIDI_CONTROLS = r"\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c\u070f"
 # Never carried from outside text into a brief, the console or the terminal: C0 and C1 control characters
-# (an escape sequence could restyle or rewrite the reader's terminal), the Unicode bidirectional
-# embedding, override and isolate controls (a right-to-left override inside a market title would make
-# everything after it on the line, the amount included, display reversed) and the three invisible
-# direction marks U+200E, U+200F and U+061C (S09: a right-to-left mark at the end of an officer title
-# made "+20 $1.25M paid" after it display as "$1.25 20+ ;M paid" in a browser).
-UNSAFE_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
+# (an escape sequence could restyle or rewrite the reader's terminal) and the controls above.
+UNSAFE_CHARS = re.compile(rf"[\x00-\x1f\x7f-\x9f{BIDI_CONTROLS}]")
 
 
 def esc(text: Any) -> str:

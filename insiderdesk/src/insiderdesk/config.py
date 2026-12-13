@@ -72,7 +72,7 @@ ENV_VARS: dict[str, tuple[str, str]] = {
     ),
     "CONGRESS_CLUSTER_DAYS": (
         "30",
-        "Look-back window for counting distinct members trading the same ticker.",
+        "Days either side of a trade for counting distinct members trading the same ticker the same way.",
     ),
     "CONGRESS_BACKFILL_DAYS": (
         "45",
