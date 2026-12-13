@@ -17,7 +17,7 @@ What is copied, what is computed, what is looked up and what is judged
   roster), a closing price for the context line (optional). When a lookup has no answer the record
   says what is missing (``why``, ``date_problem``, a warning) instead of filling the gap.
 * **Judged here**, each explained where it is coded: which asset types and names mean "fund"
-  (:data:`FUND_TYPES`, :data:`FUND_WORDS`); when a report counts as "seen to appear"
+  (:data:`FUND_TYPES`, :data:`FUND_WORDS`, :data:`FUND_ISSUER`); when a report counts as "seen to appear"
   (:meth:`CongressRadar._first_sight`); how long and how often a filer the roster cannot place is
   asked about again (:data:`UNMATCHED_GRACE`, :meth:`CongressRadar._hold`), and that a roster
   answer it calls provisional (a sitting legislator whose new term is not published yet) waits in
@@ -117,8 +117,12 @@ RULES = (
 # House: the two-letter code printed after every asset. The names are the Clerk's own, copied on
 # 2026-12-13 from its list of asset type codes (fd.house.gov/reference/asset-type-codes.aspx, the
 # page the footnote of every PTR points to; 48 codes). Chosen here, as a judgement: the codes whose
-# official name is a pooled fund or an exchange-traded product. Accounts, plans, trusts and REITs
-# are left out: with any code but ST and OP they are "not a stock or option" anyway.
+# official name is a pooled fund. A share of a fund is an ownership interest, so rule 4 (a
+# non-equity asset) does not fire for it and rule 5 names it for what it is. Left out: ET (Exchange
+# Traded Notes), because a note is debt and such a row is a non-equity asset under rule 4; and
+# accounts, plans, trusts and REITs, which with any code but ST and OP are "not a stock or option"
+# anyway. The 1,220 rows counted in docs/sources/house.md carry ST, GS, CS, OP, OT, HN, CT, PS, VA
+# and AB; HN is the only code of this table among them.
 # Senate: the "Asset Type" column. The 91 rows of the captured report pages (tests/fixtures/senate)
 # and the 193 rows counted in docs/sources/senate.md say Stock, Other, Municipal Security,
 # Corporate Bond or Non-Public Stock: no label names a fund, and funds are filed as "Stock" (four
@@ -127,7 +131,6 @@ RULES = (
 FUND_TYPES: dict[str, dict[str, str]] = {
     SRC_HOUSE: {
         "EF": "Exchange Traded Funds (ETF)",
-        "ET": "Exchange Traded Notes",
         "HE": "Hedge Funds & Private Equity Funds (EIF)",
         "HN": "Hedge Funds & Private Equity Funds (non-EIF)",
         "MF": "Mutual Funds",
@@ -140,6 +143,18 @@ FUND_TYPES: dict[str, dict[str, str]] = {
 # private partnerships, so they are not matched. A match that is the row's own ticker is ignored
 # (ETN is the ticker of an industrial company).
 FUND_WORDS = re.compile(r"\b(?:ETF|ETN|Index\s+Fund|Mutual\s+Fund|Money\s+Market)\b", re.IGNORECASE)
+
+# A row the report types as a stock whose issuer is itself a fund: the name ends with the word
+# "Fund", optionally followed by "Inc." and by the description of the shares. Listed closed-end
+# funds are filed as ST stocks in this shape (in tests/fixtures/house: "Brookfield Real Assets Income
+# Fund Inc. Common Stock", "Virtus Artificial Intelligence & Technology Opportunities Fund Common
+# Shares of Beneficial Interest"). A judgement, applied to stock rows only: "Fund" followed by other
+# words ("Evergreen Fund Services Inc") stays a company, and a bond of a "... Revolving Fund" is
+# already a non-equity asset.
+FUND_ISSUER = re.compile(
+    r"\bFund(?:,?\s+Inc\.?)?(?:\s*-?\s*(?:Common\s+(?:Stock|Shares)|Shares\s+of\s+Beneficial\s+Interest)\b.*)?$",
+    re.IGNORECASE,
+)
 
 FUND_SIC = "6726"  # SEC's industry code for investment trusts and closed-end funds
 NO_SEC_CONTACT = "no SEC contact is configured (SEC_USER_AGENT), so tickers cannot be resolved to an industry"
@@ -161,7 +176,8 @@ def fund_evidence(source: str, row: PtrRow) -> list[str]:
     """What the report itself says that makes ``row`` a fund; empty when nothing does.
 
     Verified: the type tables (see :data:`FUND_TYPES`). Judgement: the word pattern
-    (:data:`FUND_WORDS`), applied to the asset name and to a type label the tables do not know.
+    (:data:`FUND_WORDS`), applied to the asset name and to a type label the tables do not know,
+    and for a row typed as a stock the shape of a fund's own name (:data:`FUND_ISSUER`).
     """
     found: list[str] = []
     label = " ".join((row.asset_type_raw or "").split())
@@ -170,11 +186,15 @@ def fund_evidence(source: str, row: PtrRow) -> list[str]:
         found.append(f"the report's asset type is {label} ({official})")
     elif FUND_WORDS.search(label):
         found.append(f"the report's asset type is {label!r}")
+    name = " ".join((row.asset_name or "").split())
     own_symbols = {str(s).upper() for s in (row.ticker, row.details.get("ticker_in_name")) if s}
-    for hit in FUND_WORDS.finditer(row.asset_name or ""):
+    for hit in FUND_WORDS.finditer(name):
         if hit.group(0).upper() not in own_symbols:
             found.append(f"the asset name contains {' '.join(hit.group(0).split())!r}")
-            break
+            return found
+    issuer = FUND_ISSUER.search(name) if row.asset_type == ASSET_STOCK else None
+    if issuer is not None:
+        found.append(f"the asset name ends in {issuer.group(0)!r}, the name of a fund")
     return found
 
 
@@ -623,6 +643,9 @@ class CongressRadar(Bot):
         return checks
 
     async def _roster_check(self) -> Check:
+        """The roster as loaded for a pass. ``Roster.congress`` is always a number (the roster
+        contract says so: the given one, else the latest one its terms show, else the calendar's);
+        ``as_of`` may be missing, and the age then says so."""
         now = self.ctx.now()
         try:
             roster = await self._load_roster(now)
@@ -630,12 +653,11 @@ class CongressRadar(Bot):
             return Check("roster", False, str(exc))
         taken = parse_iso(roster.as_of)
         age = "age unknown" if taken is None else f"{(now - taken).total_seconds() / 3600:.1f} h old"
-        congress = "Congress number unknown" if roster.congress is None else f"Congress {roster.congress}"
         committees = "present" if roster.has_committees else "not published yet"
         return Check(
             "roster",
             True,
-            f"{congress}, {_plural(len(roster.members()), 'member')}, {age}, "
+            f"Congress {roster.congress}, {_plural(len(roster.members()), 'member')}, {age}, "
             f"committee assignments {committees}",
         )
 
@@ -831,17 +853,21 @@ class CongressRadar(Bot):
     ) -> _Stamp:
         """Filing stamp, filing date and whether the report is history.
 
-        ``published_at`` is the report's own stamp, else the listed filing date at 00:00 U.S.
-        Eastern. History: not seen to appear, and no stamp or a stamp older than
-        ``ALERT_MAX_AGE_HOURS`` (plus CONVERGENCE's day of slack when the stamp is only a date,
-        see :meth:`_max_age`): the same age rule CONVERGENCE applies when it scores.
+        ``published_at`` is the report's own stamp when it is a moment. A stamp that is only a
+        date is written as that date at 00:00 U.S. Eastern, as docs/ARCHITECTURE.md specifies,
+        whichever way the source wrote it: the House source writes 00:00 Eastern, the Senate
+        source midnight UTC (both name the same day, see :func:`eastern_day`). Without a stamp the
+        listed filing date stands in, also at 00:00 Eastern. History: not seen to appear, and no
+        stamp or a stamp older than ``ALERT_MAX_AGE_HOURS`` (plus CONVERGENCE's day of slack when
+        the stamp is only a date, see :meth:`_max_age`): the same age rule CONVERGENCE applies when
+        it scores.
         """
+        published_at, precision = None, PRECISION_DATE
         if report is not None and report.filed_at:
             published_at, precision = report.filed_at, report.filed_precision
-        else:
-            day = parse_date(ref.filing_date)
+        if precision == PRECISION_DATE:
+            day = parse_date(eastern_day(published_at) if published_at else ref.filing_date)
             published_at = eastern_to_utc_iso(datetime.combine(day, time.min)) if day else None
-            precision = PRECISION_DATE
         filing_date = ref.filing_date if parse_date(ref.filing_date) else eastern_day(published_at)
         moment = parse_iso(published_at)
         limit = self._max_age(precision)
@@ -932,7 +958,7 @@ class CongressRadar(Bot):
         roster = await self._roster_for(run)
         match = roster.match(ref, report)
         member = match.member if match.status not in (MATCH_UNKNOWN, MATCH_AMBIGUOUS) else None
-        unconfirmed = member is not None and _unconfirmed(match)
+        unconfirmed = member is not None and match.provisional
         key = (sid, ref.report_id)
         filing = self._filing(sid, ref, report, match, member, stamp)
 
@@ -1268,6 +1294,10 @@ class CongressRadar(Bot):
             details["date_problem"] = verdict.date_problem
         if case.ref.amendment > 0:
             details["amendment"] = case.ref.amendment
+        if _is_amended_row(row):
+            # The House numbers no amendment: it prints "Amended" under the row. That word is
+            # copied, and ``amendment`` (a number) is left out rather than invented.
+            details["filing_status"] = row.details.get("filing_status")
         if verdict.ref_price is not None:
             details["ref_price"] = verdict.ref_price
         return Signal(
@@ -1429,21 +1459,18 @@ class CongressRadar(Bot):
         }
 
 
-def _unconfirmed(match: MemberMatch) -> bool:
-    """Whether the roster calls its answer provisional: it lists the legislator as serving but
-    publishes no term that covers the filing date yet (a new Congress or a new term not
-    published). Not part of the roster contract this bot was written against: read when the
-    roster's answer carries it, and False otherwise."""
-    return getattr(match, "provisional", False) is True
-
-
 def _match_record(match: MemberMatch | None) -> dict[str, Any] | None:
-    """The ``match`` block of a filing's payload: the roster's status and its own words, plus
-    ``provisional`` when the roster said its answer is not confirmed yet."""
+    """The ``match`` block of a filing's payload, copied from the roster's answer: its status and
+    its own words, the names of the rules a match beyond plain equality rests on
+    (``MemberMatch.rules``), and ``provisional`` when the roster said its answer is not confirmed
+    yet (``MemberMatch.provisional``: listed as serving, but no published term covers the filing
+    date)."""
     if match is None:
         return None
     record: dict[str, Any] = {"status": match.status, "how": match.how}
-    if _unconfirmed(match):
+    if match.rules:
+        record["rules"] = list(match.rules)
+    if match.provisional:
         record["provisional"] = True
     return record
 

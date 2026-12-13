@@ -71,7 +71,7 @@ export function safeHref(raw) {
 }
 
 /** An external link that opens in a new tab, or null when the address is not acceptable. */
-export function extLink(raw, text, label) {
+function extLink(raw, text, label) {
   const href = safeHref(raw);
   if (href === null) return null;
   const a = h("a", { class: "ext", target: "_blank", rel: "noopener noreferrer" }, text);

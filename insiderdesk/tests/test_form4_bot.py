@@ -1,0 +1,738 @@
+"""FORM 4 WATCH (``insiderdesk.bots.form4``): listing, reading, judging and storing Form 4 filings.
+
+Every test runs offline. ``sec_helpers.FakeSec`` stands in for www.sec.gov, data.sec.gov and
+efts.sec.gov through respx, and builds feed pages, submission text files, submissions-API documents
+and EFTS pages from the synthetic ownership XML in ``fixtures/sec/form4`` and ``fixtures/sec/bot``.
+The clock is pinned: unless a test says otherwise it is Thursday 2026-12-10, 17:30 Eastern, with
+EDGAR open, and the filings were accepted that afternoon.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Iterator
+from datetime import datetime, timedelta
+
+import httpx
+import pytest
+import respx
+
+from helpers import no_sleep, run
+from insiderdesk.bots import get_bot_class
+from insiderdesk.bots.base import Context
+from insiderdesk.bots.brief import Brief
+from insiderdesk.bots.convergence import Convergence
+from insiderdesk.bots.form4 import (
+    ATTEMPTS_KEY,
+    DISCOVERY_KEY,
+    F4_UNREADABLE,
+    MAX_ATTEMPTS,
+    MAX_CONTEXT_PER_ISSUER,
+    MAX_FILINGS_PER_RUN,
+    WAITING_KEY,
+    Form4Watch,
+)
+from insiderdesk.http import ConfigurationError, HostBlocked, Http
+from insiderdesk.models import ERROR, KEPT, KILL_REASONS, KILLED, KIND_INSIDER_BUY, SRC_FORM4, UNPARSED
+from insiderdesk.sectors import sector_for_sic
+from insiderdesk.sources.edgar import EdgarError
+from insiderdesk.store import SIG_KILLED, SIG_PASSED
+from sec_helpers import FakeSec, Listed, index_url, listed, ownership_xml, submissions_doc, utc
+
+THURSDAY = "2026-12-10T22:30:00Z"  # 17:30 Eastern, EDGAR open
+FRIDAY = "2026-12-11T22:30:00Z"
+SATURDAY = "2026-12-12T15:00:00Z"  # EDGAR closed
+EXRB = ("0000999001", "Example Robotics Inc")
+
+
+def acc(n: int) -> str:
+    return f"0000999001-26-{n:06d}"
+
+
+@pytest.fixture(autouse=True)
+def sec() -> Iterator[FakeSec]:
+    """Every test is offline: a request respx does not know fails the test instead of leaving."""
+    with respx.mock(assert_all_called=False) as router:
+        yield FakeSec(router)
+
+
+class Clock:
+    def __init__(self, at: str):
+        self.now = utc(at)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def set(self, at: str) -> None:
+        self.now = utc(at)
+
+
+def make_bot(settings, store, at: str = THURSDAY) -> tuple[Form4Watch, Clock]:
+    clock = Clock(at)
+    http = Http(settings, store, sleep=no_sleep, retries=0)
+    return Form4Watch(Context(settings=settings, store=store, http=http, now=clock)), clock
+
+
+def exrb_doc(*filings: Listed) -> dict:
+    return submissions_doc(EXRB[0], EXRB[1], filings, tickers=("EXRB",))
+
+
+def issuer_doc(filing: Listed, *filings: Listed) -> dict:
+    """The submissions document of ``filing``'s issuer, listing ``filing`` and ``filings``."""
+    f = filing.facts
+    return submissions_doc(
+        f.issuer_cik, f.issuer_name, (filing, *filings), tickers=(f.symbol,) if f.symbol else ()
+    )
+
+
+def stored(store, accession: str) -> dict:
+    row = store.find_filing(SRC_FORM4, accession)
+    assert row is not None, accession
+    return row
+
+
+CEO = listed("ceo_single_purchase", acc(10), "2026-12-10T21:05:00Z")  # 10,000 sh at $25.50, kept
+DIRECTOR = listed(
+    "director_cobuy", acc(20), "2026-12-09T22:10:00Z"
+)  # 2,000 sh at $25.40, under the threshold
+
+
+def first_run_filings() -> list[Listed]:
+    return [
+        CEO,
+        listed("grant_and_tax_withholding", acc(11), "2026-12-10T21:10:00Z"),
+        listed("sale_10b5_1_box", acc(12), "2026-12-10T21:15:00Z"),
+        listed("option_exercise_same_day_sale", acc(13), "2026-12-10T21:20:00Z"),
+        listed("gift", acc(14), "2026-12-10T21:25:00Z"),
+        listed("purchase_below_threshold", acc(15), "2026-12-10T21:30:00Z"),
+    ]
+
+
+def serve_first_run(sec: FakeSec) -> list[Listed]:
+    filings = first_run_filings()
+    sec.add(*filings)
+    sec.issuers[EXRB[0]] = exrb_doc(*(f for f in filings if f.facts.issuer_cik == EXRB[0]))
+    sec.issuers["0000999003"] = issuer_doc(filings[-1])
+    return filings
+
+
+# --- a first pass ---------------------------------------------------------------------------------------
+def test_a_first_pass_judges_every_filing_and_emits_one_signal(settings, store, sec):
+    serve_first_run(sec)
+    bot, _ = make_bot(settings, store)
+    stats = run(bot.run_once())
+
+    assert (stats.scanned, stats.kept, stats.killed, stats.unparsed, stats.errors, stats.signals) == (
+        6,
+        1,
+        5,
+        0,
+        0,
+        1,
+    )
+    assert stats.kill_reasons == {
+        "f4_below_threshold": 1,
+        "f4_gift": 1,
+        "f4_grant_award": 1,
+        "f4_option_exercise": 1,
+        "f4_sale": 1,
+    }
+    assert (
+        stats.note
+        == "6 new filings: 1 purchase kept, 5 killed (below threshold 1, exercises 1, gifts 1, grants 1, other 1)"
+    )
+    expected = {
+        acc(10): (KEPT, None),
+        acc(11): (KILLED, "f4_grant_award"),
+        acc(12): (KILLED, "f4_sale"),
+        acc(13): (KILLED, "f4_option_exercise"),
+        acc(14): (KILLED, "f4_gift"),
+        acc(15): (KILLED, "f4_below_threshold"),
+    }
+    for accession, (disposition, reason) in expected.items():
+        row = stored(store, accession)
+        assert (row["disposition"], row["kill_reason"], row["is_backfill"]) == (disposition, reason, 0)
+    assert store.scalar("SELECT COUNT(*) FROM filings") == 6
+
+    # Newest first; the two issuers with a genuine purchase had their recent filings looked up once.
+    assert sec.fetched() == [acc(15), acc(14), acc(13), acc(12), acc(11), acc(10)]
+    assert sec.issuers_asked() == ["0000999003", "0000999001"]
+    assert sec.feed_starts() == [0, 100]
+
+    # One request to every host, each identified with the configured contact.
+    feed = sec.feed_route.calls[0].request
+    assert feed.url.host == "www.sec.gov" and feed.url.path == "/cgi-bin/browse-edgar"
+    assert dict(feed.url.params) == {
+        "action": "getcurrent",
+        "type": "4",
+        "company": "",
+        "dateb": "",
+        "owner": "only",
+        "start": "0",
+        "count": "100",
+        "output": "atom",
+    }
+    for route in (sec.feed_route, sec.file_route, sec.issuer_route):
+        assert all(call.request.headers["User-Agent"] == settings.sec_user_agent for call in route.calls)
+    assert not sec.search_route.called
+
+
+def test_the_signal_carries_the_contract_fields(settings, store, sec):
+    serve_first_run(sec)
+    bot, _ = make_bot(settings, store)
+    run(bot.run_once())
+
+    (signal,) = store.signals(kind=KIND_INSIDER_BUY)
+    filing = stored(store, acc(10))
+    owner = CEO.facts.owners[0]
+    assert {
+        k: signal[k] for k in ("kind", "key", "bot", "subject", "subject_name", "actor", "actor_role")
+    } == {
+        "kind": KIND_INSIDER_BUY,
+        "key": acc(10),
+        "bot": "form4",
+        "subject": "EXRB",
+        "subject_name": "Example Robotics Inc",
+        "actor": owner[1],
+        "actor_role": "President and Chief Executive Officer",
+    }
+    # Copied from the fixture: 10,000 shares at $25.50 on 2026-12-09, 110,000 held afterwards.
+    assert (signal["direction"], signal["amount_usd"], signal["quantity"], signal["entry_price"]) == (
+        "buy",
+        255_000.0,
+        10_000.0,
+        25.5,
+    )
+    assert signal["event_time"] == "2026-12-09"
+    assert signal["published_at"] == "2026-12-10T21:05:00Z"  # 16:05 Eastern, the acceptance time
+    assert signal["is_backfill"] == 0 and signal["status"] == "new"
+    assert signal["filing_ids"] == [filing["id"]]
+    assert signal["official_url"] == filing["url"] == index_url(owner[0], acc(10))
+    details = signal["details"]
+    assert (
+        details["issuer_cik"] == "0000999001"
+        and details["accession"] == acc(10)
+        and details["form_type"] == "4"
+    )
+    assert details["owners"][0]["cik"] == owner[0] and details["role_class"] == "ceo"
+    assert (details["shares_after"], details["holding_increase_pct"], details["new_position"]) == (
+        110_000,
+        10.0,
+        False,
+    )
+    assert (details["business_days_to_file"], details["late"]) == (1, False)
+    assert details["sic"] == "3569" and details["sector"] == sector_for_sic("3569")
+
+
+def test_a_second_pass_over_the_same_feed_changes_nothing(settings, store, sec):
+    serve_first_run(sec)
+    bot, _ = make_bot(settings, store)
+    run(bot.run_once())
+    filings, signals, fetched = (
+        store.scalar("SELECT COUNT(*) FROM filings"),
+        len(store.signals()),
+        len(sec.fetched()),
+    )
+
+    again = run(bot.run_once())
+    assert (again.scanned, again.kept, again.killed, again.errors, again.signals) == (0, 0, 0, 0, 0)
+    assert again.note == "no new filings"
+    assert len(sec.fetched()) == fetched and len(sec.issuers_asked()) == 2
+    assert sec.feed_starts() == [0, 100, 0]  # the first page is on file: no further page
+    assert store.scalar("SELECT COUNT(*) FROM filings") == filings and len(store.signals()) == signals
+
+
+def test_the_bot_is_registered_under_its_name():
+    assert get_bot_class("form4") is Form4Watch
+    assert F4_UNREADABLE in KILL_REASONS
+
+
+# --- listing ------------------------------------------------------------------------------------------
+def test_paging_stops_at_the_first_page_that_lists_only_filings_on_file(settings, store, sec, monkeypatch):
+    monkeypatch.setattr("insiderdesk.bots.form4.FEED_PAGE_SIZE", 4)  # two filings of one owner a page
+    older = [listed("gift", acc(1), "2026-12-10T19:00:00Z"), listed("gift", acc(2), "2026-12-10T18:00:00Z")]
+    sec.add(*older)
+    bot, _ = make_bot(settings, store)
+    run(bot.run_once())
+    assert sec.feed_starts() == [0, 4]
+
+    newer = [listed("gift", acc(3), "2026-12-10T21:00:00Z"), listed("gift", acc(4), "2026-12-10T20:00:00Z")]
+    oldest = listed("gift", acc(5), "2026-12-10T17:00:00Z")  # would be on page 3, never asked for
+    sec.add(*newer, oldest)
+    stats = run(bot.run_once())
+    assert sec.feed_starts() == [0, 4, 0, 4]
+    assert stats.scanned == 2 and sec.fetched()[-2:] == [acc(3), acc(4)]
+    assert store.find_filing(SRC_FORM4, acc(5)) is None and acc(5) not in sec.fetched()
+
+
+def test_a_filing_listed_across_a_page_break_is_read_once(settings, store, sec, monkeypatch):
+    monkeypatch.setattr("insiderdesk.bots.form4.FEED_PAGE_SIZE", 3)
+    joint = listed("joint_filers_entities", acc(6), "2026-12-10T21:00:00Z")  # three owners and the issuer
+    sec.add(joint, listed("gift", acc(7), "2026-12-10T21:30:00Z"))
+    sec.issuers[joint.facts.issuer_cik] = issuer_doc(joint)
+    bot, _ = make_bot(settings, store)
+    stats = run(bot.run_once())
+    assert sec.feed_starts() == [0, 3, 6]  # 2 + 4 entries over pages of 3, then an empty page
+    assert sec.fetched() == [acc(7), acc(6)] and stats.scanned == 2 and stats.kept == 1
+    assert stored(store, acc(6))["actor"] == "; ".join(name for _, name in joint.facts.owners)
+
+
+def test_at_most_400_filings_are_read_in_a_pass_and_the_rest_wait(settings, store, sec):
+    assert MAX_FILINGS_PER_RUN == 400
+    first, gift = utc("2026-12-10T21:00:00Z"), ownership_xml("gift")
+    filings = [
+        Listed(acc(1000 + i), gift, first - timedelta(seconds=30 * i)) for i in range(450)
+    ]  # newest first
+    sec.add(*filings)
+    bot, _ = make_bot(settings, store)
+
+    stats = run(bot.run_once())
+    assert sec.feed_starts() == [0, 100, 200, 300, 400, 500, 600, 700, 800, 900]
+    assert (stats.scanned, stats.killed) == (400, 400)
+    assert (
+        stats.note
+        == "400 new filings: 0 purchases kept, 400 killed (gifts 400), 50 more waiting for the next run"
+    )
+    assert sec.fetched() == [f.accession for f in filings[:400]]  # the newest
+    assert [w["accession"] for w in store.kv_get(WAITING_KEY)] == [f.accession for f in filings[400:]]
+
+    later = run(bot.run_once())  # the feed's first page is on file; the 50 come from the waiting list
+    assert sec.feed_starts()[10:] == [0]
+    assert (later.scanned, later.note) == (50, "50 new filings: 0 purchases kept, 50 killed (gifts 50)")
+    assert sec.fetched()[400:] == [f.accession for f in filings[400:]]
+    assert store.kv_get(WAITING_KEY) == [] and store.scalar("SELECT COUNT(*) FROM filings") == 450
+
+
+def test_the_search_lists_the_filings_when_the_feed_is_garbage(settings, store, sec):
+    sec.feed_answers[0] = httpx.Response(200, text="<html><body>Service Unavailable</body></html>")
+    gift = listed("gift", acc(14), "2026-12-10T21:25:00Z")
+    sec.add(CEO, gift, feed=False)
+    sec.search = [gift, CEO]
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, gift)
+    bot, clock = make_bot(settings, store)
+
+    stats = run(bot.run_once())
+    assert (stats.scanned, stats.kept, stats.signals) == (2, 1, 1)
+    (search,) = sec.search_route.calls
+    params = search.request.url.params
+    assert (params["forms"], params["startdt"], params["enddt"]) == ("4", "2026-12-09", "2026-12-10")
+    assert search.request.headers["User-Agent"] == settings.sec_user_agent
+    assert stats.note.startswith(
+        "2 new filings: 1 purchase kept, 1 killed (gifts 1); the latest-filings feed could not be read (EdgarError: "
+    )
+    assert stats.note.endswith("): listed through EDGAR full-text search instead")
+    assert store.kv_get(DISCOVERY_KEY) == {"path": "efts", "at": THURSDAY}
+    assert bot.describe()["discovery"] == "efts" and bot.describe()["last_feed_at"] == THURSDAY
+    # EFTS carries no acceptance time: the submission header's is used (16:05 Eastern).
+    (signal,) = store.signals()
+    assert signal["published_at"] == "2026-12-10T21:05:00Z" and signal["is_backfill"] == 0
+    assert signal["official_url"] == index_url(EXRB[0], acc(10))  # built on the issuer, EFTS's last CIK
+
+
+def test_an_empty_feed_is_searched_only_while_edgar_is_open(settings, store, sec):
+    sec.add(CEO, feed=False)
+    sec.search = [CEO]
+    sec.issuers[EXRB[0]] = exrb_doc(CEO)
+    bot, clock = make_bot(settings, store, SATURDAY)
+    stats = run(bot.run_once())
+    assert stats.note == "no new filings" and not sec.search_route.called
+    assert store.kv_get(DISCOVERY_KEY) == {"path": "atom", "at": SATURDAY}
+
+    clock.set(THURSDAY)
+    stats = run(bot.run_once())
+    assert sec.search_route.called and stats.kept == 1
+    assert (
+        "the latest-filings feed listed nothing while EDGAR is open: listed through EDGAR full-text search instead"
+        in stats.note
+    )
+
+
+def test_the_pass_fails_when_neither_the_feed_nor_the_search_answers(settings, store, sec):
+    sec.feed_answers[0] = httpx.Response(200, text="not a feed")
+    sec.search_answers[0] = httpx.Response(200, json={"errorType": "x", "errorMessage": "search is down"})
+    bot, _ = make_bot(settings, store)
+    with pytest.raises(EdgarError, match="EDGAR full-text search failed too"):
+        run(bot.run_once())
+    assert store.kv_get(DISCOVERY_KEY) is None and store.scalar("SELECT COUNT(*) FROM filings") == 0
+
+
+# --- refusals and configuration pass through ------------------------------------------------------------
+def test_a_refusal_of_the_feed_propagates_untouched(settings, store, sec):
+    sec.feed_answers[0] = httpx.Response(403, text="Undeclared Automated Tool")
+    bot, _ = make_bot(settings, store)
+    with pytest.raises(HostBlocked) as caught:
+        run(bot.run_once())
+    assert caught.value.status == 403 and not sec.search_route.called
+
+
+def test_a_refusal_in_the_middle_of_a_pass_propagates_and_keeps_the_rest_waiting(settings, store, sec):
+    sec.add(*(listed("gift", acc(n), f"2026-12-10T21:{50 - n}:00Z") for n in (1, 2, 3)))
+    sec.file_answers[acc(2)] = httpx.Response(403, text="slow down")
+    bot, _ = make_bot(settings, store)
+    with pytest.raises(HostBlocked):
+        run(bot.run_once())
+    assert sec.fetched() == [acc(1), acc(2)]
+    assert stored(store, acc(1))["disposition"] == KILLED and store.find_filing(SRC_FORM4, acc(2)) is None
+    assert [w["accession"] for w in store.kv_get(WAITING_KEY)] == [acc(2), acc(3)]
+    assert store.kv_get(ATTEMPTS_KEY) is None  # a refusal is not the filing's failure
+
+
+def test_a_missing_contact_raises_configuration_error_before_any_request(settings, store, sec):
+    settings.sec_user_agent = ""
+    bot, _ = make_bot(settings, store)
+    with pytest.raises(ConfigurationError):
+        run(bot.run_once())
+    assert not sec.feed_route.called and not sec.search_route.called
+
+
+# --- failures of one filing -----------------------------------------------------------------------------
+def test_a_broken_submission_is_retried_and_stored_as_unreadable_after_five_attempts(settings, store, sec):
+    assert MAX_ATTEMPTS == 5
+    broken = listed("gift", acc(40), "2026-12-10T21:05:00Z")
+    sec.add(broken)
+    sec.file_answers[acc(40)] = httpx.Response(200, text="<html><body>Temporarily unavailable</body></html>")
+    bot, clock = make_bot(settings, store)
+
+    for attempt in range(1, MAX_ATTEMPTS):
+        if attempt == 3:  # from now on the feed no longer lists it: it is asked for from the placeholder
+            sec.feed.clear()
+            clock.set(SATURDAY)
+        stats = run(bot.run_once())
+        row = stored(store, acc(40))
+        assert (stats.errors, stats.scanned, row["disposition"]) == (1, 0, ERROR)
+        assert stats.note == "no new filings, 1 could not be read (asked for again next run)"
+        assert store.kv_get(ATTEMPTS_KEY) == {acc(40): attempt}
+        assert row["payload"]["error"].startswith("EdgarError: not a complete submission text file")
+        assert row["actor"] == "; ".join(name for _, name, _ in broken.filers)
+        assert row["url"] == index_url(broken.facts.owners[0][0], acc(40)) and row["form_type"] == "4"
+
+    stats = run(bot.run_once())  # the fifth failure
+    row = stored(store, acc(40))
+    assert (row["disposition"], row["kill_reason"], row["is_backfill"]) == (UNPARSED, F4_UNREADABLE, 0)
+    assert (stats.errors, stats.scanned, stats.unparsed) == (0, 1, 1)
+    assert stats.note == "1 new filing: 0 purchases kept, 1 unreadable"
+    assert store.kv_get(ATTEMPTS_KEY) == {} and len(sec.fetched()) == MAX_ATTEMPTS
+
+    run(bot.run_once())
+    assert len(sec.fetched()) == MAX_ATTEMPTS  # never asked for again
+    assert not sec.search_route.called  # EDGAR was closed whenever the feed was empty
+
+
+def test_a_404_for_one_filing_does_not_stop_the_others_and_a_later_success_replaces_it(settings, store, sec):
+    sec.add(
+        listed("gift", acc(1), "2026-12-10T21:49:00Z"),
+        listed("gift", acc(2), "2026-12-10T21:48:00Z"),
+        listed("grant_and_tax_withholding", acc(3), "2026-12-10T21:47:00Z"),
+    )
+    sec.file_answers[acc(2)] = httpx.Response(404, text="<html>Not Found</html>")
+    bot, _ = make_bot(settings, store)
+
+    stats = run(bot.run_once())
+    assert sec.fetched() == [acc(1), acc(2), acc(3)]
+    assert (stats.scanned, stats.errors) == (2, 1)
+    assert (
+        stored(store, acc(2))["disposition"] == ERROR
+        and "HTTP 404" in stored(store, acc(2))["payload"]["error"]
+    )
+    assert store.kv_get(ATTEMPTS_KEY) == {acc(2): 1}
+
+    del sec.file_answers[acc(2)]
+    stats = run(bot.run_once())
+    assert stored(store, acc(2))["disposition"] == KILLED and (stats.scanned, stats.errors) == (1, 0)
+    assert store.kv_get(ATTEMPTS_KEY) == {}
+
+
+def test_network_failures_do_not_count_as_attempts_and_three_in_a_row_end_the_pass(settings, store, sec):
+    filings = [listed("gift", acc(n), f"2026-12-10T21:{50 - n}:00Z") for n in range(1, 6)]
+    sec.add(*filings)
+    for f in filings:
+        sec.file_answers[f.accession] = httpx.Response(503, text="busy")
+    bot, _ = make_bot(settings, store)
+
+    stats = run(bot.run_once())
+    assert sec.fetched() == [acc(1), acc(2), acc(3)] and stats.errors == 3
+    assert [stored(store, acc(n))["disposition"] for n in (1, 2, 3)] == [ERROR] * 3
+    assert store.kv_get(ATTEMPTS_KEY) is None
+    assert [w["accession"] for w in store.kv_get(WAITING_KEY)] == [acc(4), acc(5)]
+    assert stats.note == (
+        "no new filings, 3 could not be read (asked for again next run), 2 more waiting for the next run; "
+        "reading stopped after 3 network failures or server errors in a row; the rest wait for the next run"
+    )
+
+    sec.file_answers.clear()
+    stats = run(bot.run_once())
+    assert sec.feed_starts() == [0, 100, 0]  # placeholders and waiting filings end the paging
+    assert sec.fetched()[3:] == [acc(1), acc(2), acc(3), acc(4), acc(5)]
+    assert (stats.scanned, stats.errors) == (5, 0) and store.kv_get(WAITING_KEY) == []
+
+
+# --- history ------------------------------------------------------------------------------------------
+def test_a_filing_accepted_before_the_age_limit_is_history_and_never_alerted(settings, store, sec, capsys):
+    sec.add(CEO)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO)
+    bot, _ = make_bot(settings, store, "2026-12-14T15:00:00Z")  # Monday: 90 hours after acceptance
+    stats = run(bot.run_once())
+    assert (stats.scanned, stats.kept, stats.signals) == (0, 0, 1)
+    assert stats.note == "no new filings, 1 older filing stored as history"
+    assert stored(store, acc(10))["is_backfill"] == 1
+    (signal,) = store.signals()
+    assert signal["is_backfill"] == 1
+
+    run(Convergence(bot.ctx).run_once())
+    scored = store.get_signal(signal["id"])
+    assert (scored["status"], scored["kill_reason"]) == (SIG_KILLED, "stale_at_first_sight")
+    run(Brief(bot.ctx).run_once())
+    assert store.recent_alerts() == [] and capsys.readouterr().out == ""
+
+
+# --- amendments ---------------------------------------------------------------------------------------
+@pytest.mark.parametrize("same_pass", [True, False])
+def test_an_amendment_repeating_a_purchase_creates_no_second_signal(settings, store, sec, same_pass):
+    amendment = listed("amendment_repeats_purchase", acc(30), "2026-12-10T22:00:00Z")
+    assert amendment.form == "4/A"
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, amendment)
+    bot, _ = make_bot(settings, store)
+    if same_pass:
+        sec.add(CEO, amendment)  # the amendment is newer, so listed first; the original is read first
+        run(bot.run_once())
+        assert sec.fetched() == [acc(10), acc(30)]
+    else:
+        sec.add(CEO)
+        run(bot.run_once())
+        sec.add(amendment)
+        run(bot.run_once())
+    row = stored(store, acc(30))
+    assert (row["disposition"], row["kill_reason"], row["form_type"]) == (
+        KILLED,
+        "f4_amendment_duplicate",
+        "4/A",
+    )
+    assert [s["key"] for s in store.signals()] == [acc(10)]
+
+
+# --- cluster context ----------------------------------------------------------------------------------
+def test_a_purchase_loads_the_issuers_recent_filings_and_convergence_sees_the_cluster(settings, store, sec):
+    grant = listed("grant_and_tax_withholding", acc(21), "2026-12-09T15:00:00Z")
+    too_old = listed("gift", acc(22), "2026-11-01T15:00:00Z")  # filed before the window
+    sec.add(CEO)
+    sec.add(DIRECTOR, grant, too_old, feed=False)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, DIRECTOR, grant, too_old)
+    bot, _ = make_bot(settings, store)
+
+    stats = run(bot.run_once())
+    assert sec.issuers_asked() == [EXRB[0]]
+    assert sec.fetched() == [acc(10), acc(20), acc(21)]  # the feed's filing, then context newest first
+    assert (
+        stats.note
+        == "3 new filings: 1 purchase kept, 2 killed (below threshold 1, grants 1), 2 context filings loaded"
+    )
+    assert stored(store, acc(20))["kill_reason"] == "f4_below_threshold"
+    assert store.find_filing(SRC_FORM4, acc(22)) is None
+
+    run(Convergence(bot.ctx).run_once())
+    (signal,) = store.signals()
+    cluster = next(c for c in signal["score_detail"]["components"] if c["code"] == "cluster")
+    director = DIRECTOR.facts.owners[0][1]
+    assert cluster["reason"].startswith("2 insiders bought within 14 days: ")
+    assert "QUILLFEATHER MARTA J $255K" in cluster["reason"] and f"{director} $51K" in cluster["reason"]
+    assert signal["score"] == 88 and signal["status"] == SIG_PASSED
+
+
+def test_context_filings_load_no_context_of_their_own(settings, store, sec):
+    # A Form 4 Example Robotics filed as the reporting owner of another issuer is in its own list.
+    xml = ownership_xml("purchase_below_threshold").replace("0000999103", EXRB[0])
+    as_owner = Listed(acc(23), xml, utc("2026-12-09T16:00:00Z"))
+    sec.add(CEO)
+    sec.add(as_owner, feed=False)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, as_owner)
+    bot, _ = make_bot(settings, store)
+    run(bot.run_once())
+    assert stored(store, acc(23))["kill_reason"] == "f4_below_threshold"  # a genuine purchase of EXEP
+    assert sec.issuers_asked() == [EXRB[0]]
+
+
+def test_at_most_60_context_filings_are_loaded_per_issuer(settings, store, sec):
+    assert MAX_CONTEXT_PER_ISSUER == 60
+    first, gift = utc("2026-12-09T15:00:00Z"), ownership_xml("gift")
+    context = [Listed(acc(100 + i), gift, first - timedelta(minutes=i)) for i in range(65)]  # newest first
+    sec.add(CEO)
+    sec.add(*context, feed=False)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, *context)
+    bot, _ = make_bot(settings, store)
+    stats = run(bot.run_once())
+    assert sec.fetched() == [acc(10)] + [f.accession for f in context[:60]]
+    assert stats.note == (
+        "61 new filings: 1 purchase kept, 60 killed (gifts 60), 60 context filings loaded, "
+        "5 context filings not loaded (at most 60 per issuer and pass)"
+    )
+
+
+def test_a_failed_issuer_lookup_is_noted_and_the_pass_goes_on(settings, store, sec):
+    sec.add(CEO)  # no submissions document: data.sec.gov answers 404
+    bot, _ = make_bot(settings, store)
+    stats = run(bot.run_once())
+    assert (stats.kept, stats.signals, stats.errors) == (1, 1, 0)
+    assert stats.note.startswith(
+        "1 new filing: 1 purchase kept; issuer context for CIK 0000999001 not loaded (EdgarError: "
+    )
+
+
+def test_a_later_co_buyer_flags_the_earlier_signal_for_re_scoring(settings, store, sec):
+    sec.add(CEO)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO)
+    bot, clock = make_bot(settings, store)
+    run(bot.run_once())
+    run(Convergence(bot.ctx).run_once())
+    (first,) = store.signals()
+    assert (first["score"], first["status"], first["rescore"]) == (73, SIG_KILLED, 0)
+
+    clock.set(FRIDAY)
+    late = Listed(acc(24), DIRECTOR.xml, utc("2026-12-11T21:10:00Z"))  # the director's filing arrives
+    sec.add(late)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, late)
+    run(bot.run_once())
+    assert store.get_signal(first["id"])["rescore"] == 1
+
+    run(Convergence(bot.ctx).run_once())
+    rescored = store.get_signal(first["id"])
+    assert (rescored["score"], rescored["status"], rescored["rescore"]) == (88, SIG_PASSED, 0)
+    assert any(c["code"] == "cluster" for c in rescored["score_detail"]["components"])
+
+
+# --- end to end ---------------------------------------------------------------------------------------
+def test_end_to_end_the_brief_repeats_the_numbers_of_the_filing(settings, store, sec, capsys):
+    sec.add(CEO)
+    sec.add(DIRECTOR, feed=False)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, DIRECTOR)
+    bot, _ = make_bot(settings, store)
+    run(bot.run_once())
+    run(Convergence(bot.ctx).run_once())
+    capsys.readouterr()
+    stats = run(Brief(bot.ctx).run_once())
+    assert stats.signals == 1
+
+    lines = capsys.readouterr().out.strip().splitlines()
+    owner_cik, owner = CEO.facts.owners[0]
+    assert len(lines) == 5
+    assert lines[0] == "INSIDER BUY · EXRB - Example Robotics Inc · score 88/100"
+    assert (
+        lines[1]
+        == f"WHO: {owner} (President and Chief Executive Officer) - one of 2 insiders buying within 14 days"
+    )
+    # 10,000 shares at $25.50 = $255,000; 110,000 held afterwards = +10% on 100,000.
+    assert lines[2] == "SIZE: $255,000 - 10,000 sh @ $25.50 avg (open market, code P); holding +10%"
+    assert lines[3].startswith("WHY: ") and lines[3].endswith(
+        "| traded 2026-12-09, filed 2026-12-10 16:05 ET (1 business day after)"
+    )
+    assert lines[4] == f"FILING: {index_url(owner_cik, acc(10))}"
+
+
+# --- the contract outside run_once ---------------------------------------------------------------------
+def test_enabled_needs_a_declared_contact_and_never_repeats_the_value(settings, store):
+    bot, _ = make_bot(settings, store)
+    assert bot.enabled() == (True, "")
+    for value in ("", "Test Operator"):
+        settings.sec_user_agent = value
+        on, why = bot.enabled()
+        assert not on
+        assert "SEC asks automated clients to declare a contact" in why
+        assert "SEC_USER_AGENT" in why and ".env.example" in why
+        if value:
+            assert value not in why
+
+
+@pytest.mark.parametrize(
+    ("at", "expected"),
+    [
+        ("2026-12-10T19:00:00Z", 300.0),  # Thursday 14:00 Eastern: open
+        ("2026-12-12T15:00:00Z", 3600.0),  # Saturday: closed until Monday, wait at most an hour
+        ("2026-12-25T15:00:00Z", 3600.0),  # Christmas, a Friday: closed
+        ("2026-12-11T10:30:00Z", 1800.0),  # Friday 05:30 Eastern: opens in 30 minutes
+        ("2026-12-11T10:59:30Z", 60.0),  # Friday 05:59:30 Eastern: opens in 30 s, wait at least a minute
+    ],
+)
+def test_interval_follows_edgar_hours(settings, store, at, expected):
+    bot, _ = make_bot(settings, store, at)
+    assert bot.interval() == expected
+
+
+def test_describe_reports_thresholds_hours_and_discovery(settings, store, sec):
+    sec.add(listed("gift", acc(14), "2026-12-10T18:25:00Z"))
+    bot, clock = make_bot(settings, store, "2026-12-10T19:00:00Z")
+    assert bot.describe() == {
+        "min_usd": 250_000.0,
+        "poll_seconds": 300.0,
+        "cluster_days": 14,
+        "edgar_open": True,
+        "next_open": None,
+        "discovery": None,
+        "last_feed_at": None,
+    }
+    run(bot.run_once())
+    assert (bot.describe()["discovery"], bot.describe()["last_feed_at"]) == ("atom", "2026-12-10T19:00:00Z")
+    clock.set(SATURDAY)
+    assert (bot.describe()["edgar_open"], bot.describe()["next_open"]) == (False, "2026-12-14T11:00:00Z")
+    clock.set("2026-12-25T15:00:00Z")
+    assert bot.describe()["next_open"] == "2026-12-28T11:00:00Z"
+
+
+def test_doctor_without_a_contact_says_so_and_sends_nothing(settings, store, sec):
+    settings.sec_user_agent = ""
+    bot, _ = make_bot(settings, store, SATURDAY)
+    checks = run(bot.doctor())
+    assert [(c.name, c.ok) for c in checks] == [("SEC contact", None), ("EDGAR hours", None)]
+    assert "SEC_USER_AGENT is not set" in checks[0].detail and ".env.example" in checks[0].detail
+    assert checks[1].detail == "closed; opens Mon 2026-12-14 06:00 ET"
+    assert not sec.feed_route.called
+
+
+def test_doctor_reads_one_small_feed_page(settings, store, sec):
+    sec.add(CEO, listed("gift", acc(14), "2026-12-10T21:25:00Z"))
+    bot, _ = make_bot(settings, store)
+    contact, hours, feed = run(bot.doctor())
+    assert (contact.ok, hours.ok, feed.ok) == (True, None, True)
+    assert settings.sec_user_agent not in contact.detail
+    assert feed.detail == "2 filings read from the newest 10 entries; newest accepted 2026-12-10 16:25 ET"
+    assert sec.feed_route.calls[0].request.url.params["count"] == "10"
+
+
+@pytest.mark.parametrize(
+    ("answer", "words"),
+    [
+        (httpx.Response(403, text="Undeclared Automated Tool"), "www.sec.gov refused the request (HTTP 403)"),
+        (
+            httpx.Response(200, text="<html>maintenance</html>"),
+            "could not be read: EdgarError: not an Atom feed",
+        ),
+        (httpx.ConnectError("connection refused"), "could not be read: HTTPError: HTTP 0"),
+    ],
+)
+def test_doctor_reports_a_failing_feed_without_raising(settings, store, sec, answer, words):
+    if isinstance(answer, httpx.Response):
+        sec.feed_answers[0] = answer
+    else:
+        sec.feed_route.side_effect = answer
+    bot, _ = make_bot(settings, store)
+    *_, feed = run(bot.doctor())
+    assert feed.ok is False and words in feed.detail
+
+
+def test_the_contact_is_never_logged_or_stored(settings, store, sec, caplog):
+    caplog.set_level(logging.DEBUG)
+    serve_first_run(sec)
+    sec.file_answers[acc(13)] = httpx.Response(404, text="gone")
+    bot, _ = make_bot(settings, store)
+    run(bot.run_once())
+    run(bot.doctor())
+    contact = settings.sec_user_agent
+    assert contact not in caplog.text and "example.org" not in caplog.text
+    dump = json.dumps(
+        [
+            store.query(f"SELECT * FROM {table}")
+            for table in ("kv", "filings", "transactions", "signals", "bot_runs")
+        ],
+        default=str,
+    )
+    assert contact not in dump and "example.org" not in dump
+    assert contact not in json.dumps(bot.describe()) and contact not in bot.enabled()[1]

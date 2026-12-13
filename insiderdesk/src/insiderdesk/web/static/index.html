@@ -17,54 +17,53 @@
 <body>
 <a class="skip" href="#funnel">Skip to the funnel</a>
 
-<div class="topstack">
-  <header class="masthead" id="desk-status">
-    <div class="brand">
-      <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-      <div class="brand-text">
-        <h1 class="wordmark">insiderdesk</h1>
-        <p class="tagline">Reads public records. Never trades.</p>
-      </div>
+<header class="masthead" id="desk-status">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    <div class="brand-text">
+      <h1 class="wordmark">insiderdesk</h1>
+      <p class="tagline">Reads public records. Never trades.</p>
     </div>
+  </div>
 
-    <fieldset class="windows" id="windows">
-      <legend class="windows-legend">Window</legend>
-      <div class="seg-control">
-        <label><input type="radio" name="window" value="session" checked><span>Since open</span></label>
-        <label><input type="radio" name="window" value="24h"><span>24 h</span></label>
-        <label><input type="radio" name="window" value="7d"><span>7 d</span></label>
-        <label><input type="radio" name="window" value="30d"><span>30 d</span></label>
-        <label><input type="radio" name="window" value="all"><span>All</span></label>
-      </div>
-    </fieldset>
-
-    <div class="clock" id="clock">
-      <span class="clock-label">Desk clock, US Eastern</span>
-      <time class="clock-time" id="clock-time" datetime="">
-        <span class="clock-day" id="clock-day">—</span>
-        <span class="clock-hms" id="clock-hms">--:--:--</span>
-        <span class="clock-zone" id="clock-zone">ET</span>
-      </time>
+  <fieldset class="windows" id="windows">
+    <legend class="windows-legend">Window</legend>
+    <div class="seg-control">
+      <label><input type="radio" name="window" value="session" checked><span>Since open</span></label>
+      <label><input type="radio" name="window" value="24h"><span>24 h</span></label>
+      <label><input type="radio" name="window" value="7d"><span>7 d</span></label>
+      <label><input type="radio" name="window" value="30d"><span>30 d</span></label>
+      <label><input type="radio" name="window" value="all"><span>All</span></label>
     </div>
+  </fieldset>
 
-    <div class="conn" id="conn" data-state="connecting">
-      <span class="conn-glyph" aria-hidden="true"></span>
-      <span class="conn-text">
-        <span class="conn-label" id="conn-label">Connecting</span>
-        <span class="conn-detail" id="conn-detail">first request to the desk</span>
-      </span>
-    </div>
+  <div class="clock" id="clock">
+    <span class="clock-label">Desk clock, US Eastern</span>
+    <time class="clock-time" id="clock-time" datetime="">
+      <span class="clock-day" id="clock-day">—</span>
+      <span class="clock-hms" id="clock-hms">--:--:--</span>
+      <span class="clock-zone" id="clock-zone">ET</span>
+    </time>
+  </div>
 
-    <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="false">
-      <span class="theme-glyph" aria-hidden="true"></span>
-      <span class="theme-text">Light theme</span>
-    </button>
-  </header>
+  <div class="conn" id="conn" data-state="connecting">
+    <span class="conn-glyph" aria-hidden="true"></span>
+    <span class="conn-text">
+      <span class="conn-label" id="conn-label">Connecting</span>
+      <span class="conn-detail" id="conn-detail">first request to the desk</span>
+    </span>
+  </div>
 
+  <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="false">
+    <span class="theme-glyph" aria-hidden="true"></span>
+    <span class="theme-text">Light theme</span>
+  </button>
+</header>
+
+<div class="flags">
   <div class="sample" id="sample-banner" hidden>
     <p><strong>Sample data</strong><span class="sample-sep" aria-hidden="true"></span>Every record on this terminal is fictional. No real company, person, wallet, market or filing appears, and nothing is sent anywhere.</p>
   </div>
-
   <div class="connbar" id="connbar" hidden>
     <p id="connbar-text"></p>
   </div>
@@ -79,12 +78,12 @@
     <div class="pb">
       <ol class="stages" id="stages">
         <li class="stage" data-stage="scanned">
-          <span class="st-label">Records scanned</span>
+          <span class="st-label">Scanned</span>
           <span class="st-num" id="st-scanned">—</span>
           <span class="st-sub" id="st-scanned-sub"></span>
         </li>
         <li class="stage stage-killed" data-stage="killed">
-          <span class="st-label">Killed as noise</span>
+          <span class="st-label">Killed</span>
           <span class="st-num"><span id="st-killed">—</span><span class="st-pct" id="st-killed-pct"></span></span>
           <span class="st-sub" id="st-killed-sub"></span>
         </li>
@@ -94,17 +93,17 @@
           <span class="st-sub" id="st-kept-sub"></span>
         </li>
         <li class="stage stage-unit" data-stage="scored">
-          <span class="st-label">Candidates scored</span>
+          <span class="st-label">Scored</span>
           <span class="st-num" id="st-scored">—</span>
           <span class="st-sub" id="st-scored-sub"></span>
         </li>
         <li class="stage" data-stage="passed">
-          <span class="st-label" id="st-passed-label">Passed the threshold</span>
+          <span class="st-label">Passed</span>
           <span class="st-num" id="st-passed">—</span>
           <span class="st-sub" id="st-passed-sub"></span>
         </li>
         <li class="stage" data-stage="briefs">
-          <span class="st-label">Briefs sent</span>
+          <span class="st-label">Briefs</span>
           <span class="st-num" id="st-briefs">—</span>
           <span class="st-sub" id="st-briefs-sub"></span>
         </li>
@@ -122,7 +121,7 @@
           <ul class="legend" id="legend-cands"></ul>
         </figure>
       </div>
-      <p class="flow-note">A candidate is an event, not a record: one per kept Form 4, one per kept congressional trade, one per cluster of whale fills. Each bar is its own whole.</p>
+      <p class="flow-note">Each bar is its own whole. A candidate is an event, not a record: one per kept Form 4 or congressional trade, one per cluster of whale fills.</p>
 
       <div class="table-wrap">
         <table class="grid src-table">
@@ -136,8 +135,7 @@
               <th scope="col" class="num">Unreadable</th>
               <th scope="col" class="num">Errors</th>
               <th scope="col" class="num">Noise</th>
-              <th scope="col">Top kill reasons</th>
-              <th scope="col" class="num">History</th>
+              <th scope="col" class="c-reasons">Top kill reasons</th>
             </tr>
           </thead>
           <tbody id="src-body"></tbody>
@@ -194,7 +192,7 @@
         <caption class="vh">Tape: every scanned record, newest first, with its verdict</caption>
         <thead>
           <tr>
-            <th scope="col" class="c-seen">Seen</th>
+            <th scope="col" class="c-seen">Seen (ET)</th>
             <th scope="col" class="c-src">Source</th>
             <th scope="col" class="c-who">Who</th>
             <th scope="col" class="c-what">What</th>
@@ -238,13 +236,14 @@
       <label class="f-check"><input type="checkbox" id="sig-history"><span>Include history</span></label>
       <p class="f-count" id="sig-count"></p>
     </div>
+    <p class="sig-key" id="sig-key"></p>
     <div class="scroller" id="sig-scroll" tabindex="0" role="region" aria-label="Signal rows">
       <table class="grid sig-table">
         <caption class="vh">Signals, newest first. Each candidate opens to its full reasoning.</caption>
         <thead>
           <tr>
-            <th scope="col" class="c-when">Published</th>
-            <th scope="col" class="c-score"><span class="vh">Score, 0 to 100, against the threshold</span><span class="sc-axis" id="sc-axis" aria-hidden="true"></span></th>
+            <th scope="col" class="c-when">Published (ET)</th>
+            <th scope="col" class="c-score">Score<span class="vh">, 0 to 100, against the threshold</span><span class="sc-axis" id="sc-axis" aria-hidden="true"></span></th>
             <th scope="col" class="c-fate">Fate</th>
             <th scope="col" class="c-cand">Candidate</th>
             <th scope="col" class="c-who">Who</th>
@@ -316,7 +315,7 @@
           <caption class="vh">Paper positions, newest first</caption>
           <thead>
             <tr>
-              <th scope="col" class="c-when">Alerted</th>
+              <th scope="col" class="c-when">Alerted (ET)</th>
               <th scope="col" class="c-pos">Position</th>
               <th scope="col" class="c-status">Status</th>
               <th scope="col" class="num">Entry</th>

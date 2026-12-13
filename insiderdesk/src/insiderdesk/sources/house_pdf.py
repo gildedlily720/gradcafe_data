@@ -36,13 +36,22 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+import zlib
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 import pdfplumber
-from pdfminer.pdfdocument import PDFXRefFallback
+from pdfminer.pdfcolor import PDFColorSpace
+from pdfminer.pdfdevice import PDFDevice
+from pdfminer.pdfdocument import PDFDocument, PDFXRefFallback
+from pdfminer.pdfexceptions import PDFObjectNotFound
+from pdfminer.pdfinterp import PDFGraphicState, PDFPageInterpreter, PDFResourceManager, PDFTextState
 from pdfminer.pdfpage import PDFPage
+from pdfminer.pdftypes import PDFStream, resolve1
+from pdfminer.psparser import literal_name
+from pdfminer.utils import Matrix, PathSegment, Rect
 from pdfplumber.page import Page
 
 from ..timeutil import UTC, eastern_to_utc_iso, from_us_date, iso, parse_date, to_eastern
@@ -65,9 +74,15 @@ from .ptr import (
 )
 
 __all__ = [
+    "DOC_LIMITS",
     "LABEL_KEYS",
+    "MAX_DOC_CONTENT",
+    "MAX_INFLATED_BYTES",
+    "MAX_PAGE_CONTENT",
     "MAX_PDF_BYTES",
     "MAX_PDF_PAGES",
+    "MAX_STREAM_BYTES",
+    "PAGE_LIMITS",
     "SECTION_KEYS",
     "STATUS_LABEL_KEY",
     "HouseError",
@@ -85,6 +100,22 @@ __all__ = [
 # The largest PTR seen on 2026-12-13 is 1.5 MB (a scan) and 28 pages; the largest e-filed one has 26.
 MAX_PDF_BYTES = 20 * 1024 * 1024
 MAX_PDF_PAGES = 80
+# What one document may make the PDF libraries do. All of it is checked before pdfplumber lays out a
+# single page, so that a small hostile file cannot take minutes or gigabytes (a 1 KB file whose one
+# page shows 256 KB of text took 7 s and 590 MB before these limits). Measured on 2026-12-13 over the
+# 39 PDFs (docs/sources/house.md 12.3): the largest stream inflates to 63,794 bytes and the streams of
+# one document to 1,574,096; a page runs at most 63,794 bytes of content and a document 1,463,688; a
+# page shows at most 3,392 bytes of text (73,082 in one document), paints at most 1,716 path segments
+# (33,656 in one document) and draws at most 2 XObjects. A page may have about 4 times the most seen
+# and a document about 3 times, the margin MAX_PDF_PAGES has over the 26 pages of the longest e-filed
+# PTR. The costliest file that passes every limit took 20 s and 70 MB to be refused for its layout.
+MAX_STREAM_BYTES = 1024 * 1024  # one stream, inflated
+MAX_INFLATED_BYTES = 16 * 1024 * 1024  # every compressed stream of the document, inflated
+MAX_PAGE_CONTENT = 256 * 1024  # content one page runs, each form counted as often as it can be drawn
+MAX_DOC_CONTENT = 4 * 1024 * 1024  # the same, summed over the pages
+MAX_FORM_DEPTH = 4  # forms drawn inside forms; the PTRs nest one (the page 1 form)
+PAGE_LIMITS: dict[str, int] = {"bytes of text": 16_384, "path segments": 8_000, "XObjects": 16}
+DOC_LIMITS: dict[str, int] = {"bytes of text": 220_000, "path segments": 100_000, "XObjects": 2 * MAX_PDF_PAGES}
 
 # --- the layout, as verified on 2026-12-13 -----------------------------------------------------------
 NUL = "\x00"
@@ -147,6 +178,13 @@ _HTTP_DATE = re.compile(
     re.ASCII,
 )
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+# A Do operator in a content stream: the two letters with PDF white space or a delimiter on both sides.
+# Inside a string or a comment the count is too high, never too low, which is the safe side for a limit.
+_NOT_DELIMITER = rb"[^\x00\t\n\x0c\r ()<>\[\]{}/%]"
+_DO_OPERATOR = re.compile(rb"(?<!" + _NOT_DELIMITER + rb")Do(?!" + _NOT_DELIMITER + rb")")
+_FLATE = ("FlateDecode", "Fl")
+_KNOWN_FILTERS = frozenset({*_FLATE, "DCTDecode", "DCT", "CCITTFaxDecode", "CCF"})
+_PDF_WHITESPACE = b"\x00\t\n\x0c\r "
 
 
 class HouseError(RuntimeError):
@@ -391,11 +429,17 @@ class _Reader:
 
     # -- the transaction table -------------------------------------------------------------------
     def _table_line(self, page_no: int, line: _Line, key: str | None, curves: list[dict[str, Any]]) -> None:
-        warn = self.scan.warnings.append
+        """One line inside the table. A line that is neither a row, a row continuation nor a label raises.
+
+        Dropping such a line would drop whatever it holds without a trace; none of the 36 e-filed
+        documents verified on 2026-12-13 has one, while damaged copies of them do.
+        """
         text = line.text
         if self._columns is None:
-            warn(f"page {page_no}: table line before any column header: {text!r}")
-            return
+            raise HouseParseError(
+                f"page {page_no}: a table line before any column header: {_clip(text)!r}; "
+                "the table is not in the verified layout"
+            )
         cells: dict[str, list[str]] = {c: [] for c in COLUMNS}
         for word in line.words:
             cells[self._column_of(word["x0"])].append(word["text"])
@@ -403,7 +447,10 @@ class _Reader:
         if label is not None:
             self._label_line(page_no, label, text)
         elif key is not None:
-            warn(f"page {page_no}: unknown small-caps line in the table: {text!r}")
+            raise HouseParseError(
+                f"page {page_no}: an unknown small-caps line in the table: {_clip(text)!r}; "
+                "the table is not in the verified layout"
+            )
         elif abs(line.size - ROW_SIZE) <= SIZE_TOLERANCE:
             starts_row = bool(cells["type"] or cells["tdate"] or cells["ndate"])
             if starts_row or self._row is None or self._label is not None:
@@ -413,7 +460,10 @@ class _Reader:
         elif line.size < LABEL_MAX_SIZE and self._row is not None and self._label is not None:
             self._row.labels[self._label] += " " + self._visible(text)  # the label value wrapped
         else:
-            warn(f"page {page_no}: unexpected line in the table (size {line.size}): {text!r}")
+            raise HouseParseError(
+                f"page {page_no}: an unexpected line in the table (size {line.size}): {_clip(text)!r}; "
+                "the table is not in the verified layout"
+            )
 
     def _column_of(self, x0: float) -> str:
         """The rightmost column whose left edge is at or before ``x0``."""
@@ -463,14 +513,17 @@ class _Reader:
         self._row, self._label = row, None
 
     def _continue_row(self, page_no: int, cells: dict[str, list[str]], text: str) -> None:
-        """A 9 pt line under a row and above its labels: more asset text and/or the rest of the amount."""
+        """A 9 pt line under a row and above its labels: more asset text and/or the rest of the amount.
+
+        Words in any other column would have nowhere to go, so they raise instead of being dropped.
+        """
         row = self._row
         if row is None:
             return
         if any(cells[c] for c in COLUMNS if c not in ("asset", "amount")):
-            self.scan.warnings.append(
+            raise HouseParseError(
                 f"row {row.number} (page {page_no}): a continuation line has words outside the asset and "
-                f"amount columns, which are not used: {text!r}"
+                f"amount columns: {_clip(text)!r}; the table is not in the verified layout"
             )
         if cells["asset"]:
             row.asset.append(self._visible(" ".join(cells["asset"])))
@@ -481,8 +534,9 @@ class _Reader:
         name, value = label
         row = self._row
         if row is None:
-            self.scan.warnings.append(f"page {page_no}: label before any row: {text!r}")
-            return
+            raise HouseParseError(
+                f"page {page_no}: a label before any row: {_clip(text)!r}; the table is not in the verified layout"
+            )
         value = self._visible(value)
         if name not in row.labels:
             row.labels[name] = value
@@ -528,8 +582,257 @@ class _Reader:
         return scan
 
 
+# --- the PDF itself, checked before pdfplumber lays out a page ---------------------------------------
+def _clip(text: str, limit: int = 160) -> str:
+    """At most ``limit`` characters of a text taken from the document or from a library message."""
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def _inflate_checked(raw: bytes, objid: int) -> int:
+    """Inflate one FlateDecode stream to its end and return its size; damage or excess raises.
+
+    zlib checks the Adler-32 sum that ends the stream, so a stream that inflates to its end is the one
+    its generator wrote. pdfminer, outside its process-wide strict mode, instead keeps whatever
+    inflates before a damaged byte, or nothing, and raises nothing (pdfminer.six 20260107,
+    ``PDFStream.decode``): a damaged page then reads as a shorter page, and the self-check, which
+    counts from the same characters, cannot see it. Verified 2026-12-13: every compressed stream of
+    the 39 PDFs inflates to its end with no byte after it.
+    """
+    inflater = zlib.decompressobj()
+    try:
+        data = inflater.decompress(raw, MAX_STREAM_BYTES + 1)
+    except zlib.error as exc:
+        raise HouseParseError(f"stream object {objid} of the PDF is damaged: it does not inflate ({exc})") from exc
+    if len(data) > MAX_STREAM_BYTES:
+        raise HouseParseError(
+            f"stream object {objid} of the PDF inflates to more than {MAX_STREAM_BYTES:,} bytes, "
+            "the most this parser accepts for one stream"
+        )
+    if not inflater.eof:
+        raise HouseParseError(
+            f"stream object {objid} of the PDF is damaged or cut short: its compressed data stops before "
+            "the end of the stream"
+        )
+    if inflater.unused_data.strip(_PDF_WHITESPACE):
+        raise HouseParseError(
+            f"stream object {objid} of the PDF is damaged: {len(inflater.unused_data):,} bytes follow the "
+            "end of its compressed data"
+        )
+    return len(data)
+
+
+def _in_file(doc: PDFDocument, objid: int) -> bool:
+    """True when the newest cross-reference entry of ``objid`` places it in the file itself.
+
+    False for a free entry and for an object kept inside an object stream (which is never a stream).
+    """
+    for xref in doc.xrefs:
+        try:
+            strmid, _index, _genno = xref.get_pos(objid)
+        except KeyError:
+            continue
+        return strmid is None
+    return False
+
+
+def _check_streams(doc: PDFDocument) -> set[int]:
+    """Check every stream object of the file before pdfminer decodes any of them.
+
+    Every object the cross-reference table places in the file must be readable, so that no
+    reference silently resolves to nothing. Every stream must use only filters seen on 2026-12-13
+    (FlateDecode for content, fonts and object streams; DCTDecode and CCITTFaxDecode for images),
+    which also keeps out the decoders that can be made to expand without limit. Every FlateDecode
+    stream except images is inflated to its end (:func:`_inflate_checked`); images are skipped
+    because nothing here decodes them. Returns the object numbers whose bytes were verified this
+    way. A stream that pdfminer decoded while it opened the file (a cross-reference stream, seen
+    only in the scans) can no longer be checked and is not in the result.
+    """
+    verified: set[int] = set()
+    inflated = 0
+    for objid in sorted({objid for xref in doc.xrefs for objid in xref.get_objids()}):
+        if not _in_file(doc, objid):
+            continue
+        try:
+            obj = doc.getobj(objid)
+        except PDFObjectNotFound as exc:
+            raise HouseParseError(
+                f"object {objid}, listed in the cross-reference table of the PDF, cannot be read"
+            ) from exc
+        if not isinstance(obj, PDFStream) or obj.rawdata is None:
+            continue
+        filters = [literal_name(f) for f, _params in obj.get_filters()]
+        unknown = [name for name in filters if name not in _KNOWN_FILTERS]
+        if unknown:
+            raise HouseParseError(
+                f"stream object {objid} of the PDF uses the {_clip(unknown[0], 40)} filter, which no PTR "
+                "verified on 2026-12-13 uses"
+            )
+        if not filters or filters[0] not in _FLATE or literal_name(obj.get("Subtype")) == "Image":
+            continue
+        raw = obj.rawdata
+        if obj.decipher is not None:
+            raw = obj.decipher(objid, obj.genno or 0, raw, obj.attrs)
+        inflated += _inflate_checked(raw, objid)
+        if inflated > MAX_INFLATED_BYTES:
+            raise HouseParseError(
+                f"the streams of the PDF inflate to more than {MAX_INFLATED_BYTES:,} bytes, the most this "
+                "parser accepts for one document"
+            )
+        verified.add(objid)
+    return verified
+
+
+def _declared_page_count(doc: PDFDocument) -> int | None:
+    """The page count the page tree declares (``/Count`` of the root ``/Pages``), when it is a number."""
+    pages = resolve1(doc.catalog.get("Pages"))
+    count = resolve1(pages.get("Count")) if isinstance(pages, dict) else None
+    return count if isinstance(count, int) and not isinstance(count, bool) else None
+
+
+def _content_cost(
+    stream: PDFStream,
+    resources: object,
+    where: str,
+    run: set[int],
+    memo: dict[tuple[int, int], int],
+    depth: int,
+) -> int:
+    """How many bytes of content the interpreter can be made to read for one content stream or form.
+
+    The stream itself, plus, for every ``Do`` operator in it, the costliest form its resources name,
+    computed the same way. A form drawn 64 times costs 64 times its size, which is what the
+    interpreter does with it (it has a guard against forms that draw themselves, none against
+    repetition). Also checks that every font and XObject named in the resources exists, and adds
+    the object numbers of the streams to ``run``.
+    """
+    if stream.objid is not None:
+        run.add(stream.objid)
+    data = stream.get_data()
+    names = resolve1(resources)
+    names = names if isinstance(names, dict) else {}
+    fonts = resolve1(names.get("Font"))
+    for name, value in fonts.items() if isinstance(fonts, dict) else ():
+        if not isinstance(resolve1(value), dict):
+            raise HouseParseError(f"{where}: the font {_clip(str(name), 40)} it names is missing from the PDF")
+    xobjects = resolve1(names.get("XObject"))
+    forms: list[PDFStream] = []
+    for name, value in xobjects.items() if isinstance(xobjects, dict) else ():
+        xobject = resolve1(value)
+        if not isinstance(xobject, PDFStream):
+            raise HouseParseError(f"{where}: the XObject {_clip(str(name), 40)} it names is missing from the PDF")
+        if literal_name(xobject.get("Subtype")) == "Form":
+            forms.append(xobject)
+    calls = len(_DO_OPERATOR.findall(data))
+    if not calls or not forms:
+        return len(data)
+    if depth >= MAX_FORM_DEPTH:
+        raise HouseParseError(f"{where}: forms are drawn inside forms more than {MAX_FORM_DEPTH} deep")
+    worst = 0
+    for form in forms:
+        own = form.get("Resources")
+        inner = resolve1(own) if own else names  # as pdfminer: a form without resources uses its caller's
+        key = (form.objid or 0, id(inner))
+        if key not in memo:
+            memo[key] = _content_cost(form, inner, where, run, memo, depth + 1)
+        worst = max(worst, memo[key])
+    return len(data) + calls * worst
+
+
+def _page_cost(page: PDFPage, page_no: int, run: set[int]) -> int:
+    """The content cost of one page (:func:`_content_cost` over its content streams)."""
+    where = f"page {page_no}"
+    memo: dict[tuple[int, int], int] = {}
+    cost = 0
+    for item in page.contents:
+        stream = resolve1(item)
+        if not isinstance(stream, PDFStream):
+            raise HouseParseError(f"{where}: a content stream it names is missing from the PDF")
+        cost += _content_cost(stream, page.resources, where, run, memo, 0)
+    return cost
+
+
+class _Budget(PDFDevice):
+    """A pdfminer device that draws nothing: it counts what the pages show and paint.
+
+    It stops the interpreter with :class:`HouseParseError` as soon as one page passes
+    ``PAGE_LIMITS`` or the document passes ``DOC_LIMITS``, and remembers whether the current page
+    drew an image. Text is counted in bytes of the shown strings, which is at least the number of
+    glyphs; a painted path counts its segments plus one.
+    """
+
+    def __init__(self, rsrcmgr: PDFResourceManager) -> None:
+        super().__init__(rsrcmgr)
+        self.page_no = 0
+        self.images = 0
+        self.page = dict.fromkeys(PAGE_LIMITS, 0)
+        self.document = dict.fromkeys(DOC_LIMITS, 0)
+
+    def start(self, page_no: int) -> None:
+        self.page_no, self.images = page_no, 0
+        self.page = dict.fromkeys(PAGE_LIMITS, 0)
+
+    def render_string(
+        self,
+        textstate: PDFTextState,
+        seq: Iterable[int | float | bytes],
+        ncs: PDFColorSpace,
+        graphicstate: PDFGraphicState,
+    ) -> None:
+        self._count("bytes of text", sum(len(item) for item in seq if isinstance(item, bytes)))
+
+    def paint_path(
+        self,
+        graphicstate: PDFGraphicState,
+        stroke: bool,
+        fill: bool,
+        evenodd: bool,
+        path: Sequence[PathSegment],
+    ) -> None:
+        self._count("path segments", len(path) + 1)
+
+    def begin_figure(self, name: str, bbox: Rect, matrix: Matrix) -> None:
+        self._count("XObjects", 1)
+
+    def render_image(self, name: str, stream: PDFStream) -> None:
+        self.images += 1
+
+    def _count(self, what: str, amount: int) -> None:
+        self.page[what] += amount
+        self.document[what] += amount
+        if self.page[what] > PAGE_LIMITS[what]:
+            raise HouseParseError(
+                f"page {self.page_no} draws more than {PAGE_LIMITS[what]:,} {what}, the most this parser "
+                "accepts on one page"
+            )
+        if self.document[what] > DOC_LIMITS[what]:
+            raise HouseParseError(
+                f"the PDF draws more than {DOC_LIMITS[what]:,} {what}, the most this parser accepts in one "
+                "document"
+            )
+
+
+def _check_drawing(pages: list[PDFPage]) -> list[int]:
+    """Run pdfminer's interpreter over every page with :class:`_Budget`; return the pages that draw no image."""
+    budget = _Budget(PDFResourceManager(caching=True))
+    interpreter = PDFPageInterpreter(budget.rsrcmgr, budget)
+    without_image: list[int] = []
+    for page_no, page in enumerate(pages, start=1):
+        budget.start(page_no)
+        interpreter.process_page(page)
+        if not budget.images:
+            without_image.append(page_no)
+    return without_image
+
+
 def _scan_pdf(data: bytes) -> _Scan:
-    """Open the PDF and read every page. Any failure of the PDF libraries is a :class:`HouseParseError`."""
+    """Open the PDF, check it and read every page. Any failure of the PDF libraries is a :class:`HouseParseError`.
+
+    Checked before pdfplumber lays out a page: the page count against the page tree, every stream
+    (:func:`_check_streams`), the references and the content cost of every page
+    (:func:`_page_cost`), and what the pages draw (:class:`_Budget`). Checked after: the content of a
+    document with text must all have been verified, and a document without text must show an image
+    on every page, as the three scans verified on 2026-12-13 do (one image on each of 30 pages).
+    """
     if not data:
         raise HouseParseError("the document is empty (0 bytes)")
     if len(data) > MAX_PDF_BYTES:
@@ -543,25 +846,50 @@ def _scan_pdf(data: bytes) -> _Scan:
     reader = _Reader()
     try:
         with pdfplumber.open(io.BytesIO(data)) as pdf:
-            if any(isinstance(xref, PDFXRefFallback) for xref in pdf.doc.xrefs):
+            doc = pdf.doc
+            if any(isinstance(xref, PDFXRefFallback) for xref in doc.xrefs):
                 raise HouseParseError(
                     "the PDF has no usable cross-reference table (damaged or truncated); "
                     "it is not read from recovered fragments"
                 )
-            counted = 0
-            for _page in PDFPage.create_pages(pdf.doc):
-                counted += 1
-                if counted > MAX_PDF_PAGES:
+            pages: list[PDFPage] = []
+            for page_obj in PDFPage.create_pages(doc):
+                pages.append(page_obj)
+                if len(pages) > MAX_PDF_PAGES:
                     raise HouseParseError(
                         f"the PDF has more than the {MAX_PDF_PAGES} pages this parser accepts"
                     )
-            reader.scan.page_count = counted
-            reader.scan.encrypted = pdf.doc.encryption is not None
+            if not pages:
+                raise HouseParseError("the PDF has no pages")
+            declared = _declared_page_count(doc)
+            if declared != len(pages):
+                raise HouseParseError(
+                    f"the page tree of the PDF declares {declared} pages but {len(pages)} can be read"
+                )
+            verified = _check_streams(doc)
+            run: set[int] = set()
+            content = 0
+            for page_no, page_obj in enumerate(pages, start=1):
+                cost = _page_cost(page_obj, page_no, run)
+                if cost > MAX_PAGE_CONTENT:
+                    raise HouseParseError(
+                        f"page {page_no} can make the interpreter read {cost:,} bytes of content, more than "
+                        f"the {MAX_PAGE_CONTENT:,} this parser accepts on one page"
+                    )
+                content += cost
+                if content > MAX_DOC_CONTENT:
+                    raise HouseParseError(
+                        f"the pages of the PDF can make the interpreter read more than {MAX_DOC_CONTENT:,} "
+                        "bytes of content, the most this parser accepts for one document"
+                    )
+            without_image = _check_drawing(pages)
+            if len(pdf.pages) != len(pages):
+                raise HouseParseError(
+                    f"the PDF page tree was read twice and gave {len(pages)} and then {len(pdf.pages)} pages"
+                )
+            reader.scan.page_count = len(pages)
+            reader.scan.encrypted = doc.encryption is not None
             for page_no, page in enumerate(pdf.pages, start=1):
-                if page_no > MAX_PDF_PAGES:
-                    raise HouseParseError(
-                        f"the PDF has more than the {MAX_PDF_PAGES} pages this parser accepts"
-                    )
                 try:
                     lines = _page_lines(page)
                     curves = list(page.curves) if lines else []
@@ -570,15 +898,25 @@ def _scan_pdf(data: bytes) -> _Scan:
                     page.close()
                 reader.scan.anchors += count_status_anchors(flat)
                 reader.feed(page_no, lines, curves)
-            if len(pdf.pages) != counted:
-                raise HouseParseError(
-                    f"the PDF page tree was read twice and gave {counted} and then {len(pdf.pages)} pages"
-                )
     except HouseParseError:
         raise
     except Exception as exc:  # pdfminer and pdfplumber raise many unrelated types on damaged input
-        raise HouseParseError(f"the PDF could not be read ({type(exc).__name__}: {exc})") from exc
-    return reader.finish()
+        raise HouseParseError(f"the PDF could not be read ({type(exc).__name__}: {_clip(str(exc))})") from exc
+    scan = reader.finish()
+    if scan.any_text:
+        unchecked = sorted(run - verified)
+        if unchecked:
+            raise HouseParseError(
+                f"the PDF has text, but its content stream object {unchecked[0]} is not FlateDecode-compressed, "
+                "so it cannot be checked for damage; every e-filed PTR verified on 2026-12-13 compresses all "
+                "of its content"
+            )
+    elif without_image:
+        raise HouseParseError(
+            f"page {without_image[0]} of the PDF has neither text nor a scanned image: the PDF is neither an "
+            "electronic filing nor a scan, and is not read as either"
+        )
+    return scan
 
 
 # --- turning what was read into the shared records ---------------------------------------------------

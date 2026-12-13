@@ -15,6 +15,7 @@ import {
   isNum,
   isText,
   outcomePrice,
+  pct,
   points,
   price,
   range,
@@ -180,4 +181,573 @@ function section(title, ...content) {
 
 function text(value, fallback = DASH) {
   return isText(value) ? value : fallback;
+}
+
+function thresholdOf(sig, ctx) {
+  return isNum(sig.threshold) ? sig.threshold : ctx.threshold();
+}
+
+function signedInt(v) {
+  return `${v < 0 ? "−" : ""}${int(Math.abs(v))}`;
+}
+
+// --- the verdict: what happened to this candidate and why, in one paragraph ------------------
+function verdict(sig, ctx) {
+  const threshold = thresholdOf(sig, ctx);
+  const has = isNum(sig.score);
+  const s = has ? Math.round(sig.score) : null;
+  const t = Math.round(threshold);
+  const fate = FATES[sig.status] || { label: text(sig.status) };
+  const lines = [];
+  const alert = sig.alert && typeof sig.alert === "object" ? sig.alert : null;
+  if (sig.status === "briefed") {
+    lines.push(`Scored ${s ?? DASH}, at or above the threshold of ${t}.`);
+    if (alert) {
+      lines.push(`A brief went out ${etStamp(alert.created_at)}${delivery(alert)}`);
+      if (isNum(alert.score) && has && Math.round(alert.score) !== s) {
+        lines.push(`It was briefed at a score of ${score(alert.score)}; scored again later, it now stands at ${s}.`);
+      }
+    }
+  } else if (sig.status === "passed") {
+    lines.push(`Scored ${s ?? DASH}, at or above the threshold of ${t}. BRIEF sends it on its next run.`);
+  } else if (sig.status === "suppressed") {
+    const rubric = ctx.rubric || {};
+    const cool = isNum(rubric.alert_cooldown_hours) ? `the ${int(rubric.alert_cooldown_hours)}-hour cool-down` : "the cool-down";
+    const gain = isNum(rubric.realert_min_gain) ? ` and a repeat needs a score at least ${int(rubric.realert_min_gain)} points higher` : "";
+    lines.push(
+      `Scored ${s ?? DASH}, at or above the threshold of ${t}, but the same subject was already briefed inside ${cool}${gain}, so no second brief went out.`,
+    );
+  } else if (sig.status === "killed") {
+    lines.push(killedBecause(sig, ctx, s, t));
+  } else if (sig.status === "new") {
+    lines.push("Not scored yet. CONVERGENCE scores new candidates on its next run.");
+  }
+  if ((sig.status === "killed" || sig.status === "suppressed") && isText(sig.kill_reason_label)) {
+    lines.push(h("span", { class: "dt-code" }, `Recorded reason: ${sig.kill_reason_label}`));
+  }
+  const value = has ? Math.max(0, Math.min(100, sig.score)) : 0;
+  const meter = h(
+    "span",
+    { class: "meter meter-lg", "aria-hidden": "true", "data-band": !has ? "none" : value >= threshold ? "pass" : "fail" },
+    h("span", { class: "m-fill" }),
+    h("span", { class: "m-thr" }),
+  );
+  meter.firstChild.style.width = `${value}%`;
+  meter.lastChild.style.left = `${Math.max(0, Math.min(100, threshold))}%`;
+  return h(
+    "div",
+    { class: "dt-verdict", "data-fate": sig.status },
+    h(
+      "p",
+      { class: "dt-score" },
+      h("span", { class: "dt-score-num" }, has ? score(sig.score) : DASH),
+      h("span", { class: "dt-score-of" }, "/ 100"),
+      h("span", { class: "vh" }, `, threshold ${t}`),
+    ),
+    h(
+      "div",
+      { class: "dt-fate" },
+      h("p", null, h("span", { class: `fate f-${sig.status in FATES ? sig.status : "unknown"}` }, fate.label), h("span", { class: "dt-thr" }, `threshold ${t}`)),
+      meter,
+      ...lines.map((line) => h("p", { class: "dt-why" }, line)),
+    ),
+  );
+}
+
+function delivery(alert) {
+  if (isText(alert.delivered_at)) return `, delivered to ${text(alert.channel, "its channel")} ${etStamp(alert.delivered_at)}.`;
+  const tries = isNum(alert.attempts) ? `${int(alert.attempts)} ${alert.attempts === 1 ? "attempt" : "attempts"}` : "attempts";
+  return `, but it has not been delivered (${tries}; last error: ${text(alert.delivery_error, "none recorded")}).`;
+}
+
+function killedBecause(sig, ctx, s, t) {
+  const code = sig.kill_reason;
+  if (code === "score_below_threshold" && s !== null) {
+    return `Scored ${s}: ${t - s} ${t - s === 1 ? "point" : "points"} short of the threshold of ${t}, so it was not briefed.`;
+  }
+  if (code === "stale_at_first_sight") {
+    const config = (ctx.overview && ctx.overview.config) || {};
+    const limit = isNum(config.alert_max_age_hours) ? `more than ${int(config.alert_max_age_hours)} hours` : "too long";
+    const details = sig.details || {};
+    const when = isText(details.visible_at) ? details.visible_at : sig.published_at;
+    return (
+      `It became public ${etStamp(when)}, ${limit} before CONVERGENCE first looked at it, so it counts as old news and is never briefed.` +
+      (s !== null ? ` Its score (${s}) is kept for the record.` : "")
+    );
+  }
+  if (code === "score_error") {
+    return "It could not be scored: the record is malformed, so nothing was briefed. Everything recorded for it is listed at the end.";
+  }
+  return isText(sig.kill_reason_label) ? `Killed: ${sig.kill_reason_label}.` : "Killed.";
+}
+
+// --- the waterfall: each component moves the running total; the threshold is a dashed line ----
+function waterfall(sig, ctx) {
+  const comps = (Array.isArray(sig.components) ? sig.components : []).filter((c) => c && isNum(c.points));
+  if (!comps.length) {
+    return h(
+      "p",
+      { class: "muted" },
+      sig.status === "new" ? "Not scored yet, so there are no components to show." : "No components were recorded for this signal.",
+    );
+  }
+  const threshold = thresholdOf(sig, ctx);
+  let run = 0;
+  const steps = comps.map((c) => {
+    const from = run;
+    run += c.points;
+    return { c, from, to: run };
+  });
+  const sum = run;
+  const final = isNum(sig.score) ? sig.score : Math.max(0, Math.min(100, sum));
+  const lo = Math.min(0, ...steps.map((st) => st.to));
+  const hi = Math.max(100, ...steps.map((st) => st.to));
+  const at = (v) => ((v - lo) / (hi - lo)) * 100;
+  const cell = (from, to, cls) => {
+    const td = h("td", { class: "wf-cell", "aria-hidden": "true" });
+    const thr = h("span", { class: "wf-thr" });
+    thr.style.left = `${at(threshold)}%`;
+    td.append(thr);
+    if (lo < 0) {
+      const zero = h("span", { class: "wf-zero" });
+      zero.style.left = `${at(0)}%`;
+      td.append(zero);
+    }
+    const bar = h("span", { class: `wf-bar ${cls}` });
+    bar.style.left = `${at(Math.min(from, to))}%`;
+    bar.style.width = `${Math.max(0.4, (Math.abs(to - from) / (hi - lo)) * 100)}%`;
+    td.append(bar);
+    return td;
+  };
+  const axis = h("th", { scope: "col", class: "wf-axis" }, h("span", { class: "vh" }, "Running total"));
+  const ticks = [lo < 0 ? lo : null, 0, threshold, 100, hi > 100 ? hi : null].filter((v) => v !== null);
+  for (const v of ticks) {
+    const edge = v === lo ? " ax-start" : v === hi ? " ax-end" : "";
+    const tick = h("span", { class: `ax${v === threshold ? " ax-thr" : ""}${edge}`, "aria-hidden": "true" }, signedInt(Math.round(v)));
+    tick.style.left = `${at(v)}%`;
+    axis.append(tick);
+  }
+  const rows = steps.map((st) =>
+    h(
+      "tr",
+      null,
+      h("th", { scope: "row", class: "wf-label" }, COMPONENT_LABELS[st.c.code] || humanize(st.c.code)),
+      h("td", { class: `num wf-pts ${st.c.points < 0 ? "is-neg" : ""}` }, points(st.c.points)),
+      cell(st.from, st.to, st.c.points < 0 ? "is-neg" : "is-pos"),
+      h("td", { class: "wf-why" }, text(st.c.reason, "")),
+    ),
+  );
+  const clamped = Math.round(sum) !== Math.round(final);
+  const note = clamped
+    ? `The components add up to ${signedInt(Math.round(sum))}; a score is kept between 0 and 100, so this one is ${score(final)}.`
+    : final >= threshold
+      ? `At or above the threshold of ${score(threshold)}.`
+      : `${score(threshold - final)} short of the threshold of ${score(threshold)}.`;
+  return h(
+    "div",
+    { class: "wf-wrap" },
+    h(
+      "table",
+      { class: "wf" },
+      h("caption", { class: "vh" }, "Each rubric component, its points, the running total and the scorer's explanation"),
+      h(
+        "thead",
+        null,
+        h("tr", null, h("th", { scope: "col" }, "Component"), h("th", { scope: "col", class: "num" }, "Points"), axis, h("th", { scope: "col" }, "Why")),
+      ),
+      h("tbody", null, rows),
+      h(
+        "tfoot",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", { scope: "row", class: "wf-label" }, "Score"),
+          h("td", { class: "num wf-pts wf-total" }, score(final)),
+          cell(0, Math.max(0, Math.min(100, final)), final >= threshold ? "is-pass" : "is-fail"),
+          h("td", { class: "wf-why" }, note),
+        ),
+      ),
+    ),
+  );
+}
+
+// --- the facts -------------------------------------------------------------------------------
+function facts(sig) {
+  const d = sig.details && typeof sig.details === "object" ? sig.details : {};
+  const rows = [];
+  const add = (label, value, always = false) => {
+    const missing = value === null || value === undefined || value === "" || value === DASH;
+    if (missing && !always) return;
+    rows.push(h("div", { class: "fact" }, h("dt", null, label), h("dd", null, missing ? DASH : value)));
+  };
+  add("Who", [text(sig.actor), isText(sig.actor_role) ? ` (${sig.actor_role})` : ""].join(""), true);
+  const size = sizeOf(sig);
+  add("Size", size.text === DASH ? DASH : `${size.text}${size.note ? `, ${size.note}` : ""}`, true);
+  if (sig.kind === "insider_buy") insiderFacts(sig, d, add);
+  else if (sig.kind === "congress_trade") congressFacts(sig, d, add);
+  else if (sig.kind === "whale_cluster") whaleFacts(sig, d, add);
+  add("Published", etStamp(sig.published_at, { seconds: true }), true);
+  add("First seen by the desk", etStamp(sig.created_at, { seconds: true }));
+  add("Scored", etStamp(sig.scored_at, { seconds: true }));
+  add("Rubric version", text(sig.rubric_version, ""));
+  add("Official record", recordLink(sig.official_url, titleOf(sig)), true);
+  return h("dl", { class: "facts" }, rows);
+}
+
+function insiderFacts(sig, d, add) {
+  if (isNum(sig.quantity)) add("Bought", `${int(sig.quantity)} shares at ${price(sig.entry_price)} average`);
+  const first = eventDate(d.first_tx_date || sig.event_time);
+  const last = isText(d.last_tx_date) && d.last_tx_date !== d.first_tx_date ? `–${d.last_tx_date}` : "";
+  add("Traded", `${first}${last}`, true);
+  if (isNum(d.business_days_to_file)) {
+    const n = d.business_days_to_file;
+    add("Filed", `${n} business ${n === 1 ? "day" : "days"} after the trade${d.late === true ? ", late" : ""}`);
+  }
+  if (isNum(d.shares_after)) {
+    const change = d.new_position === true ? ", a new position" : isNum(d.holding_increase_pct) ? `, up ${pct(d.holding_increase_pct)}` : "";
+    add("Holding after", `${int(d.shares_after)} shares${change}`);
+  }
+  const owners = Array.isArray(d.owners) ? d.owners.filter((o) => o && isText(o.name)) : [];
+  if (owners.length) add(owners.length === 1 ? "Reporting owner" : "Reporting owners", owners.map(ownerText).join("; "));
+  if (d.is_entity === true) add("Owner type", "an entity, not a person");
+  if (Array.isArray(d.footnote_flags) && d.footnote_flags.length) add("Footnote flags", d.footnote_flags.filter(isText).join(", "));
+  add("Sector", sectorText(d));
+  add("Accession number", text(d.accession, ""));
+  add("Issuer CIK", text(d.issuer_cik, ""));
+}
+
+function ownerText(o) {
+  const roles = [];
+  if (isText(o.officer_title)) roles.push(o.officer_title);
+  else if (o.is_officer === true) roles.push("officer");
+  if (o.is_director === true) roles.push("director");
+  if (o.is_ten_percent_owner === true) roles.push("10% owner");
+  return roles.length ? `${o.name} (${roles.join(", ")})` : o.name;
+}
+
+function sectorText(d) {
+  if (!isText(d.sector)) return isText(d.sic) ? `SIC ${d.sic}` : "";
+  return isText(d.sic) ? `${d.sector} (SIC ${d.sic})` : d.sector;
+}
+
+function congressFacts(sig, d, add) {
+  add("Traded", eventDate(sig.event_time), true);
+  if (isText(d.filing_date)) {
+    const lag = isNum(d.lag_days) ? `, ${int(d.lag_days)} ${d.lag_days === 1 ? "day" : "days"} after the trade` : "";
+    add("Disclosed", `${d.filing_date}${lag}`);
+  }
+  if (isText(d.visible_at)) add("Appeared on the official list", etStamp(d.visible_at, { seconds: true }));
+  const tx = [isText(d.tx_type) ? humanize(d.tx_type) : "", isText(d.owner) ? `owner: ${d.owner}` : ""].filter(Boolean);
+  add("Transaction", tx.join("; "));
+  if (isText(d.asset_type)) add("Asset type", isText(d.asset_type_raw) ? `${d.asset_type} (${d.asset_type_raw})` : d.asset_type);
+  const match = d.committee_match && typeof d.committee_match === "object" ? d.committee_match : null;
+  if (match && isText(match.committee_name)) {
+    const title = isText(match.title) ? `, ${match.title}` : "";
+    const why = [match.level, match.why].filter(isText).join(": ");
+    add("Committee match", `${match.committee_name}${title}${why ? ` (${why})` : ""}`);
+  }
+  if (Array.isArray(d.committees) && d.committees.length) add("Committees", d.committees.filter(isText).join(", "));
+  add("Leadership", text(d.leadership, ""));
+  add("Sector", sectorText(d));
+  add("Report", isText(d.report_id) ? `${d.report_id}${isText(d.row) ? `, row ${d.row}` : ""}` : "");
+}
+
+function whaleFacts(sig, d, add) {
+  add("Outcome", [sig.direction, d.outcome].filter(isText).join(" "));
+  if (isNum(d.wallet_count)) {
+    const of = isNum(d.tracked_count) ? ` of ${int(d.tracked_count)} tracked wallets` : " tracked wallets";
+    const needs = isNum(d.min_wallets) ? ` (a cluster needs ${int(d.min_wallets)})` : "";
+    add("Wallets", `${int(d.wallet_count)}${of}${needs}`);
+  }
+  if (isNum(sig.quantity)) add("Bought", `${int(sig.quantity)} shares at ${outcomePrice(sig.entry_price)} average`);
+  if (isNum(d.span_seconds)) {
+    add("Formed in", `${duration(d.span_seconds)}${isNum(d.window_seconds) ? `, inside a ${duration(d.window_seconds)} window` : ""}`);
+  }
+  if (isText(d.first_trade_at)) add("Fills", `${etStamp(d.first_trade_at, { seconds: true })} to ${etStamp(d.last_trade_at, { seconds: true })}`);
+  const now = d.price_now && typeof d.price_now === "object" ? d.price_now : null;
+  if (now && (isNum(now.best_bid) || isNum(now.best_ask))) {
+    add("Price when scored", `${outcomePrice(now.best_bid)} bid, ${outcomePrice(now.best_ask)} ask (${etStamp(now.at)})`);
+  }
+  const opposing = d.opposing && typeof d.opposing === "object" ? d.opposing : null;
+  if (opposing && isNum(opposing.wallets)) {
+    add("Opposing", opposing.wallets ? `${int(opposing.wallets)} wallets, ${usd(opposing.usd)}` : "no tracked wallet bought the other side");
+  }
+  const market = d.market && typeof d.market === "object" ? d.market : null;
+  if (market) {
+    const bits = [];
+    if (market.closed === true) bits.push("closed");
+    if (isText(market.end_date)) bits.push(`ends ${eventDate(market.end_date)}`);
+    if (isNum(market.liquidity)) bits.push(`liquidity ${usd(market.liquidity)}`);
+    if (isNum(market.volume)) bits.push(`volume ${usd(market.volume)}`);
+    add("Market", bits.join("; "));
+  }
+  const chain = d.onchain_verified === true ? "fills confirmed on chain" : d.onchain_verified === false ? "fills not found on chain" : "not checked on chain";
+  add("On-chain check", chain);
+  add("Market page", recordLink(d.market_url, "market"));
+}
+
+// --- the evidence ----------------------------------------------------------------------------
+function evidence(sig) {
+  if (sig.kind === "whale_cluster") return section("The wallets", wallets(sig));
+  const ev = sig.evidence && typeof sig.evidence === "object" ? sig.evidence : {};
+  const cluster = Array.isArray(ev.cluster) ? ev.cluster.filter((m) => m && typeof m === "object") : [];
+  const overlap = Array.isArray(ev.overlap) ? ev.overlap.filter((m) => m && typeof m === "object") : [];
+  const who = sig.kind === "congress_trade" ? "members" : "insiders";
+  const days = isNum(ev.cluster_window_days) && ev.cluster_window_days > 0 ? `${int(ev.cluster_window_days)}-day ` : "";
+  const parts = [];
+  if (cluster.length) {
+    parts.push(h("p", { class: "dt-lede" }, `${int(cluster.length)} ${cluster.length === 1 ? who.slice(0, -1) : who} in the ${days}cluster window, counting this one:`));
+    parts.push(members(cluster, "Cluster members"));
+  } else {
+    parts.push(h("p", { class: "dt-lede muted" }, "No cluster evidence was recorded."));
+  }
+  if (overlap.length) {
+    const other = sig.kind === "congress_trade" ? "insider buys" : "members of Congress";
+    const match = ev.overlap_committee_match === true ? " (with a committee match)" : "";
+    parts.push(h("p", { class: "dt-lede" }, `Corroboration from ${other} in the same stock${match}:`));
+    parts.push(members(overlap, "Corroboration from another source"));
+  }
+  return section("The evidence", ...parts);
+}
+
+function members(list, caption) {
+  return h(
+    "div",
+    { class: "table-wrap" },
+    h(
+      "table",
+      { class: "grid mini" },
+      h("caption", { class: "vh" }, caption),
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", { scope: "col" }, "Name"),
+          h("th", { scope: "col" }, "Role"),
+          h("th", { scope: "col", class: "num" }, "Size"),
+          h("th", { scope: "col" }, "Dates"),
+          h("th", { scope: "col" }, h("span", { class: "vh" }, "Official record")),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        list.map((m) =>
+          h(
+            "tr",
+            null,
+            h("th", { scope: "row", "data-label": "Name" }, text(m.name)),
+            h("td", { "data-label": "Role" }, text(m.role)),
+            h("td", { class: "num", "data-label": "Size" }, isNum(m.usd) ? usd(m.usd) : range(m.amount_min, m.amount_max)),
+            h("td", { "data-label": "Dates" }, dates(m.first_date, m.last_date)),
+            h("td", { "data-label": "Record" }, recordLink(m.url, text(m.name, "member")) || DASH),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+function dates(first, last) {
+  if (!isText(first)) return text(last);
+  return isText(last) && last !== first ? `${first}–${last}` : first;
+}
+
+function wallets(sig) {
+  const d = sig.details && typeof sig.details === "object" ? sig.details : {};
+  const list = Array.isArray(d.wallets) ? d.wallets.filter((w) => w && typeof w === "object") : [];
+  if (!list.length) return h("p", { class: "muted" }, "No wallet rows were recorded.");
+  return h(
+    "div",
+    { class: "table-wrap" },
+    h(
+      "table",
+      { class: "grid mini" },
+      h("caption", { class: "vh" }, "The tracked wallets in this cluster"),
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", { scope: "col", class: "num" }, "Rank"),
+          h("th", { scope: "col" }, "Wallet"),
+          h("th", { scope: "col", class: "num" }, "Bought"),
+          h("th", { scope: "col", class: "num" }, "Avg price"),
+          h("th", { scope: "col" }, "First fill"),
+          h("th", { scope: "col", class: "num" }, "Board profit"),
+          h("th", { scope: "col" }, "Transaction"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        list.map((w) => {
+          const tx = isText(w.tx_hash) && TX_HASH.test(w.tx_hash) ? h("code", { class: "tx", title: w.tx_hash }, shortAddress(w.tx_hash)) : null;
+          return h(
+            "tr",
+            null,
+            h("td", { class: "num", "data-label": "Rank", title: isNum(w.list_rank) ? `number ${int(w.list_rank)} in the tracked list` : null }, isNum(w.rank) ? `#${int(w.rank)}` : DASH),
+            h("th", { scope: "row", "data-label": "Wallet", title: text(w.address, "") || null }, isText(w.name) ? w.name : shortAddress(w.address)),
+            h("td", { class: "num", "data-label": "Bought" }, usd(w.usd)),
+            h("td", { class: "num", "data-label": "Avg price" }, outcomePrice(w.avg_price)),
+            h("td", { "data-label": "First fill" }, etStamp(w.first_trade_at, { seconds: true })),
+            h("td", { class: "num", "data-label": "Board profit" }, usd(w.pnl)),
+            h("td", { "data-label": "Transaction" }, tx || DASH),
+          );
+        }),
+      ),
+    ),
+  );
+}
+
+// --- the filing rows, each with its own verdict ------------------------------------------------
+function filings(sig) {
+  if (sig.kind === "whale_cluster") return null;
+  const list = Array.isArray(sig.filings) ? sig.filings.filter((f) => f && typeof f === "object") : [];
+  if (!list.length) return section("The filing rows", h("p", { class: "muted" }, "No filing is linked to this signal."));
+  return section(
+    "The filing rows",
+    ...list.map((f) =>
+      h(
+        "div",
+        { class: "filing" },
+        h(
+          "p",
+          { class: "filing-head" },
+          h("b", null, SOURCE_NAMES[f.source] || text(f.source)),
+          isText(f.ext_id) ? ` ${f.ext_id}` : "",
+          ` · published ${etStamp(f.published_at)} `,
+          recordLink(f.url, `${SOURCE_NAMES[f.source] || "filing"} ${text(f.ext_id, "")}`.trim()),
+        ),
+        rowsTable(Array.isArray(f.rows) ? f.rows : []),
+      ),
+    ),
+  );
+}
+
+function rowsTable(rows) {
+  if (!rows.length) return h("p", { class: "muted" }, "No rows were stored for this filing.");
+  return h(
+    "div",
+    { class: "table-wrap" },
+    h(
+      "table",
+      { class: "grid mini rows-table" },
+      h("caption", { class: "vh" }, "Rows of this filing with each row's verdict"),
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", { scope: "col", class: "num" }, "#"),
+          h("th", { scope: "col" }, "Code"),
+          h("th", { scope: "col" }, "Security"),
+          h("th", { scope: "col" }, "Traded"),
+          h("th", { scope: "col", class: "num" }, "Shares"),
+          h("th", { scope: "col", class: "num" }, "Price"),
+          h("th", { scope: "col", class: "num" }, "Value"),
+          h("th", { scope: "col" }, "Owner"),
+          h("th", { scope: "col" }, "Verdict"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        rows.map((r) =>
+          h(
+            "tr",
+            { "data-verdict": text(r.disposition, "") },
+            h("td", { class: "num", "data-label": "#" }, isNum(r.seq) ? int(r.seq) : DASH),
+            h("td", { "data-label": "Code" }, [text(r.tx_code), isText(r.direction) ? ` ${r.direction}` : ""].join("")),
+            h("th", { scope: "row", "data-label": "Security" }, security(r)),
+            h("td", { "data-label": "Traded" }, eventDate(r.tx_date)),
+            h("td", { class: "num", "data-label": "Shares" }, isNum(r.shares) ? int(r.shares) : DASH),
+            h("td", { class: "num", "data-label": "Price" }, price(r.price)),
+            h("td", { class: "num", "data-label": "Value" }, isNum(r.value) ? usd(r.value) : range(r.amount_min, r.amount_max)),
+            h("td", { "data-label": "Owner" }, text(r.owner)),
+            h(
+              "td",
+              { "data-label": "Verdict" },
+              h("span", { class: `verdict v-${r.disposition in ROW_VERDICTS ? r.disposition : "unknown"}` }, ROW_VERDICTS[r.disposition] || DASH),
+              isText(r.kill_reason_label) ? h("span", { class: "row-why" }, r.kill_reason_label) : null,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+function security(r) {
+  const name = text(r.asset_name, "");
+  if (!isText(r.ticker)) return name || DASH;
+  return name.includes(r.ticker) ? name : `${name}${name ? " " : ""}(${r.ticker})`;
+}
+
+// --- the brief, exactly as sent ----------------------------------------------------------------
+function brief(sig) {
+  const alert = sig.alert && typeof sig.alert === "object" ? sig.alert : null;
+  if (!alert) return null;
+  const lines = Array.isArray(alert.lines) ? alert.lines.map((line) => (typeof line === "string" ? line : "")) : [];
+  const delivered = isText(alert.delivered_at);
+  const tries = isNum(alert.attempts) ? `${int(alert.attempts)} ${alert.attempts === 1 ? "attempt" : "attempts"}` : "";
+  return section(
+    "The brief",
+    h("pre", { class: "brief-lines" }, lines.join("\n")),
+    h(
+      "p",
+      { class: `brief-meta ${delivered ? "" : "is-attn"}` },
+      `Written ${etStamp(alert.created_at)} at score ${score(alert.score)}. `,
+      delivered
+        ? `Delivered to ${text(alert.channel, "its channel")} ${etStamp(alert.delivered_at)}${tries ? ` (${tries})` : ""}.`
+        : `Not delivered${tries ? ` after ${tries}` : ""}. Last error: ${text(alert.delivery_error, "none recorded")}.`,
+    ),
+  );
+}
+
+// --- everything recorded, for the reader who wants the raw fields ------------------------------
+function everything(sig) {
+  const rows = [];
+  flatten("details", sig.details, rows);
+  flatten("evidence", sig.evidence, rows);
+  if (!rows.length) return null;
+  return h(
+    "details",
+    { class: "dt-raw" },
+    h("summary", null, `Everything recorded for this signal (${int(rows.length)} fields)`),
+    h(
+      "dl",
+      { class: "raw" },
+      rows.map(([key, value]) => h("div", null, h("dt", null, key), h("dd", null, value))),
+    ),
+  );
+}
+
+function flatten(prefix, value, out) {
+  if (out.length >= 400) return;
+  if (Array.isArray(value)) {
+    if (value.every((v) => v === null || typeof v !== "object")) {
+      out.push([prefix, value.length ? value.map(rawText).join(", ") : "none"]);
+    } else {
+      value.forEach((v, i) => flatten(`${prefix}[${i + 1}]`, v, out));
+    }
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const [key, v] of Object.entries(value)) flatten(`${prefix}.${key}`, v, out);
+    return;
+  }
+  out.push([prefix, rawText(value)]);
+}
+
+function rawText(v) {
+  if (v === null || v === undefined || v === "") return DASH;
+  if (typeof v === "boolean") return v ? "true" : "false";
+  if (typeof v === "number") return Number.isFinite(v) ? String(v) : DASH;
+  return String(v);
 }

@@ -546,8 +546,11 @@ sector of an issuer comes from `insiderdesk.sectors`.
 `Del. DC-AL (D)` for the Delegates of AS, DC, GU, MP and VI, `Res. Comm. PR-AL (D)` for the Resident
 Commissioner of Puerto Rico, and `Sen. GA (D)`. Party letters are D, R and I; any other party name
 is shown as published. `Member.leadership` is the leadership role held on the day in question (the
-filing date for a match, the roster's day for `members()` and `get()`), copied from `leadership_roles` (for example `Speaker of the House`, `Senate Majority Leader`),
-or None. `Member.to_detail()` is the JSON-ready record the bot stores with a signal.
+filing date for a match, the roster's day for `members()` and `get()`), copied from `leadership_roles`,
+or None. Only the chamber's own leadership posts count: `Speaker of the House` and the House or
+Senate `Majority` or `Minority` `Leader` or `Whip`, held in the chamber of the seat. Party posts the
+data set also lists, such as `House Republican Policy Committee Chair` (Kevin Hern), are left out.
+`Member.to_detail()` is the JSON-ready record the bot stores with a signal.
 
 ## 8. Tests and fixtures
 

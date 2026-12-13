@@ -2,7 +2,7 @@
 // threshold, its fate and its size. A row opens the full reasoning (detail.js).
 
 import { byId, fill, h, markNew, reconcile, setAttr, setText } from "../dom.js";
-import { DASH, etShort, etStamp, int, isNum, isText, range, score, shortAddress, usd } from "../format.js";
+import { DASH, etCell, etStamp, int, isNum, isText, range, score, shortAddress, usd } from "../format.js";
 
 export const FATES = {
   briefed: { label: "Briefed", note: "" },
@@ -90,7 +90,7 @@ function paint(fresh) {
       const tr = h(
         "tr",
         null,
-        h("td", { class: "c-when", "data-label": "Published" }, h("time")),
+        h("td", { class: "c-when", "data-label": "Published" }, h("time"), h("span", { class: "t-date" })),
         h(
           "td",
           { class: "c-score", "data-label": "Score" },
@@ -143,17 +143,18 @@ function paint(fresh) {
   }
 }
 
-/** The 0, threshold and 100 marks above the score column (shared by every meter below it). */
+/** The 0 and threshold marks above the score column (every meter below shares them; the track ends at 100). */
 function renderAxis(threshold) {
   const axis = byId("sc-axis");
   if (axis.dataset.threshold === String(threshold)) return;
   axis.dataset.threshold = String(threshold);
+  setText(byId("sig-key"), `Each bar is a score out of 100; the dotted line marks the threshold of ${int(threshold)}.`);
   const tick = (value, cls) => {
     const el = h("span", { class: `ax ${cls}` }, String(Math.round(value)));
     el.style.left = `${value}%`;
     return el;
   };
-  fill(axis, tick(0, "ax-0"), tick(threshold, "ax-thr"), tick(100, "ax-100"));
+  fill(axis, tick(0, "ax-0"), tick(threshold, "ax-thr"));
 }
 
 export function sizeOf(item) {
@@ -175,7 +176,9 @@ function update(tr, item, today, ctx) {
   tr.dataset.fate = item.status;
 
   const time = cells[0].firstChild;
-  setText(time, etShort(item.published_at, today));
+  const [clock, date] = etCell(item.published_at, today);
+  setText(time, clock);
+  setText(cells[0].lastChild, date);
   setAttr(time, "datetime", isText(item.published_at) ? item.published_at : null);
   setAttr(cells[0], "title", `published ${etStamp(item.published_at, { seconds: true })}`);
 

@@ -79,7 +79,7 @@ from insiderdesk.sources.ptr import (
     ReportRef,
 )
 from insiderdesk.store import SIG_KILLED, SIG_NEW, SIG_PASSED, Store
-from insiderdesk.timeutil import parse_iso
+from insiderdesk.timeutil import parse_date, parse_iso
 
 # --- the invented world ------------------------------------------------------------------------------
 NOW = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)  # a Thursday, 10:00 in Washington
@@ -188,6 +188,7 @@ ARMED_MATCH = {
     "title": "Chair",
 }
 NOT_IN_OFFICE = {"level": None, "why": "not in office any more: no committee seats"}
+NO_ASSIGNMENTS = "Committee assignments for the 119th Congress are not published yet."  # the roster's words
 
 
 class Clock:
@@ -207,25 +208,19 @@ class Clock:
         return self.now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-@dataclass(frozen=True)
-class UnconfirmedMatch:
-    """A roster answer marked provisional: the legislator is listed as serving, but no published
-    term covers the filing date yet. ``provisional`` is outside the contract the bot was written
-    against (the bot reads it when present), so the answer is built here rather than with the
-    roster module's own ``MemberMatch``."""
-
-    status: str
-    member: Member | None
-    how: str
-    provisional: bool = True
-
-
 class FakeRoster:
     """The roster contract over four invented legislators. Filers are recognised by the name the
-    source prints; terms are inclusive date ranges (no entry: in office on every day)."""
+    source prints; terms are inclusive date ranges (no entry: in office on every day).
+
+    Where the bot can tell, this behaves as ``legislators.Roster`` does: ``congress`` is always a
+    number, ``in_office`` is False for an id it does not know and raises ValueError for a day that
+    is not a date, a provisional answer is the roster module's own ``MemberMatch`` with
+    ``provisional=True`` and status ``former``, and ``committee_match`` gives the same block with
+    the same ``level``, ``sector`` and ``None`` fields for an unknown sector, a member without
+    seats and a roster without committee assignments (its ``why`` sentences are shorter)."""
 
     def __init__(self, members: Iterable[Member] = (WHITFIELD, OKAFOR, LINDQVIST)) -> None:
-        self.congress: int | None = 119
+        self.congress = 119
         self.as_of: str | None = "2026-12-10T12:00:00Z"
         self.has_committees = True
         self.today = NOW.date()
@@ -250,13 +245,16 @@ class FakeRoster:
         return [m for m in self.people.values() if self.in_office(m.bioguide, self.today)]
 
     def in_office(self, bioguide: str, day: date | str) -> bool:
+        when = day if isinstance(day, date) else parse_date(day)
+        if when is None:
+            raise ValueError(f"not a date: {day!r}")
         if bioguide not in self.people:
             return False
-        text = day.isoformat() if isinstance(day, date) else str(day)
+        text = when.isoformat()
         terms = self.terms.get(bioguide)
         return terms is None or any(start <= text <= end for start, end in terms)
 
-    def match(self, ref: ReportRef, report: PtrReport | None = None) -> MemberMatch | UnconfirmedMatch:
+    def match(self, ref: ReportRef, report: PtrReport | None = None) -> MemberMatch:
         self.asked_about.append(ref.report_id)
         name = (report.filer_name if report is not None else "") or ref.filer_name
         if name in self.ambiguous:
@@ -271,7 +269,9 @@ class FakeRoster:
             )
         how = f"the name {name} belongs to {member.bioguide}, not in office on {day}"
         if name in self.provisional:
-            return UnconfirmedMatch(MATCH_FORMER, member, f"{how} by the published terms, but still listed")
+            return MemberMatch(
+                MATCH_FORMER, member, f"{how} by the published terms, but still listed", provisional=True
+            )
         return MemberMatch(MATCH_FORMER, member, how)
 
     def committee_match(
@@ -288,7 +288,9 @@ class FakeRoster:
         if sector is None:
             return {**nothing, "why": "no sector was given"}
         if not self.has_committees:
-            return {**nothing, "why": "the roster has no committee assignments yet"}
+            return {**nothing, "why": NO_ASSIGNMENTS}
+        if not member.seats:
+            return {**nothing, "why": f"the roster lists no committee seats for {member.name}"}
         label = SECTORS[sector]
         for seat in member.seats:
             if self.specific.get(seat.code) == sector:
@@ -616,7 +618,8 @@ def test_a_purchase_by_a_sitting_member_becomes_one_signal_shaped_as_the_contrac
     settings: Settings, store: Store
 ) -> None:
     d = desk(settings, store)
-    listed = ref("20039001", state_district="TX07", extra={"year": 2026, "index_row": {"prefix": "Hon."}})
+    house_extra = {"year": 2026, "prefix": "Hon", "suffix": "", "in_index": True, "in_search": True}
+    listed = ref("20039001", state_district="TX07", extra={**house_extra, "office": "TX07"})
     d.house.add(
         report(
             listed,
@@ -664,7 +667,8 @@ def test_a_purchase_by_a_sitting_member_becomes_one_signal_shaped_as_the_contrac
         "warnings": ["row 1: the owner cell is blank"],
         "amendment": 0,
         "paper": False,
-        "source_extra": {"year": 2026, "page_count": 1, "sha256": "ab" * 32},  # scalars only
+        # scalars only: the nested "filer" of the report's extra is left out
+        "source_extra": {**house_extra, "office": "TX07", "page_count": 1, "sha256": "ab" * 32},
     }
 
     (tx,) = d.rows("20039001")
@@ -1043,8 +1047,23 @@ def test_the_fund_words_are_narrow_on_purpose() -> None:
     assert evidence("Eton Industrial plc ETN", None, ticker_in_name="ETN") == []
     # The tables are per chamber: a House code means nothing on a Senate row.
     assert congress.fund_evidence(SRC_SENATE, row(raw="EF", asset=ASSET_OTHER)) == []
-    assert set(congress.FUND_TYPES[SRC_HOUSE]) == {"EF", "ET", "HE", "HN", "MF"}
+    assert set(congress.FUND_TYPES[SRC_HOUSE]) == {"EF", "HE", "HN", "MF"}
     assert congress.FUND_TYPES[SRC_SENATE] == {}
+    # An exchange-traded note is debt: its code is not a fund's, so rule 4 (non-equity) takes it.
+    note = row(name="Ultra Short Volatility Notes", ticker="XXXX", raw="ET", asset=ASSET_OTHER)
+    assert congress.fund_evidence(SRC_HOUSE, note) == []
+    # Closed-end funds filed as stocks, named as in tests/fixtures/house/ptr/20035491.pdf.
+    assert evidence("Brookfield Real Assets Income Fund Inc. Common Stock", "RA") == [
+        "the asset name ends in 'Fund Inc. Common Stock', the name of a fund"
+    ]
+    assert evidence(
+        "Virtus Artificial Intelligence & Technology Opportunities Fund Common Shares of Beneficial Interest",
+        "AIO",
+    ) == ["the asset name ends in 'Fund Common Shares of Beneficial Interest', the name of a fund"]
+    assert evidence("The Pacific Basin Fund", "PBF") == ["the asset name ends in 'Fund', the name of a fund"]
+    # The shape of a fund's name counts on a stock row only: a bond's issuer may be a "... Fund".
+    bond = row(name="STATE REVOLVING FUND", ticker=None, raw="GS", asset=ASSET_OTHER)
+    assert congress.fund_evidence(SRC_HOUSE, bond) == []
 
 
 def test_price_data_that_lists_the_ticker_as_a_fund_kills_the_row(settings: Settings, store: Store) -> None:
@@ -1511,18 +1530,19 @@ AGE_LIMIT = [
     ("date, exactly 72 h", None, PRECISION_DATE, "2026-12-11T05:00:00Z", False),
     ("date, 72 h and a second", None, PRECISION_DATE, "2026-12-11T05:00:01Z", True),
     ("date, 58 h: inside the slack", None, PRECISION_DATE, "2026-12-10T15:00:00Z", False),
+    # The Senate source writes a date as midnight UTC: it is still that date at 00:00 in Washington.
     (
-        "date at midnight UTC, exactly 72 h",
+        "date written at midnight UTC, exactly 72 h",
         "2026-12-08T00:00:00Z",
         PRECISION_DATE,
-        "2026-12-11T00:00:00Z",
+        "2026-12-11T05:00:00Z",
         False,
     ),
     (
-        "date at midnight UTC, a second more",
+        "date written at midnight UTC, a second more",
         "2026-12-08T00:00:00Z",
         PRECISION_DATE,
-        "2026-12-11T00:00:01Z",
+        "2026-12-11T05:00:01Z",
         True,
     ),
     ("minute, exactly 48 h", "2026-12-08T05:00:00Z", PRECISION_MINUTE, "2026-12-10T05:00:00Z", False),
@@ -1546,6 +1566,8 @@ def test_history_follows_the_age_rule_convergence_applies_with_its_day_of_slack_
 
     filing, signal = d.filing("20039001"), d.signal("20039001")
     assert signal is not None and signal["details"]["published_precision"] == precision
+    if precision == PRECISION_DATE:
+        assert filing["published_at"] == signal["published_at"] == "2026-12-08T05:00:00Z"
     assert (filing["is_backfill"], signal["is_backfill"]) == (int(history), int(history))
     assert counts(stats) == ((0, 0, 0, 0, 0, 1) if history else (1, 1, 0, 0, 0, 1))
     # CONVERGENCE, at the same moment, reaches the same verdict from the age alone ...
@@ -1671,6 +1693,9 @@ def test_a_row_the_house_marks_amended_is_compared_the_same_way(settings: Settin
     assert d.rows("20039002")[0]["details"]["duplicate_of"] == "house_ptr:20039001"
     corrected = d.signal("20039002", "2")
     assert corrected is not None and "amendment" not in corrected["details"]  # the listing gave no number
+    assert corrected["details"]["filing_status"] == "Amended"  # what the report prints under the row
+    unmarked = d.signal("20039002", "3")
+    assert unmarked is not None and "filing_status" not in unmarked["details"]
     assert counts(stats) == (1, 1, 0, 0, 0, 2)
 
 
@@ -1997,7 +2022,7 @@ def test_a_roster_without_committee_assignments_is_named_next_to_a_missing_secto
     assert unknown["details"]["committee_match"]["why"] == (
         "the reference data has no issuer for the ticker ZZZZ; the roster has no committee assignments either"
     )
-    assert known["details"]["committee_match"]["why"] == "the roster has no committee assignments yet"
+    assert known["details"]["committee_match"]["why"] == NO_ASSIGNMENTS
     assert known["details"]["committee_match"]["level"] is None and known["details"]["sector"] == "defense"
 
 
@@ -2537,11 +2562,11 @@ def test_doctor_names_what_is_missing(
     assert run(bot.run_once()).note.startswith("House: off (the House source could not be loaded")
 
     d = desk(settings, store, own_resolver=False)
-    d.roster.has_committees, d.roster.congress, d.roster.as_of = False, None, None
+    d.roster.has_committees, d.roster.as_of = False, None
     roster_check = next(c for c in run(d.bot.doctor()) if c.name == "roster")
     assert (roster_check.ok, roster_check.detail) == (
         True,
-        "Congress number unknown, 2 members, age unknown, committee assignments not published yet",
+        "Congress 119, 2 members, age unknown, committee assignments not published yet",
     )
 
 

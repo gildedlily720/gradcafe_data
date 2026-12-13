@@ -1,7 +1,7 @@
 // 01 The funnel: records scanned -> killed as noise -> kept -> candidates scored -> passed the
 // threshold -> briefs sent, for the chosen window, every number as /api/overview gives it.
 
-import { byId, fill, h, reconcile, setAttr, setText } from "../dom.js";
+import { byId, fill, h, reconcile, setText } from "../dom.js";
 import { etStamp, int, isNum, pct, share } from "../format.js";
 
 export const SOURCE_NAMES = {
@@ -49,7 +49,7 @@ export function render(overview, ctx) {
   setText(byId("st-scanned-sub"), s.scanned ? "every record the bots read" : "nothing scanned in this window");
   setText(byId("st-killed"), int(s.killed));
   setText(byId("st-killed-pct"), isNum(s.noisePct) ? pct(s.noisePct) : "");
-  setText(byId("st-killed-sub"), s.scanned ? "of everything scanned" : "");
+  setText(byId("st-killed-sub"), s.scanned ? "as noise, share of all scanned" : "as noise");
   setText(byId("st-kept"), int(s.kept));
   const unreadable = [];
   if (s.unparsed) unreadable.push(`${int(s.unparsed)} unreadable`);
@@ -64,14 +64,7 @@ export function render(overview, ctx) {
   );
   const threshold = ctx.threshold();
   setText(byId("st-passed"), int(s.passed));
-  const passedParts = [];
-  if (s.briefed) passedParts.push(`${int(s.briefed)} briefed`);
-  if (s.waitingToBrief) passedParts.push(`${int(s.waitingToBrief)} waiting`);
-  if (s.heldBack) passedParts.push(`${int(s.heldBack)} held back`);
-  setText(
-    byId("st-passed-sub"),
-    `scored ${int(threshold)} or more` + (passedParts.length ? `: ${passedParts.join(", ")}` : ""),
-  );
+  setText(byId("st-passed-sub"), `scored ${int(threshold)} or more`);
   setText(byId("st-briefs"), int(s.briefs));
   const undelivered = s.briefs - s.delivered;
   setText(
@@ -164,12 +157,12 @@ function renderSources(sources) {
           { scope: "row", class: "src-name" },
           h("span", { class: "src-label" }),
           h("span", { class: "mix", "aria-hidden": "true" }),
+          h("span", { class: "src-hist" }),
         ),
         ...["scanned", "kept", "killed", "unparsed", "errors", "noise"].map((k) =>
           h("td", { class: `num c-${k}`, "data-label": k === "unparsed" ? "Unreadable" : cap(k) }),
         ),
         h("td", { class: "c-reasons", "data-label": "Top kill reasons" }),
-        h("td", { class: "num c-history", "data-label": "History" }),
       );
       updateSource(tr, src);
       return tr;
@@ -198,13 +191,15 @@ function updateSource(tr, src) {
       ? h(
           "ul",
           { class: "reasons" },
-          top.map((r) => h("li", null, h("span", { class: "r-n" }, int(r.n)), " ", h("span", { class: "r-label" }, r.label || r.code))),
-          reasons.length > 2 ? h("li", { class: "r-more" }, `and ${reasons.length - 2} more below`) : null,
+          top.map((r) =>
+            h("li", { title: r.label || r.code }, h("span", { class: "r-n" }, int(r.n)), " ", h("span", { class: "r-label" }, r.label || r.code)),
+          ),
+          reasons.length > 2 ? h("li", { class: "r-more" }, `and ${reasons.length - 2} more in Why things die`) : null,
         )
       : h("span", { class: "muted" }, n(src.scanned) ? "nothing killed" : "—"),
   );
-  setText(cells[7], int(src.history));
-  setAttr(cells[7], "title", `${int(src.history)} older ${SOURCE_UNITS[src.key] || "records"} loaded as context`);
+  const hist = n(src.history);
+  setText(tr.querySelector(".src-hist"), hist ? `+${int(hist)} history ${SOURCE_UNITS[src.key] || "records"}` : "");
   const mix = tr.querySelector(".mix");
   const total = n(src.scanned);
   fill(

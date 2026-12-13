@@ -227,7 +227,13 @@ class Member:
 
 @dataclass(frozen=True)
 class MemberMatch:
-    """The result of :meth:`Roster.match`."""
+    """The result of :meth:`Roster.match`.
+
+    All five fields are part of the contract with CONGRESS RADAR (``bots/congress.py``): it stores
+    ``status``, ``how``, ``rules`` and ``provisional`` with the filing, uses ``member`` for every
+    status but ``unknown`` and ``ambiguous``, and holds a report whose answer is ``provisional``
+    open (asking again while the roster changes, for up to five days) instead of recording its
+    rows as "not a member"."""
 
     status: str  # one of MATCH_STATUSES
     member: Member | None  # set for MATCH_SITTING and MATCH_FORMER

@@ -7,14 +7,20 @@ Nothing here depends on the wall clock, the locale or the time zone of the machi
 
 from __future__ import annotations
 
+import copy
 import functools
+import io
 import json
 import math
 import re
 import time
+import zlib
 
 import pdfplumber
 import pytest
+from pdfminer.pdfdocument import PDFDocument
+from pdfminer.pdfpage import PDFPage
+from pdfminer.pdfparser import PDFParser
 
 from helpers import FIXTURES
 from insiderdesk.models import SRC_HOUSE
@@ -160,19 +166,47 @@ def golden_differences(report: PtrReport, expected: dict) -> list[str]:
     return differences
 
 
-def tiny_pdf(pages: list[list[str]]) -> bytes:
-    """A minimal, valid text PDF (Helvetica 10 pt): one list of lines per page, no parentheses in them."""
-    bodies: dict[int, bytes] = {3: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"}
+def stream_object(content: bytes, *, compress: bool = True, keys: bytes = b"") -> bytes:
+    """The body of a stream object; FlateDecode-compressed unless ``compress`` is False."""
+    data = zlib.compress(content) if compress else content
+    flate = b"/Filter /FlateDecode " if compress else b""
+    return b"<< %s%s/Length %d >>\nstream\n%s\nendstream" % (keys, flate, len(data), data)
+
+
+GREY_PIXEL = (  # a 1 x 1 image, the stand-in for the one scanned image every page of a paper PTR draws
+    b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 "
+    b"/Length 1 >>\nstream\n\x80\nendstream"
+)
+DRAW_PIXEL = b"q 612 0 0 792 0 0 cm /Im0 Do Q"
+
+
+def build_pdf(
+    contents: list[bytes], *, compress: bool = True, form: bytes | None = None, keys: bytes = b""
+) -> bytes:
+    """A minimal, valid PDF: one page per content stream, Helvetica as /F1 and a 1 x 1 image as /Im0.
+
+    The content is FlateDecode-compressed, as in every e-filed PTR, unless ``compress`` is False.
+    ``form`` adds a form XObject /X0 with that content to every page; like the page 1 form of a PTR
+    it has no resources of its own and uses those of the page. ``keys`` go into the dictionary of
+    every page content stream, as given (with ``compress=False``, a stream encoded by the test).
+    """
+    bodies: dict[int, bytes] = {
+        3: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        4: GREY_PIXEL,
+    }
+    xobjects = b"/Im0 4 0 R"
+    number = 5
+    if form is not None:
+        bodies[number] = stream_object(form, compress=compress, keys=b"/Type /XObject /Subtype /Form /BBox [0 0 612 792] ")
+        xobjects += b" /X0 %d 0 R" % number
+        number += 1
     kids: list[bytes] = []
-    number = 4
-    for lines in pages:
-        shown = b" ".join(b"(" + line.encode("latin-1") + b") Tj T*" for line in lines)
-        content = b"BT /F1 10 Tf 72 720 Td 14 TL " + shown + b" ET"
+    for content in contents:
         bodies[number] = (
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-            b"/Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>" % (number + 1)
+            b"/Resources << /Font << /F1 3 0 R >> /XObject << %s >> >> /Contents %d 0 R >>" % (xobjects, number + 1)
         )
-        bodies[number + 1] = b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content)
+        bodies[number + 1] = stream_object(content, compress=compress, keys=keys)
         kids.append(b"%d 0 R" % number)
         number += 2
     bodies[1] = b"<< /Type /Catalog /Pages 2 0 R >>"
@@ -188,6 +222,41 @@ def tiny_pdf(pages: list[list[str]]) -> bytes:
         out += b"%010d 00000 n \n" % offsets[n]
     out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(bodies) + 1, xref)
     return bytes(out)
+
+
+def text_content(lines: list[str]) -> bytes:
+    """Content that shows the lines in Helvetica 10 pt, one under the other (no parentheses in them)."""
+    shown = b" ".join(b"(" + line.encode("latin-1") + b") Tj T*" for line in lines)
+    return b"BT /F1 10 Tf 72 720 Td 14 TL " + shown + b" ET"
+
+
+def tiny_pdf(pages: list[list[str]], *, compress: bool = True) -> bytes:
+    """A minimal, valid text PDF (Helvetica 10 pt): one list of lines per page, no parentheses in them."""
+    return build_pdf([text_content(lines) for lines in pages], compress=compress)
+
+
+def scan_pdf(page_count: int) -> bytes:
+    """A minimal scan: every page draws one image and shows no text, as the three paper PTRs do."""
+    return build_pdf([DRAW_PIXEL] * page_count)
+
+
+def stream_span(data: bytes, objid: int) -> tuple[int, int]:
+    """Where the bytes of stream object ``objid`` start and end in the file."""
+    head = re.search(rb"(?<![0-9])%d 0 obj" % objid, data)
+    start = data.index(b"stream", head.end()) + len(b"stream")
+    start += 2 if data[start : start + 2] == b"\r\n" else 1
+    return start, data.index(b"endstream", start)
+
+
+def content_objids(data: bytes) -> list[list[int]]:
+    """The object numbers of the content streams of every page, read with pdfminer."""
+    doc = PDFDocument(PDFParser(io.BytesIO(data)))
+    pages = []
+    for page in PDFPage.create_pages(doc):
+        value = page.attrs["Contents"]
+        refs = value if isinstance(value, list) else [value]
+        pages.append([ref.objid for ref in refs])
+    return pages
 
 
 def edit_lines(monkeypatch, edit) -> None:
@@ -417,8 +486,8 @@ def test_paper_is_decided_by_the_document_and_a_disagreeing_docid_is_reported():
     assert scan.paper and scan.rows == []
     assert any("20039999 has the shape of an electronic filing" in w for w in scan.warnings)
 
-    blank = parse_ptr_pdf(tiny_pdf([[]]), ref_for("9116421"))
-    assert blank.paper and len(blank.warnings) == 1
+    imaged = parse_ptr_pdf(scan_pdf(1), ref_for("9116421"))
+    assert imaged.paper and len(imaged.warnings) == 1
 
     electronic = parse_ptr_pdf(pdf_bytes("20036867"), ref_for("20036867", report_id="9116421"))
     assert electronic.paper is False and len(electronic.rows) == 1
@@ -652,7 +721,7 @@ def test_the_page_limit_is_enforced(monkeypatch):
     monkeypatch.setattr(house_pdf, "MAX_PDF_PAGES", 80)
     with pytest.raises(HouseParseError, match="more than the 80 pages"):
         parse_ptr_pdf(tiny_pdf([["page"]] * 81), ref_for("9116421"))
-    assert parse_ptr_pdf(tiny_pdf([[]] * 80), ref_for("9116421")).extra["page_count"] == 80
+    assert parse_ptr_pdf(scan_pdf(80), ref_for("9116421")).extra["page_count"] == 80
 
 
 def test_the_size_limit_is_checked_before_anything_is_parsed(monkeypatch):
@@ -671,6 +740,176 @@ def test_an_error_inside_the_pdf_library_never_escapes_as_such(monkeypatch):
     monkeypatch.setattr(house_pdf, "_page_lines", broken)
     with pytest.raises(HouseParseError, match="could not be read .KeyError"):
         parse_ptr_pdf(pdf_bytes("20036867"), ref_for("20036867"))
+
+
+def test_a_long_library_message_is_clipped_in_the_error(monkeypatch):
+    def broken(page):
+        raise ValueError("x" * 5000)
+
+    monkeypatch.setattr(house_pdf, "_page_lines", broken)
+    with pytest.raises(HouseParseError) as caught:
+        parse_ptr_pdf(pdf_bytes("20036867"), ref_for("20036867"))
+    assert len(str(caught.value)) < 250 and str(caught.value).endswith("...)")
+
+
+# --- a damaged or hostile PDF: an error before any page is laid out, never a shorter report --------
+def zeroed(data: bytes, objid: int, keep: float) -> bytes:
+    """The file with stream ``objid`` zeroed from ``keep`` of its length to its end; the length is kept."""
+    start, end = stream_span(data, objid)
+    cut = start + int((end - start) * keep)
+    return data[:cut] + b"\x00" * (end - cut) + data[end:]
+
+
+def no_layout(monkeypatch) -> None:
+    """Fail the test if pdfplumber lays out a page: the check under test has to come first."""
+    monkeypatch.setattr(house_pdf, "_page_lines", lambda page: pytest.fail("a page was laid out"))
+
+
+@pytest.mark.parametrize("keep", [0.3, 0.5, 0.7])
+def test_a_damaged_content_stream_is_an_error_and_never_a_shorter_report(monkeypatch, keep: float):
+    """The end of page 9's content zeroed in place used to give 92, 94 or 96 of 99 rows and no warning."""
+    data = pdf_bytes("20035491")
+    (page9,) = content_objids(data)[8]
+    no_layout(monkeypatch)
+    with pytest.raises(HouseParseError, match=rf"stream object {page9} of the PDF is damaged or cut short"):
+        parse_ptr_pdf(zeroed(data, page9, keep), ref_for("20035491"))
+
+
+def test_flipped_bytes_inside_a_content_stream_are_an_error(monkeypatch):
+    """64 inverted bytes in the middle of page 2's content used to lose rows behind a few warnings."""
+    data = bytearray(pdf_bytes("20035563"))
+    (page2,) = content_objids(bytes(data))[1]
+    start, end = stream_span(bytes(data), page2)
+    middle = (start + end) // 2
+    data[middle : middle + 64] = bytes(b ^ 0xFF for b in data[middle : middle + 64])
+    no_layout(monkeypatch)
+    with pytest.raises(HouseParseError, match=rf"stream object {page2} of the PDF is damaged"):
+        parse_ptr_pdf(bytes(data), ref_for("20035563"))
+
+
+def test_a_pdf_whose_content_is_all_damaged_is_an_error_and_not_a_scan(monkeypatch):
+    """Every page content of an e-filed PTR zeroed in place: this used to come back as a paper filing."""
+    data = pdf_bytes("20038015")
+    for objids in content_objids(data):
+        for objid in objids:
+            data = zeroed(data, objid, 0.3)
+    no_layout(monkeypatch)
+    with pytest.raises(HouseParseError, match="damaged"):
+        parse_ptr_pdf(data, ref_for("20038015"))
+
+
+def test_an_object_the_cross_reference_table_misplaces_is_an_error(monkeypatch):
+    """Page 2's content pointed at another object used to read as an empty page: 90 of 99 rows, no warning."""
+    data = bytearray(pdf_bytes("20035491"))
+    (page2,) = content_objids(bytes(data))[1]
+    table = re.compile(rb"xref\s+(\d+) \d+\s+").match(bytes(data), data.rindex(b"\nxref") + 1)
+    first = int(table.group(1))
+    entry, object_1 = table.end() + (page2 - first) * 20, table.end() + (1 - first) * 20
+    data[entry : entry + 10] = data[object_1 : object_1 + 10]
+    no_layout(monkeypatch)
+    with pytest.raises(HouseParseError, match=rf"object {page2}, listed in the cross-reference table"):
+        parse_ptr_pdf(bytes(data), ref_for("20035491"))
+
+
+def test_a_page_tree_that_declares_another_page_count_is_an_error():
+    data = tiny_pdf([["one page"]]).replace(b"/Count 1", b"/Count 2")
+    with pytest.raises(HouseParseError, match="declares 2 pages but 1 can be read"):
+        parse_ptr_pdf(data, ref_for("9116421"))
+
+
+def test_without_text_every_page_must_show_a_scanned_image():
+    """A blank page is not a scan: a PDF without text and without images used to be a paper filing."""
+    for doc_id in ("9116421", "20036867"):
+        with pytest.raises(HouseParseError, match="page 1 of the PDF has neither text nor a scanned image"):
+            parse_ptr_pdf(tiny_pdf([[]]), ref_for(doc_id))
+    with pytest.raises(HouseParseError, match="page 2 of the PDF has neither text nor a scanned image"):
+        parse_ptr_pdf(build_pdf([DRAW_PIXEL, b"", DRAW_PIXEL]), ref_for("9116421"))
+    assert parse_ptr_pdf(scan_pdf(3), ref_for("9116421")).paper
+
+
+def test_text_drawn_by_content_that_has_no_checksum_is_refused():
+    """Uncompressed content cannot be checked for damage; every e-filed PTR compresses its content."""
+    with pytest.raises(HouseParseError, match="is not FlateDecode-compressed, so it cannot be checked"):
+        parse_ptr_pdf(tiny_pdf([["Some other document"]], compress=False), ref_for("9116421"))
+
+
+@pytest.mark.parametrize(
+    "keys, encoded, problem",
+    [
+        (b"/Filter /ASCIIHexDecode ", text_content(["hex"]).hex().encode() + b">", "uses the ASCIIHexDecode filter"),
+        (b"/Filter /LZWDecode ", b"\x80\x0b\x60\x50\x22\x0c\x0c\x85\x01", "uses the LZWDecode filter"),
+        (b"/Filter /FlateDecode ", zlib.compress(text_content(["short"]))[:-6], "damaged or cut short"),
+        (b"/Filter /FlateDecode ", zlib.compress(text_content(["junk"])) + b"JUNK", "4 bytes follow the end"),
+    ],
+)
+def test_a_stream_that_cannot_be_checked_or_is_not_whole_is_an_error(monkeypatch, keys, encoded, problem):
+    no_layout(monkeypatch)
+    with pytest.raises(HouseParseError, match=problem):
+        parse_ptr_pdf(build_pdf([encoded], compress=False, keys=keys), ref_for("9116421"))
+
+
+def test_a_stream_that_inflates_too_far_is_refused_before_layout(monkeypatch):
+    """1 MB of spaces in a 1 KB file used to be read in full (64 MB took 0.5 s and 160 MB)."""
+    no_layout(monkeypatch)
+    spaces = build_pdf([b" " * (house_pdf.MAX_STREAM_BYTES + 1)])
+    with pytest.raises(HouseParseError, match=r"inflates to more than 1,048,576 bytes"):
+        parse_ptr_pdf(spaces, ref_for("9116421"))
+    monkeypatch.setattr(house_pdf, "MAX_INFLATED_BYTES", 10_000)
+    with pytest.raises(HouseParseError, match=r"inflate to more than 10,000 bytes"):
+        parse_ptr_pdf(pdf_bytes("20036867"), ref_for("20036867"))
+
+
+def test_a_form_drawn_again_and_again_counts_every_time(monkeypatch):
+    """A 957-byte file drawing a 32 KB form 64 times took 11 s and 556 MB before the content limit."""
+    monkeypatch.setattr(house_pdf, "MAX_PAGE_CONTENT", 10_000)
+    form = text_content(["x" * 40] * 20)  # about 1,100 bytes
+    assert parse_ptr_pdf(build_pdf([b"/X0 Do\n" * 5], form=form), ref_for("9116421")).paper
+    no_layout(monkeypatch)
+    with pytest.raises(HouseParseError, match=r"page 1 can make the interpreter read 2\d,\d{3} bytes of content"):
+        parse_ptr_pdf(build_pdf([b"/X0 Do\n" * 20], form=form), ref_for("9116421"))
+
+
+def test_a_form_that_draws_itself_is_refused(monkeypatch):
+    no_layout(monkeypatch)
+    with pytest.raises(HouseParseError, match="forms are drawn inside forms more than 4 deep"):
+        parse_ptr_pdf(build_pdf([b"/X0 Do"], form=b"/X0 Do"), ref_for("9116421"))
+
+
+def test_the_content_of_all_pages_together_is_limited(monkeypatch):
+    monkeypatch.setattr(house_pdf, "MAX_DOC_CONTENT", 1_000)
+    no_layout(monkeypatch)
+    with pytest.raises(HouseParseError, match=r"more than 1,000 bytes of content"):
+        parse_ptr_pdf(tiny_pdf([["x" * 300]] * 4), ref_for("9116421"))
+
+
+@pytest.mark.parametrize(
+    "content, problem",
+    [
+        (text_content(["x" * 100] * 170), "page 1 draws more than 16,384 bytes of text"),
+        (b"10 10 m 20 20 l S\n" * 2700, "page 1 draws more than 8,000 path segments"),
+        (b"/Im0 Do\n" * 17, "page 1 draws more than 16 XObjects"),
+    ],
+)
+def test_what_a_page_draws_is_limited_before_it_is_laid_out(monkeypatch, content: bytes, problem: str):
+    """A 880-byte file showing 256 KB of text took 7 s and 590 MB; now it stops at the count."""
+    no_layout(monkeypatch)
+    with pytest.raises(HouseParseError, match=problem):
+        parse_ptr_pdf(build_pdf([content]), ref_for("9116421"))
+
+
+def test_what_the_whole_document_draws_is_limited_before_any_page_is_laid_out(monkeypatch):
+    monkeypatch.setitem(house_pdf.DOC_LIMITS, "bytes of text", 500)
+    no_layout(monkeypatch)
+    with pytest.raises(HouseParseError, match="the PDF draws more than 500 bytes of text"):
+        parse_ptr_pdf(tiny_pdf([["x" * 300]] * 2), ref_for("9116421"))
+
+
+def test_the_page_limit_is_checked_before_any_stream_or_page_is_read(monkeypatch):
+    monkeypatch.setattr(house_pdf, "MAX_PDF_PAGES", 1)
+    monkeypatch.setattr(house_pdf, "_check_streams", lambda doc: pytest.fail("the streams were read"))
+    no_layout(monkeypatch)
+    with pytest.raises(HouseParseError, match="more than the 1 pages"):
+        parse_ptr_pdf(pdf_bytes("20038015"), ref_for("20038015"))
 
 
 # --- cells that cannot be read: the row stays, the field is None, a warning says why ----------------
@@ -809,6 +1048,94 @@ def test_a_table_that_never_ends_is_not_the_verified_layout(monkeypatch):
     edit_lines(monkeypatch, drop_footnote)
     with pytest.raises(HouseParseError, match="missing the footnote that ends the table"):
         parse_ptr_pdf(pdf_bytes("20036867"), ref_for("20036867"))
+
+
+# --- a line in the table that has nowhere to go is an error, so that nothing is dropped unseen -------
+def insert_after(lines, find, make):
+    """``lines`` with ``make(copy of the first line for which find(line) is true)`` inserted after it."""
+    at = next(i for i, line in enumerate(lines) if find(line))
+    return lines[: at + 1] + [make(copy.deepcopy(lines[at]))] + lines[at + 1 :]
+
+
+def unknown_small_caps(line):
+    line.words[0]["text"], line.words[1]["text"] = "Q" + "\x00" * 3, "Z" + "\x00" * 4 + ":"
+    return line
+
+
+def larger(line):
+    line.size = 10.0
+    return line
+
+
+def word_in_owner_column(line):
+    line.words.insert(0, dict(line.words[0], text="XX", x0=66.0))
+    return line
+
+
+@pytest.mark.parametrize(
+    "find, make, problem",
+    [
+        (is_status_line, unknown_small_caps, "an unknown small-caps line in the table"),
+        (is_row_line, larger, r"an unexpected line in the table \(size 10.0\)"),
+        (lambda line: line.text.startswith("Stock (STT)"), word_in_owner_column, "words outside the asset and"),
+    ],
+)
+def test_a_table_line_that_fits_nowhere_is_an_error(monkeypatch, find, make, problem):
+    edit_lines(monkeypatch, lambda page_number, lines: insert_after(lines, find, make))
+    with pytest.raises(HouseParseError, match=problem):
+        parse_ptr_pdf(pdf_bytes("20036867"), ref_for("20036867"))
+
+
+def test_a_label_before_the_first_row_is_an_error(monkeypatch):
+    def status_first(page_number, lines):
+        row = next(i for i, line in enumerate(lines) if is_row_line(line))
+        status = next(i for i, line in enumerate(lines) if is_status_line(line))
+        return lines[:row] + [lines[status]] + [line for i, line in enumerate(lines[row:], row) if i != status]
+
+    edit_lines(monkeypatch, status_first)
+    with pytest.raises(HouseParseError, match="a label before any row"):
+        parse_ptr_pdf(pdf_bytes("20036867"), ref_for("20036867"))
+
+
+def test_a_table_line_before_the_column_header_is_an_error(monkeypatch):
+    def drop_header(page_number, lines):
+        return [line for line in lines if tuple(w["text"] for w in line.words) != house_pdf.HEADER_WORDS]
+
+    edit_lines(monkeypatch, drop_header)
+    with pytest.raises(HouseParseError, match="a table line before any column header"):
+        parse_ptr_pdf(pdf_bytes("20036867"), ref_for("20036867"))
+
+
+def test_a_table_page_without_its_column_header_reuses_the_columns_and_says_so(monkeypatch):
+    def drop_page_2_header(page_number, lines):
+        if page_number != 2:
+            return None
+        top = next(line.top for line in lines if tuple(w["text"] for w in line.words) == house_pdf.HEADER_WORDS)
+        return [line for line in lines if not top - 1 <= line.top <= top + house_pdf.HEADER_DEPTH]
+
+    edit_lines(monkeypatch, drop_page_2_header)
+    report = parse_ptr_pdf(pdf_bytes("20033725"), ref_for("20033725"))
+    expected = golden("20033725")
+    expected.pop("source")
+    assert golden_differences(report, expected) == []
+    assert report.warnings == [
+        "page 2: the table continues without its column header; the columns of the previous page are used"
+    ]
+
+
+def test_a_second_label_of_the_same_name_keeps_both_values(monkeypatch):
+    def second_description(line):
+        line.words[1:] = [dict(line.words[1], text="Second"), dict(line.words[2], text="value")]
+        return line
+
+    def is_description(line):
+        return line.text.startswith(key_text("D10") + ":")
+
+    edit_lines(monkeypatch, lambda page_number, lines: insert_after(lines, is_description, second_description))
+    report = parse_ptr_pdf(pdf_bytes("20037958"), ref_for("20037958"))
+    (row,) = report.rows
+    assert row.details["description"] == row.comment == "Maturity Date: 12/03/46 Second value"
+    assert report.warnings == ["row 1 (page 1): a second description label; both values are kept"]
 
 
 # --- small helpers -----------------------------------------------------------------------------------

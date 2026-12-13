@@ -3,7 +3,7 @@
 // text are filtered here. Rows that arrive while the page is open are marked for a few seconds.
 
 import { byId, fill, h, markNew, reconcile, recordLink, safeHref, setAttr, setText } from "../dom.js";
-import { DASH, etShort, etStamp, int, isNum, isText, outcomePrice, shortAddress, usd } from "../format.js";
+import { DASH, etCell, etStamp, int, isNum, isText, outcomePrice, shortAddress, usd } from "../format.js";
 import { SOURCE_NAMES } from "./funnel.js";
 
 const VERDICTS = {
@@ -90,7 +90,7 @@ function paint(fresh) {
       const tr = h(
         "tr",
         null,
-        h("td", { class: "c-seen", "data-label": "Seen" }, h("time")),
+        h("td", { class: "c-seen", "data-label": "Seen" }, h("time"), h("span", { class: "t-date" })),
         h("td", { class: "c-src", "data-label": "Source" }, h("span", { class: "src-name" }), h("span", { class: "src-form" })),
         h("th", { scope: "row", class: "c-who", "data-label": "Who" }, h("span", { class: "who" }), h("span", { class: "who-extra" })),
         h("td", { class: "c-what", "data-label": "What" }, h("span", { class: "what-main" }), h("span", { class: "what-sub" })),
@@ -154,7 +154,9 @@ function update(tr, item, today) {
   tr.dataset.verdict = item.disposition;
 
   const time = cells[0].firstChild;
-  setText(time, etShort(item.at, today));
+  const [clock, date] = etCell(item.at, today);
+  setText(time, clock);
+  setText(cells[0].lastChild, date);
   setAttr(time, "datetime", isText(item.at) ? item.at : null);
   const seenTitle = `seen ${etStamp(item.at, { seconds: true })}` + (item.published_at ? `, published ${etStamp(item.published_at, { seconds: true })}` : "");
   setAttr(cells[0], "title", seenTitle);

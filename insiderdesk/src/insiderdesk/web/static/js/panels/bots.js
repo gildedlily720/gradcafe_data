@@ -2,7 +2,7 @@
 // failing with the last error), the last run and its note, and totals for the chosen window.
 
 import { byId, fill, h, reconcile, setAttr, setText } from "../dom.js";
-import { ago, countdown, duration, etParts, etStamp, humanize, int, isNum, isText, parseTs, usd } from "../format.js";
+import { ago, duration, etParts, etStamp, humanize, int, isNum, isText, nextRun, parseTs, usd } from "../format.js";
 
 /** What each RunStats field means for each kind of bot. */
 const TOTALS = {
@@ -48,8 +48,7 @@ export function render(overview, ctx) {
   if (!attached) {
     setText(
       mode,
-      "No engine is attached to this terminal, so this view is a recording: the last runs stored in the " +
-        "database, with totals for the chosen window. Nothing below is running.",
+      "A recording: no engine is attached, so these are the last stored runs. Nothing here is running.",
     );
   }
   reconcile(
@@ -118,7 +117,7 @@ function update(li, bot, overview, ctx) {
   const next = li.querySelector(".bot-next");
   if (state.next && parseTs(state.next)) {
     next.dataset.countdown = state.next;
-    setText(next, countdown(state.next, ctx.nowMs()));
+    setText(next, nextRun(state.next, ctx.nowMs()));
     setAttr(next, "title", `next run at ${etStamp(state.next, { seconds: true })}`);
   } else {
     delete next.dataset.countdown;

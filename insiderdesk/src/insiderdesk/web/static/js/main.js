@@ -4,7 +4,7 @@
 
 import { ApiError, getView, paths } from "./api.js";
 import { byId, setAttr, setText } from "./dom.js";
-import { ago, countdown, duration, etDate, etParts, etStamp, parseTs } from "./format.js";
+import { ago, duration, etDate, etParts, etStamp, nextRun, parseTs } from "./format.js";
 import * as bots from "./panels/bots.js";
 import * as briefs from "./panels/briefs.js";
 import * as detail from "./panels/detail.js";
@@ -202,8 +202,8 @@ function renderConnection() {
   let detailText;
   if (state === "connecting") detailText = "first request to the desk";
   else if (state === "live") detailText = `checked ${ago(new Date(live.lastOkAt), now)}`;
-  else if (state === "stale") detailText = `reconnecting, retry in ${retry}s`;
-  else detailText = `desk unreachable, retry in ${retry}s`;
+  else if (state === "stale") detailText = `last update failed, next try in ${retry}s`;
+  else detailText = `desk unreachable, next try in ${retry}s`;
   document.body.dataset.conn = state;
   const conn = byId("conn");
   setAttr(conn, "data-state", state);
@@ -211,11 +211,12 @@ function renderConnection() {
   setText(byId("conn-detail"), detailText);
   const bar = byId("connbar");
   if (state === "stale" || state === "offline") {
-    const why = live.lastError ? ` (${live.lastError})` : "";
+    const why = live.lastError || "the desk is unreachable";
+    const head = state === "offline" ? `Offline: ${why}.` : `Stale: the last update failed (${why}).`;
     const msg = shown
-      ? `${state === "offline" ? "The desk is not answering" : "The last update failed"}${why}. ` +
-        `Everything below is from ${shown}, ${age} ago, and may be out of date. Retrying in ${retry} s; the page recovers on its own.`
-      : `The desk cannot be reached${why}. Retrying in ${retry} s; the page fills in as soon as it answers.`;
+      ? `${head} Everything below is from ${shown} (${age} ago) and may be out of date. ` +
+        `Next try in ${retry}s; the page recovers on its own.`
+      : `${head} Next try in ${retry}s; the page fills in as soon as the desk answers.`;
     setText(byId("connbar-text"), msg);
     bar.hidden = false;
   } else {
@@ -264,7 +265,7 @@ function tickClock() {
   setText(byId("clock-zone"), p.timeZoneName);
   setAttr(byId("clock-time"), "datetime", now.toISOString());
   for (const el of document.querySelectorAll("[data-countdown]")) {
-    setText(el, countdown(el.dataset.countdown, ctx.nowMs()));
+    setText(el, nextRun(el.dataset.countdown, ctx.nowMs()));
   }
   if (now.getSeconds() % 5 === 0) {
     for (const el of document.querySelectorAll("[data-ago]")) setText(el, ago(el.dataset.ago, ctx.nowMs()));

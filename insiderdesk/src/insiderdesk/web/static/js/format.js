@@ -3,8 +3,8 @@
 // Times: US Eastern with the zone abbreviation; dates as 2026-12-11. Percent to one decimal.
 
 export const DASH = "—";
-export const MINUS = "−";
-export const NDASH = "–";
+const MINUS = "−";
+const NDASH = "–";
 const ET_ZONE = "America/New_York";
 
 const nf0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
@@ -35,17 +35,6 @@ export function usdSigned(v) {
   const body = usd(Math.abs(v));
   if (body === "$0.00") return body;
   return (v < 0 ? MINUS : "+") + body;
-}
-
-/** $1.25M style, for tight cells only; callers keep the exact value reachable (title, aria). */
-export function usdCompact(v) {
-  if (!isNum(v)) return DASH;
-  const abs = Math.abs(v);
-  const sign = v < 0 ? MINUS : "";
-  if (abs >= 1e9) return `${sign}$${nf2.format(abs / 1e9)}B`;
-  if (abs >= 1e6) return `${sign}$${nf2.format(abs / 1e6)}M`;
-  if (abs >= 1e4) return `${sign}$${nf0.format(abs / 1e3)}K`;
-  return usd(v);
 }
 
 /** A share price, in dollars with cents. */
@@ -142,13 +131,13 @@ export function etStamp(value, { seconds = false } = {}) {
   return `${p.year}-${p.month}-${p.day} ${time} ${p.timeZoneName}`;
 }
 
-/** Time only when the moment falls on `today` (an Eastern date), else the full stamp. */
-export function etShort(value, today) {
+/** A table time cell as [time, date]; the date is empty when the moment falls on `today`. */
+export function etCell(value, today) {
   const d = value instanceof Date ? value : parseTs(value);
-  if (!d) return DASH;
+  if (!d) return [DASH, ""];
   const p = etParts(d);
   const date = `${p.year}-${p.month}-${p.day}`;
-  return date === today ? `${p.hour}:${p.minute}:${p.second}` : `${date} ${p.hour}:${p.minute}`;
+  return date === today ? [`${p.hour}:${p.minute}:${p.second}`, ""] : [`${p.hour}:${p.minute}`, date];
 }
 
 /** A trade or event date. Plain dates (2026-12-03) stay as they are; timestamps become Eastern. */
@@ -181,16 +170,16 @@ export function duration(totalSeconds) {
   return hrs % 24 ? `${days}d ${hrs % 24}h` : `${days}d`;
 }
 
-/** A countdown: "in 2m 10s", "in 45s", "now". */
-export function countdown(value, nowMs) {
+/** A bot's next run as a countdown: "next run in 2m 10s", "next run in 45s", "next run due now". */
+export function nextRun(value, nowMs) {
   const d = value instanceof Date ? value : parseTs(value);
   if (!d || !isNum(nowMs)) return DASH;
   const s = Math.round((d.getTime() - nowMs) / 1000);
-  if (s <= 0) return "due now";
-  if (s < 60) return `in ${s}s`;
+  if (s <= 0) return "next run due now";
+  if (s < 60) return `next run in ${s}s`;
   const m = Math.floor(s / 60);
-  if (m < 60) return `in ${m}m ${String(s % 60).padStart(2, "0")}s`;
-  return `in ${duration(s)}`;
+  if (m < 60) return `next run in ${m}m ${String(s % 60).padStart(2, "0")}s`;
+  return `next run in ${duration(s)}`;
 }
 
 /** 0x1212121212121212121212121212121212121212 -> 0x1212…1212 */
