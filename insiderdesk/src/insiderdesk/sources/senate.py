@@ -80,6 +80,11 @@ SEARCH_URL = f"{BASE_URL}/search/"  # the search form page; the Referer of data 
 DATA_URL = f"{BASE_URL}/search/report/data/"
 
 HOME_TITLE = "eFD: Home"
+# The fingerprint covers the words of the agreement, not the card's heading or how its list is
+# nested, so those two are pinned to what the page showed on 2026-12-13: the heading below, and an
+# ordered list of two items whose first item holds one nested ordered list of four sub-items.
+AGREEMENT_HEADING = "Get Access"
+AGREEMENT_LIST_SHAPE = ((("ol", 4),), ())  # per item: (tag, number of <li>) of each nested list
 PTR_TITLE = "eFD: Print Periodic Transaction Report"
 PAPER_TITLE = "eFD: View Report"
 AGREEMENT_REQUIRED_BODY = "Prohibition agreement required to search report data."  # the whole 403 body
@@ -95,6 +100,7 @@ PTR_COLUMNS = (
     "Comment",
 )
 COURTESY_TITLES = ("The Honorable", "Mr.", "Mrs.", "Ms.")  # every prefix seen in 36 report pages
+ASSET_TYPES_SEEN = ("Stock", "Municipal Security", "Other", "Corporate Bond", "Non-Public Stock")  # 193 rows
 NO_VALUE = "--"  # the site's placeholder in the ticker and comment columns
 
 PTR_REPORT_TYPE = 11  # "Periodic Transactions" on the search form
@@ -120,7 +126,11 @@ KV_ACCEPTED = "senate_efd_agreement_accepted"  # the last submission: {"accepted
 KV_CHANGED = "senate_efd_agreement_changed"  # set while the site's text differs from the accepted one
 KV_PAUSED = "senate_efd_paused"  # set after a refusal: {"at", "until", "reason", "status", "request_id"}
 
-_GATE_STATUSES = (302, 403, 404, 429)  # answers this module reads itself instead of the HTTP layer
+# Every 4xx comes back to this module and goes through ``classify``, so that any refusal pauses the
+# source, and the HTTP layer's own cool-down for 403 and 429 is not started by the application's
+# 403 answers. A 3xx comes back anyway because redirects are never followed. Only a 5xx or a
+# transport failure is left to the HTTP layer, which raises HTTPError for it.
+_CLASSIFIED_STATUSES = tuple(range(400, 500))
 _REDIRECTS = (301, 302, 303, 307, 308)
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _REPORT_PATH = re.compile(rf"/search/view/(ptr|paper)/({_UUID})/", re.I)
@@ -130,6 +140,7 @@ _REPORT_LABEL = re.compile(
 _LINK = re.compile(r"<a\b[^>]*?\bhref\s*=\s*([\"'])(?P<href>.*?)\1[^>]*>(?P<text>.*?)</a>", re.I | re.S)
 _TAG = re.compile(r"<[^>]+>")
 _TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+_HTML_END = re.compile(r"</html\s*>", re.I)
 _AGREEMENT_FORM = re.compile(r"<form\b[^>]*\bid\s*=\s*[\"']?agreement_form\b", re.I)
 _FILER_HEADING = re.compile(r"(.*\S)\s*\(([^()]*)\)")
 _FILED_STAMP = re.compile(r"Filed (\d{1,2})/(\d{1,2})/(\d{4}) @ (\d{1,2})(?::(\d{2}))? ?([AaPp])\.?[Mm]\.?")
@@ -155,7 +166,16 @@ class AgreementRequired(SenateError):
 
 
 class AgreementChanged(SenateError):
-    """The agreement the site shows is not the text the operator accepted. Nothing was submitted."""
+    """The agreement the site shows is not the text the operator accepted. Nothing was submitted.
+
+    ``page_text`` is the visible text of the agreement card when the page was read but its layout is
+    not the one verified on 2026-12-13, so that the operator can still read what the site now asks;
+    ``None`` otherwise.
+    """
+
+    def __init__(self, message: str, *, page_text: str | None = None) -> None:
+        super().__init__(message)
+        self.page_text = page_text
 
 
 class SenateRefused(SenateError):
@@ -184,6 +204,20 @@ def _decode(html: str | bytes) -> str:
 
 def _soup(html: str | bytes) -> BeautifulSoup:
     return BeautifulSoup(_decode(html), "html.parser")
+
+
+def _require_whole(page: str, kind: str) -> None:
+    """Raise :class:`SenateError` unless the page reaches its closing ``</html>`` tag.
+
+    Every captured page ends with it (38 report pages, both home pages, the search form page). A
+    body cut off inside the last cell of a table still parses into complete-looking rows, so a page
+    without it is not read at all. The tag is looked for anywhere, not only at the very end, so
+    that something the CDN might one day append after it does not make whole pages unreadable.
+    """
+    if _HTML_END.search(page) is None:
+        raise SenateError(
+            f"the {kind} page ends before its closing </html> tag: it arrived incomplete, so nothing was parsed"
+        )
 
 
 def _text(tag: Tag | None) -> str:
@@ -269,19 +303,25 @@ def parse_agreement(html: str | bytes) -> Agreement:
 
     Verified on 2026-12-13 against two captures of the page (with and without the notice shown
     after a bounced request): the agreement is the ``div.card-body`` around ``form#agreement_form``
-    and consists of a heading, two paragraphs, an ordered list (item 1 with four sub-items, item 2)
-    and the checkbox label.
+    and consists of the heading ``Get Access``, two paragraphs, an ordered list (item 1 with one
+    nested ordered list of four sub-items, item 2 with none) and the checkbox label.
 
-    Raises :class:`SenateError` when the page is not the agreement page, and
+    Raises :class:`SenateError` when the page is not the agreement page or arrived incomplete, and
     :class:`AgreementChanged` when it is but the card or its form no longer has that layout: text
-    this function would leave out of the fingerprint must never be accepted unseen.
+    this function would leave out of the fingerprint must never be accepted unseen. That covers
+    the heading (its words are not in the fingerprint) and the nesting of the list (the
+    fingerprint holds the items and sub-items as one flat sequence, so a sub-item moved up to the
+    outer list, which changes the numbering item 2 refers to, would keep the fingerprint). A text
+    change that keeps this layout parses, with another fingerprint.
     """
-    soup = _soup(html)
+    page = _decode(html)
+    soup = _soup(page)
     form = soup.find("form", id="agreement_form")
     if form is None:
         raise SenateError(
             f"this is not the eFD agreement page (title {_text(soup.title)!r}): form#agreement_form is missing"
         )
+    _require_whole(page, "agreement")
     card = form.find_parent("div", class_="card-body")
     heading = card.find(["h1", "h2", "h3", "h4", "h5", "h6"], recursive=False) if card else None
     paragraphs = card.find_all("p", recursive=False) if card else []
@@ -289,14 +329,31 @@ def parse_agreement(html: str | bytes) -> Agreement:
     label = form.find("label")
     if card is None or heading is None or len(paragraphs) != 2 or len(lists) != 1 or label is None:
         raise AgreementChanged(
-            "the agreement card on the eFD home page no longer has the layout of 2026-12-13"
+            "the agreement card on the eFD home page no longer has the layout of 2026-12-13",
+            page_text=_text(card) if card is not None else None,
+        )
+
+    if _text(heading) != AGREEMENT_HEADING:
+        raise AgreementChanged(
+            "the agreement card on the eFD home page no longer has the layout of 2026-12-13: its heading reads "
+            f"{_text(heading)[:120]!r} instead of {AGREEMENT_HEADING!r}",
+            page_text=_text(card),
         )
 
     items: list[dict[str, Any]] = []
+    shape: list[tuple[tuple[str, int], ...]] = []
     for entry in lists[0].find_all("li", recursive=False):
         nested = entry.find_all(["ol", "ul"], recursive=False)
+        shape.append(tuple((inner.name, len(inner.find_all("li", recursive=False))) for inner in nested))
         subitems = [_text(sub) for inner in nested for sub in inner.find_all("li", recursive=False)]
         items.append({"text": _own_text(entry, without=("ol", "ul")), "subitems": subitems})
+    every_li = len(lists[0].find_all("li"))  # more than the items and sub-items: a deeper level
+    if tuple(shape) != AGREEMENT_LIST_SHAPE or every_li != sum(1 + len(item["subitems"]) for item in items):
+        raise AgreementChanged(
+            "the agreement card on the eFD home page no longer has the layout of 2026-12-13: its list is not "
+            "two items with four sub-items nested in the first",
+            page_text=_text(card),
+        )
     lead, citation, checkbox_label = _text(paragraphs[0]), _text(paragraphs[1]), _text(label)
 
     covered = [_text(heading), lead, citation]
@@ -306,7 +363,8 @@ def parse_agreement(html: str | bytes) -> Agreement:
     covered.append(checkbox_label)
     if _squash(" ".join(covered)) != _text(card):
         raise AgreementChanged(
-            "the agreement card on the eFD home page holds text outside the layout of 2026-12-13"
+            "the agreement card on the eFD home page holds text outside the layout of 2026-12-13",
+            page_text=_text(card),
         )
 
     fields = {tag.get("name"): tag for tag in form.find_all(["input", "select", "textarea", "button"])}
@@ -323,7 +381,8 @@ def parse_agreement(html: str | bytes) -> Agreement:
         or not (token and token.get("value"))
     ):
         raise AgreementChanged(
-            "the agreement form on the eFD home page is not the form verified on 2026-12-13"
+            "the agreement form on the eFD home page is not the form verified on 2026-12-13",
+            page_text=_text(card),
         )
 
     return Agreement(
@@ -356,7 +415,8 @@ def classify(response_status: int, headers: Mapping[str, str] | None, body: str 
 
     Everything else is ``refused``: any other 403, any 429, a 200 that is not an eFD page (a
     challenge page), a redirect to anywhere else, any other status. That is deliberately broad:
-    an answer nobody has seen is not parsed and not retried.
+    an answer nobody has seen is not parsed and not retried. The client hands every 3xx and 4xx
+    answer to this function; a 5xx never reaches it, because the HTTP layer raises for it first.
     """
     status = int(response_status)
     text = _decode(body or "")
@@ -484,31 +544,43 @@ def parse_ptr_page(html: str | bytes, ref: ReportRef) -> PtrReport:
       the full hour is printed without minutes (``@ 3 PM``).
     * one table with the columns in ``PTR_COLUMNS``; ``(N transactions total)`` states the row
       count and matched on every page. Rows are listed in the page's order, usually newest first.
-    * ticker cell: ``--`` or a link whose text is the symbol; asset cell: the name, then optional
-      muted blocks of ``Label: value`` details (``Rate/Coupon``, ``Matures`` on bonds; ``Company``,
-      ``Description`` on non-public and other assets).
+    * ticker cell: ``--`` or a link whose text is the symbol, nothing else; asset cell: the name as
+      the cell's own text, then optional ``div.text-muted`` blocks of ``Label: value`` details
+      (``Rate/Coupon``, ``Matures`` on bonds; ``Company``, ``Description`` on non-public and other
+      assets). A ``<div>`` in the ticker cell, a link without text, or a ``<div>`` in the asset cell
+      that is not a detail block was not seen: the cell's text is kept as ``details["ticker_raw"]``
+      / ``details["asset_raw"]``, a warning is recorded, and no ticker is taken from such a ticker
+      cell. Any other element in these cells is read as part of the cell's text.
+    * asset types: ``Stock``, ``Municipal Security``, ``Other``, ``Corporate Bond``,
+      ``Non-Public Stock`` (``ASSET_TYPES_SEEN``). Any other label is classed by the documented
+      rule (``option`` when it contains that word, else ``other``) and recorded in ``warnings``.
     * an Exchange row prints two lines in both cells (given up, then received); ``asset_name`` joins
       them with " / " and ``details`` keeps ``tickers`` and ``assets`` line by line.
     * some Stock rows print ``--`` as ticker and put the symbol in front of the name
-      (``AAPL - Apple Inc. - Common Stock``). ``ticker`` stays None for those, because the ticker
-      column is empty; the symbol is offered as ``details["ticker_in_name"]``.
+      (``AAPL - Apple Inc. - Common Stock``); one names the asset by its symbol alone (``WBD``).
+      ``ticker`` stays None for those, because the ticker column is empty; the symbol is offered
+      as ``details["ticker_in_name"]``.
 
     Not seen in that sample, so untested against real pages: stock options, the amount brackets
     between $5,000,001 and $50,000,000, a report without rows, an exchange with two linked symbols
     (``ticker`` is None then, with a warning).
 
     Raises :class:`SenateError` when the page is not a PTR page (wrong title or heading, the
-    agreement page, a 404 page) or its table does not have the verified columns: a lapsed session
-    or a changed layout must never read as "a report with no transactions". Things that are merely
-    odd (an unknown owner, type or amount, a row with the wrong number of cells, a row count that
-    differs from the stated total) are recorded in ``warnings`` and the rest is still returned.
+    agreement page, a 404 page), arrived incomplete (no closing ``</html>``) or its table does not
+    have the verified columns: a lapsed session, a cut-off body or a changed layout must never read
+    as "a report with no transactions" or as shortened rows. Things that are merely odd (an
+    unknown owner, asset type, transaction type or amount, a row with the wrong number of cells, a
+    row count that differs from the stated total, a ticker or asset cell in markup that was not
+    seen, an empty asset name) are recorded in ``warnings`` and the rest is still returned.
     """
-    soup = _soup(html)
+    page = _decode(html)
+    soup = _soup(page)
     title, report_title = _text(soup.title), _text(soup.find("h1"))
     if title != PTR_TITLE or not report_title.startswith("Periodic Transaction Report"):
         raise SenateError(
             f"this is not an electronic PTR page (title {title!r}, heading {report_title!r}); nothing was parsed"
         )
+    _require_whole(page, "PTR")
     warnings: list[str] = []
     extra: dict[str, Any] = {"report_title": report_title, "report_date": None, "amendment": ref.amendment}
     label = _REPORT_LABEL.fullmatch(report_title)
@@ -623,7 +695,7 @@ def _read_rows(soup: BeautifulSoup, stated_total: int | None, warnings: list[str
 
 
 def _cell_lines(cell: Tag) -> tuple[list[str], list[Tag]]:
-    """A cell's own text split at ``<br>`` and its detail blocks (the ``<div>`` children)."""
+    """A cell's own text split at ``<br>``, and its ``<div>`` children, which are left out of it."""
     lines: list[list[str]] = [[]]
     blocks: list[Tag] = []
     for node in cell.children:
@@ -640,6 +712,16 @@ def _cell_lines(cell: Tag) -> tuple[list[str], list[Tag]]:
     while len(texts) > 1 and not texts[-1]:
         texts.pop()
     return texts, blocks
+
+
+def _is_detail_block(block: Tag) -> bool:
+    """True for the one detail markup seen in asset cells: ``<div class="text-muted">``."""
+    return block.name == "div" and "text-muted" in (block.get("class") or [])
+
+
+def _all_text(lines: list[str], blocks: list[Tag]) -> str:
+    """Every piece of text of a cell, lines first, then blocks, joined with " / "."""
+    return " / ".join(part for part in [*lines, *map(_text, blocks)] if part)
 
 
 def _detail_pairs(block: Tag) -> dict[str, str]:
@@ -675,32 +757,62 @@ def _read_row(cells: list[Tag], warnings: list[str]) -> PtrRow:
     if owner is None:
         warnings.append(f"{where}: unknown owner {owner_raw!r}")
 
-    ticker_lines, _ = _cell_lines(cells[3])
+    # The ticker cell holds "--", a link whose text is the symbol, or both on two lines; nothing else
+    # was seen. A <div> in it, or a link without text, may hide a symbol: no ticker is taken then.
+    ticker_lines, ticker_blocks = _cell_lines(cells[3])
     symbols = [clean_ticker(entry) for entry in ticker_lines]
     listed = [symbol for symbol in symbols if symbol]
     ticker = listed[0] if len(listed) == 1 else None
-    if len(listed) > 1:
+    unseen = [f"a <{block.name}> block" for block in ticker_blocks] + [
+        f"a link without text to {str(link.get('href') or '')[:120]!r}"
+        for link in cells[3].find_all("a")
+        if not _text(link)
+    ]
+    if unseen:
+        ticker = None
+        found_text = _all_text(ticker_lines, ticker_blocks)
+        if found_text:
+            details["ticker_raw"] = found_text
+        warnings.append(
+            f"{where}: the ticker cell holds markup not seen on 2026-12-13 ({'; '.join(unseen)}), so no ticker "
+            "was taken from it" + (f"; its text: {found_text!r}" if found_text else "")
+        )
+    elif len(listed) > 1:
         warnings.append(
             f"{where}: the ticker cell lists {len(listed)} symbols ({', '.join(listed)}); none was chosen"
         )
-    if any(
+    if not unseen and any(
         symbol is None and entry not in ("", NO_VALUE)
         for entry, symbol in zip(ticker_lines, symbols, strict=True)
     ):
         details["ticker_raw"] = " / ".join(ticker_lines)
         warnings.append(f"{where}: ticker text not understood: {details['ticker_raw']!r}")
 
+    # The asset cell holds the name as its own text, then optional div.text-muted detail blocks.
     asset_lines, blocks = _cell_lines(cells[4])
     asset_lines = [entry for entry in asset_lines if entry]
     asset_name = " / ".join(asset_lines)
     if len(asset_lines) > 1 or len(ticker_lines) > 1:
         details["tickers"], details["assets"] = symbols, asset_lines
     for block in blocks:
-        details.update(_detail_pairs(block))
+        if _is_detail_block(block):
+            details.update(_detail_pairs(block))
+    if not all(map(_is_detail_block, blocks)):
+        details["asset_raw"] = _all_text(asset_lines, blocks)
+        warnings.append(
+            f"{where}: the asset cell holds a block that is not a detail block (div.text-muted), which was "
+            f"not seen on 2026-12-13; the cell's text: {details['asset_raw']!r}"
+        )
+    if not asset_name:
+        warnings.append(f"{where}: the asset cell has no asset name")
 
     type_raw = _text(cells[5])
     kind = type_raw.lower()
     asset_type = ASSET_STOCK if kind == "stock" else ASSET_OPTION if "option" in kind else ASSET_OTHER
+    if type_raw not in ASSET_TYPES_SEEN:
+        warnings.append(
+            f"{where}: asset type {type_raw!r} was not seen on 2026-12-13; it was read as {asset_type!r}"
+        )
     tx_raw = _text(cells[6])
     tx_type = _TX_TYPES.get(tx_raw.lower())
     if tx_type is None:
@@ -712,9 +824,11 @@ def _read_row(cells: list[Tag], warnings: list[str]) -> PtrRow:
     comment = _text(cells[8])
 
     if ticker is None and asset_type in (ASSET_STOCK, ASSET_OPTION):
+        # "AAPL - Apple Inc. - Common Stock", or a name that is nothing but the symbol ("WBD")
         hint = _TICKER_IN_NAME.match(asset_name)
-        if hint and clean_ticker(hint.group(1)) == hint.group(1):
-            details["ticker_in_name"] = hint.group(1)
+        symbol = hint.group(1) if hint else asset_name
+        if symbol and clean_ticker(symbol) == symbol:
+            details["ticker_in_name"] = symbol
 
     return PtrRow(
         row=number,
@@ -744,12 +858,14 @@ def parse_paper_page(html: str | bytes, ref: ReportRef) -> PtrReport:
     ``paper=True``, no rows, the name and date of the search row, and the image URLs in ``extra``.
     The images themselves are not fetched.
 
-    Raises :class:`SenateError` when the page is not a scanned filing page.
+    Raises :class:`SenateError` when the page is not a scanned filing page or arrived incomplete.
     """
-    soup = _soup(html)
+    page = _decode(html)
+    soup = _soup(page)
     title = _text(soup.title)
     if title != PAPER_TITLE:
         raise SenateError(f"this is not a scanned filing page (title {title!r}); nothing was parsed")
+    _require_whole(page, "scanned filing")
     images = [
         urljoin(BASE_URL + "/", str(img["src"]))
         for img in soup.find_all("img", class_="filingImage", src=True)
@@ -834,7 +950,8 @@ class SenateEFD:
     * ``GET`` of a report page with ``Referer: <search page>``;
     * ``GET /search/`` without a Referer, only to get the ``csrftoken`` cookie set again.
 
-    Redirects are never followed, 302/403/404/429 come back to this class to be classified, and no
+    Redirects are never followed, every 3xx and 4xx answer comes back to this class to be
+    classified (so any 4xx that is not one of the site's known answers pauses the source), and no
     request is retried by the HTTP layer: a transport failure or a 5xx surfaces as
     :class:`insiderdesk.http.HTTPError` and the next poll tries again.
 
@@ -970,8 +1087,14 @@ class SenateEFD:
 
         The site ignores a date it cannot read and then returns every PTR since 2012, so the answer
         is checked: a row filed more than one day before ``since`` raises :class:`SenateError`, as
-        does a row without a readable date or a search that needs more than ``MAX_PAGES`` pages.
-        Rows of the day before ``since`` are passed on (the filter's time zone is unknown).
+        does a search that needs more than ``MAX_PAGES`` pages. Rows of the day before ``since``
+        are passed on (the filter's time zone is unknown).
+
+        A row whose date column cannot be read is no sign of an ignored filter. It is passed on
+        without a filing date (``parse_search`` has logged it; the report page carries its own
+        "Filed" stamp). For an original report the date in its link text, the filing day in UTC
+        and so never earlier than the Eastern one, still takes part in the check; an amendment's
+        link names the amended report's date, which says nothing about when the amendment was filed.
         """
         self._require_enabled()
         if isinstance(since, datetime):
@@ -997,11 +1120,14 @@ class SenateEFD:
             if rows and not refs:
                 raise SenateError(f"none of the {rows} rows of the eFD search answer could be read")
             for ref in refs:
-                filed = parse_date(ref.filing_date)
-                if filed is None or filed < earliest:
+                filed, said = parse_date(ref.filing_date), f"filed on {ref.filing_date}"
+                if filed is None and not ref.amendment:
+                    filed = parse_date(ref.extra.get("link_date"))
+                    said = f"dated {ref.extra.get('link_date')} in its link text (its date column cannot be read)"
+                if filed is not None and filed < earliest:
                     raise SenateError(
-                        f"the eFD search returned report {ref.report_id} filed on {ref.filing_date or 'an unreadable date'} "
-                        f"for a search from {since.isoformat()}: the date filter was not applied, so the answer is not used"
+                        f"the eFD search returned report {ref.report_id} {said} for a search from "
+                        f"{since.isoformat()}: the date filter was not applied, so the answer is not used"
                     )
                 found.setdefault(ref.report_id, ref)
             start += rows
@@ -1039,7 +1165,7 @@ class SenateEFD:
         referer: str | None = None,
         ajax: bool = False,
     ) -> Response:
-        """The one place a request leaves this module: redirects off, gate answers returned, no retries."""
+        """The one place a request leaves this module: redirects off, every 4xx returned, no retries."""
         self._restore_session()
         headers: dict[str, str] = {}
         if referer:
@@ -1055,7 +1181,7 @@ class SenateEFD:
             headers=headers or None,
             data=data,
             follow_redirects=False,
-            ok_statuses=_GATE_STATUSES,
+            ok_statuses=_CLASSIFIED_STATUSES,
             retries=0,
         )
 

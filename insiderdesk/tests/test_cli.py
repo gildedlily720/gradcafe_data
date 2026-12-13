@@ -373,3 +373,29 @@ def test_senate_agreement_says_when_a_pause_was_lifted(env, monkeypatch, capsys)
         router.get(SENATE_HOME).mock(return_value=httpx.Response(200, content=page))
         code, out = call(capsys, "senate-agreement")
     assert code == 0 and "Until this check" not in out and "on your behalf" in out
+
+
+def test_senate_agreement_shows_the_new_page_when_its_layout_changed(env, monkeypatch, capsys):
+    """A layout the desk does not know is never accepted, but the operator can still read the page."""
+    monkeypatch.setenv("SENATE_EFD_ACCEPT_AGREEMENT", "true")
+    page = (SENATE_FIXTURES / "home_agreement.html").read_bytes()
+    changed = page.replace(b"Get Access", b"Get Access - additional terms of use apply", 1)
+    assert changed != page
+    with respx.mock() as router:  # any request other than the one GET below would raise
+        home = router.get(SENATE_HOME).mock(return_value=httpx.Response(200, content=changed))
+        code, out = call(capsys, "senate-agreement")
+    assert code == 1 and [c.request.method for c in home.calls] == ["GET"]
+    assert "The Senate eFD agreement page has changed" in out
+    assert "additional terms of use apply" in out  # the page's own words are shown
+    assert "It shall be unlawful for any person to obtain or use a report" in out
+    assert "the Senate feed stays off until insiderdesk is updated" in out
+    assert "Nothing has been submitted." in out
+    assert "csrfmiddlewaretoken" not in out and "sessionid" not in out
+
+
+def test_console_output_never_carries_terminal_controls_or_direction_overrides(capsys):
+    cli.out("title\x1b]0;owned\x07 ‮0001$ \x9b2J end\tcol\nnext")
+    printed = capsys.readouterr().out
+    assert "\x1b" not in printed and "\x07" not in printed and "\x9b" not in printed
+    assert "‮" not in printed and printed.count("�") == 4
+    assert "\tcol\nnext" in printed  # tab and newline are layout, not controls

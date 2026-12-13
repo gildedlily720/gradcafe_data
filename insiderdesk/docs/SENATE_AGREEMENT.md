@@ -66,7 +66,11 @@ the lead sentence, the citation sentence, item 1, its four sub-items, item 2 and
 sentence. Each has every run of whitespace collapsed to one space and is trimmed; they are
 joined with a single line feed and encoded as UTF-8 (1,000 characters, 1,001 bytes: the section
 sign is the only character outside ASCII). The heading "Get Access", the list numbers and the
-`[checkbox]` marker are not part of it.
+`[checkbox]` marker are not part of it. insiderdesk checks the heading and the nesting of the
+lists (from which the numbers come) separately: it accepts only a card headed exactly "Get
+Access" whose list has the shape shown, two items with the four sub-items nested in the first.
+Any other heading or list shape counts as a change (point 4 below), even when the nine strings,
+and so the fingerprint, are the same.
 
 The code that computes it is `agreement_fingerprint` in `src/insiderdesk/sources/senate.py`. You
 can check the value without insiderdesk: save the text block above, from "You must agree" to its
@@ -104,10 +108,15 @@ fingerprint above. From then on insiderdesk acts for you:
    in a loop.
 4. If the text is not the one you accepted, it **stops**: nothing is submitted, the change is
    recorded, and the Senate feed switches itself off. This covers a text with another fingerprint
-   and also an agreement card that this version cannot read completely (for example a paragraph
-   added outside the parts the fingerprint covers). `insiderdesk senate-agreement` then shows the
-   new text and its fingerprint. The feed stays off until you have read the new text and set
-   `SENATE_EFD_AGREEMENT_SHA256` to that fingerprint.
+   and also an agreement card whose layout is not the one above, which this version does not
+   read (for example a paragraph added outside the parts the fingerprint covers, another
+   heading, or list items added, removed or moved to another level). For a new text,
+   `insiderdesk senate-agreement` shows it with its fingerprint, and the feed stays off until you
+   have read it and set `SENATE_EFD_AGREEMENT_SHA256` to that fingerprint. For a new layout, the
+   command says what no longer matches and prints the card's text as plain text (without the
+   page's numbering, so it is for reading, not a text you can accept), and the feed stays off
+   until the command can read the page again: after the site has gone back to the layout above,
+   or with a version of insiderdesk that reads the new layout.
 
 What it does not do:
 
@@ -115,8 +124,11 @@ What it does not do:
   report is requested. The only contact with the site is the read-only command
   `insiderdesk senate-agreement`, when you run it.
 - It never accepts a text other than the one whose fingerprint you set.
-- If the site refuses a request, it does not retry in a loop, does not disguise itself and does
-  not look for the data elsewhere. It pauses the feed for a day and reports the refusal.
+- If the site refuses a request, or gives any answer below status 500 that it was not seen to
+  give on 2026-12-13, insiderdesk does not retry in a loop, does not disguise itself and does not
+  look for the data elsewhere. It pauses the feed for a day and reports the refusal. A server
+  error (status 500 or above) or a lost connection only ends that poll; the next poll tries
+  again.
 
 Requests go out from the machine insiderdesk runs on, with the User-Agent configured in
 `INSIDERDESK_USER_AGENT`. The session cookie is kept in the local database (key

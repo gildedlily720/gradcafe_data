@@ -25,7 +25,7 @@ import respx
 
 from helpers import FIXTURES, no_sleep, run
 from insiderdesk.config import Settings
-from insiderdesk.http import Http
+from insiderdesk.http import Http, HTTPError
 from insiderdesk.models import SRC_SENATE
 from insiderdesk.sources import senate
 from insiderdesk.sources.ptr import ReportRef
@@ -175,13 +175,17 @@ def test_the_fixture_set_covers_every_value_seen_on_the_site():
     rows = [row for name in REPORT_FIXTURES for row in report(name).rows]
     assert {row.owner for row in rows} == {"self", "spouse", "joint", "child"}
     assert {row.tx_type for row in rows} == {"purchase", "sale_full", "sale_partial", "exchange"}
-    assert {row.asset_type_raw for row in rows} == {
-        "Stock",
-        "Municipal Security",
-        "Corporate Bond",
-        "Non-Public Stock",
-        "Other",
-    }
+    assert (
+        {row.asset_type_raw for row in rows}
+        == {
+            "Stock",
+            "Municipal Security",
+            "Corporate Bond",
+            "Non-Public Stock",
+            "Other",
+        }
+        == set(senate.ASSET_TYPES_SEEN)
+    )
     assert {row.amount_raw for row in rows} == {
         "$1,001 - $15,000",
         "$15,001 - $50,000",
@@ -408,14 +412,139 @@ def test_ticker_cells_nobody_has_seen_yet_are_not_guessed():
     assert len(unread.warnings) == 1 and "ticker text not understood" in unread.warnings[0]
 
 
-def test_asset_types_outside_the_sample_fall_back_safely():
-    """Made up: options were not in the sample. Raw text is kept, the class follows the documented rule."""
+@pytest.mark.parametrize(
+    ("label", "kind"), [("Stock Option", "option"), ("Cryptocurrency", "other"), ("Common Stock", "other")]
+)
+def test_asset_types_outside_the_sample_fall_back_safely_and_say_so(label: str, kind: str):
+    """Made up: none of these labels was in the sample. The raw text is kept, the class follows the
+    documented rule, and a warning says so: a renamed "Stock" would otherwise turn every stock row into
+    "other" without a trace, and CONGRESS RADAR drops "other" rows."""
     name = "ptr_one_row_stock_sale.html"
-    (option,) = report(name, edited(name, r"<td>Stock</td>", "<td>Stock Option</td>")).rows
-    assert (option.asset_type, option.asset_type_raw) == ("option", "Stock Option")
-    (crypto,) = report(name, edited(name, r"<td>Stock</td>", "<td>Cryptocurrency</td>")).rows
-    assert (crypto.asset_type, crypto.asset_type_raw) == ("other", "Cryptocurrency")
-    assert "ticker_in_name" not in crypto.details and option.details == {"ticker_in_name": "EA"}
+    odd = report(name, edited(name, r"<td>Stock</td>", f"<td>{label}</td>"))
+    (row,) = odd.rows
+    assert (row.asset_type, row.asset_type_raw) == (kind, label)
+    assert odd.warnings == [
+        f"row 1: asset type {label!r} was not seen on 2026-12-13; it was read as {kind!r}"
+    ]
+    assert row.details == ({"ticker_in_name": "EA"} if kind == "option" else {})
+
+
+TICKER_CELL = r"<td>\s*--\s*</td>(\s*<td>\s*EA - Electronic)"  # in ptr_one_row_stock_sale.html
+ASSET_CELL = r"(<td>)\s*EA - Electronic Arts Inc\s*(</td>)"
+YAHOO = "https://finance.yahoo.com/quote/MSFT"
+
+
+@pytest.mark.parametrize(
+    ("cell", "replacement", "expected_warning", "check"),
+    [
+        (
+            TICKER_CELL,
+            rf'<td><div><a href="{YAHOO}">MSFT</a></div></td>\1',
+            "the ticker cell holds markup not seen on 2026-12-13 (a <div> block), so no ticker was taken from it; "
+            "its text: 'MSFT'",
+            lambda row: row.ticker is None and row.details["ticker_raw"] == "MSFT",
+        ),
+        (
+            TICKER_CELL,
+            rf'<td><a href="{YAHOO}"></a></td>\1',
+            f"the ticker cell holds markup not seen on 2026-12-13 (a link without text to '{YAHOO}'), so no "
+            "ticker was taken from it",
+            lambda row: row.ticker is None and "ticker_raw" not in row.details,
+        ),
+        (
+            TICKER_CELL,
+            rf'<td>--<br/><a href="{YAHOO}"> </a></td>\1',
+            "(a link without text to",
+            lambda row: row.ticker is None,
+        ),
+        (
+            TICKER_CELL,
+            rf'<td><a href="{YAHOO}">MSFT</a><div class="text-muted">NASDAQ</div></td>\1',
+            "(a <div> block)",
+            lambda row: row.ticker is None and row.details["ticker_raw"] == "MSFT / NASDAQ",
+        ),
+        (
+            ASSET_CELL,
+            r"\1<div>EA - Electronic Arts Inc</div>\2",
+            "the asset cell holds a block that is not a detail block (div.text-muted), which was not seen on "
+            "2026-12-13; the cell's text: 'EA - Electronic Arts Inc'",
+            lambda row: row.asset_name == "" and row.details == {"asset_raw": "EA - Electronic Arts Inc"},
+        ),
+        (
+            ASSET_CELL,
+            r'\1EA - Electronic Arts Inc<div class="note"><em>Rate/Coupon:</em> 5%</div>\2',
+            "not a detail block (div.text-muted)",
+            lambda row: (
+                row.asset_name == "EA - Electronic Arts Inc"
+                and row.details["asset_raw"] == "EA - Electronic Arts Inc / Rate/Coupon: 5%"
+                and "rate_coupon" not in row.details
+            ),
+        ),
+        (ASSET_CELL, r"\1\2", "the asset cell has no asset name", lambda row: row.asset_name == ""),
+    ],
+)
+def test_ticker_and_asset_cells_in_markup_nobody_has_seen_are_never_dropped_silently(
+    cell, replacement, expected_warning, check
+):
+    """Made up from the one-row capture. On all 36 captured pages the ticker cell holds only "--" and links
+    with text, and the asset cell only its text and div.text-muted blocks. Text in any other markup is kept
+    in ``details`` with a warning; a ticker cell that may hide a symbol yields no ticker."""
+    name = "ptr_one_row_stock_sale.html"
+    odd = report(name, edited(name, cell, replacement))
+    (row,) = odd.rows
+    assert any(expected_warning in warning for warning in odd.warnings), odd.warnings
+    assert check(row), row
+
+
+@pytest.mark.parametrize(
+    ("asset_name", "asset_type", "hint"),
+    [
+        ("WBD", "Stock", "WBD"),
+        ("BRK.B", "Stock", "BRK.B"),
+        ("WBD", "Other", None),
+        ("Nestle ADR", "Stock", None),
+        ("Tesla", "Stock", None),
+        ("WBD Inc", "Stock", None),
+    ],
+)
+def test_a_stock_named_by_its_symbol_alone_offers_the_symbol_as_a_hint(asset_name, asset_type, hint):
+    """Captured report 8f97b859-75e2-4739-8392-d375744aea97 (not in the repository) has a Stock row whose
+    ticker cell is "--" and whose asset name is "WBD" and nothing else. Made up from the one-row capture
+    with that name. ``ticker`` stays None: the hint is not a ticker."""
+    name = "ptr_one_row_stock_sale.html"
+    page = edited(name, r"EA - Electronic Arts Inc(\s*</td>\s*<td>)Stock", rf"{asset_name}\1{asset_type}")
+    odd = report(name, page)
+    (row,) = odd.rows
+    assert (row.ticker, row.asset_name, row.asset_type_raw) == (None, asset_name, asset_type)
+    assert row.details.get("ticker_in_name") == hint
+    assert odd.warnings == []
+
+
+def test_a_page_cut_off_anywhere_is_never_read_as_a_shorter_report():
+    """Made up: a page cut inside the last cell still has nine cells and the stated row count, so the
+    shortened text would pass for the whole value. Any page without its closing </html> is refused."""
+    name = "ptr_one_row_stock_sale.html"
+    comment = "Sold in connection with the settlement of an estate account"
+    page = edited(name, r"<td>--</td>(\s*</tr>)", rf"<td>{comment}</td>\1")
+    assert report(name, page).rows[0].comment == comment
+    with pytest.raises(
+        SenateError, match="PTR page ends before its closing </html> tag: it arrived incomplete"
+    ):
+        report(name, page[: page.index("Sold in conn") + len("Sold in conn")])
+    for twentieth in range(1, 20):
+        with pytest.raises(SenateError):
+            report(name, page[: len(page) * twentieth // 20])
+
+    paper = raw("paper_scanned_4_pages.html").decode("utf-8")
+    with pytest.raises(SenateError, match="scanned filing page ends before"):
+        report("paper_scanned_4_pages.html", paper[: paper.index("Page 3 of 4")])
+
+    # The agreement page: cut inside the checkbox label, the text would read as a changed agreement and
+    # switch the feed off. It is a broken answer instead.
+    home = raw("home_agreement.html").decode("utf-8")
+    with pytest.raises(SenateError, match="agreement page ends before") as caught:
+        parse_agreement(home[: home.index("prohibitions on obtaining and use of financial disclosure")])
+    assert not isinstance(caught.value, AgreementChanged)
 
 
 # --- the agreement page -----------------------------------------------------------------------------
@@ -518,8 +647,25 @@ def test_parse_agreement_refuses_a_page_that_is_not_the_agreement_page(name: str
             "not the form verified",
         ),
         (r'<form action="" method="POST"', '<form action="" method="GET"', "not the form verified"),
-        # text the rule does cover: it parses, with another fingerprint
-        (r'<ol class="card__list">', '<ol class="card__list"><li>A new first item.</li>', None),
+        # words in the heading, which the fingerprint does not cover
+        (
+            r"</i>Get Access</h4>",
+            "</i>Get Access - additional terms of use apply</h4>",
+            "its heading reads 'Get Access - additional terms of use apply'",
+        ),
+        (r"</i>Get Access</h4>", "</i>Get access</h4>", "its heading reads"),
+        # the list nested another way: the fingerprint holds items and sub-items as one flat sequence
+        (r'<ol class="card__list">', '<ol class="card__list"><li>A new first item.</li>', "its list is not"),
+        (r"(</ol>\s*</li>\s*)<li>", r"<li>", "its list is not"),  # item 2 becomes sub-item 5
+        (r"(;</li>\s*)(<li>for any commercial)", r"\1</ol><ol>\2", "its list is not"),  # two nested lists
+        (r"<ol>(\s*<li>for any unlawful.*?other purpose\.</li>\s*)</ol>", r"<ul>\1</ul>", "its list is not"),
+        (
+            r"<li>(for determining or establishing )(the credit rating of any individual; or)</li>",
+            r"<li>\1<ol><li>\2</li></ol></li>",
+            "its list is not",
+        ),  # a third level: the same words, so the same flat sequence
+        # words the rule does cover, in the verified layout: it parses, with another fingerprint
+        (r"to obtain or use a report:", "to obtain, copy or use a report:", None),
     ],
 )
 def test_text_or_fields_outside_the_verified_layout_never_pass_as_the_accepted_agreement(
@@ -529,10 +675,41 @@ def test_text_or_fields_outside_the_verified_layout_never_pass_as_the_accepted_a
     page = edited("home_agreement.html", pattern, replacement)
     if refusal is None:
         changed = parse_agreement(page)
-        assert changed.sha256 != ACCEPTED_SHA256 and changed.text().count("\n1. A new first item.\n") == 1
+        assert changed.sha256 != ACCEPTED_SHA256
+        assert (
+            "\n1. It shall be unlawful for any person to obtain, copy or use a report:\n   1. "
+            in changed.text()
+        )
     else:
-        with pytest.raises(AgreementChanged, match=refusal):
+        with pytest.raises(AgreementChanged, match=re.escape(refusal)):
             parse_agreement(page)
+
+
+def _sub_item_4_moved_up() -> str:
+    """The captured card with sub-item 4 taken out of the nested list and made an item of its own."""
+    page = raw("home_agreement.html").decode("utf-8")
+    sub_item_4 = re.search(r"\s*<li>for use, directly or indirectly.*?</li>", page, flags=re.S).group(0)
+    moved, count = re.subn(
+        r"(</ol>\s*</li>)", lambda m: m.group(1) + sub_item_4, page.replace(sub_item_4, "", 1)
+    )
+    assert count == 1
+    return moved
+
+
+def test_the_flat_fingerprint_would_miss_a_re_nested_list_so_the_layout_is_checked():
+    """Made up: sub-item 4 moved up to the outer list. Same words in the same order, so the same
+    fingerprint, but the reader would now see the penalty as item 3 while it speaks of "paragraph (1)"."""
+    want = golden("home_agreement.html")["agreement"]
+    first, second = want["items"]
+    regrouped = [
+        {"text": first["text"], "subitems": first["subitems"][:3]},
+        {"text": first["subitems"][3], "subitems": []},
+        second,
+    ]
+    flat = senate.agreement_fingerprint(want["lead"], want["citation"], regrouped, want["checkbox_label"])
+    assert flat == ACCEPTED_SHA256  # what the fingerprint alone cannot tell apart
+    with pytest.raises(AgreementChanged, match="its list is not two items with four sub-items"):
+        parse_agreement(_sub_item_4_moved_up())
 
 
 def test_no_fixture_keeps_a_form_token_value():
@@ -576,6 +753,7 @@ HTML = {"Content-Type": "text/html; charset=utf-8"}
         ),
         (403, None, b"", "refused"),
         (429, {"Retry-After": "60"}, b"Too Many Requests", "refused"),
+        *((status, HTML, b"", "refused") for status in (400, 401, 405, 408, 410, 451)),
         (200, HTML, b"<html><head><title>Just a moment...</title></head><body></body></html>", "refused"),
         (200, HTML, b"", "refused"),
         (503, HTML, b"Service Unavailable", "refused"),
@@ -880,13 +1058,26 @@ def test_the_form_is_not_submitted_when_the_site_shows_another_text(
     assert store.kv_get(senate.KV_ACCEPTED)["sha256"] == new_sha256
 
 
+@pytest.mark.parametrize(
+    "new_page",
+    [
+        lambda: edited("home_agreement.html", r"(<hr>\s*<form )", r"<p>One more condition.</p>\1"),
+        lambda: edited(
+            "home_agreement.html",
+            r"</i>Get Access</h4>",
+            "</i>Get Access - additional terms of use apply</h4>",
+        ),
+        _sub_item_4_moved_up,
+    ],
+    ids=["paragraph added", "heading changed", "sub-item moved up"],
+)
 def test_an_agreement_page_with_a_new_layout_switches_the_feed_off(
-    site: FakeSite, opted_in: Settings, store: Store
+    site: FakeSite, opted_in: Settings, store: Store, new_page
 ):
-    """Made up: a paragraph added to the card. The fingerprint rule would not cover it, so nothing is accepted."""
-    site.home_page = edited(
-        "home_agreement.html", r"(<hr>\s*<form )", r"<p>One more condition.</p>\1"
-    ).encode()
+    """Made up: a paragraph added to the card, words added to its heading, or its list nested another way.
+    The fingerprint does not cover any of them (it stays the accepted one for the last two), so nothing is
+    accepted."""
+    site.home_page = new_page().encode()
 
     async def scenario(client: SenateEFD, http: Http):
         with pytest.raises(AgreementChanged, match="layout"):
@@ -894,9 +1085,10 @@ def test_an_agreement_page_with_a_new_layout_switches_the_feed_off(
         return client.enabled()
 
     on, why = drive(opted_in, store, scenario)
-    assert site.log == ["GET /search/home/"]
+    assert site.log == ["GET /search/home/"]  # read, not submitted
     assert on is False and "layout" in why and "`insiderdesk senate-agreement`" in why
     assert store.kv_get(senate.KV_CHANGED)["sha256"] is None
+    assert store.kv_get(senate.KV_ACCEPTED) is None and store.kv_get(senate.KV_SESSION) is None
 
 
 def test_a_lapsed_session_costs_exactly_one_new_handshake_and_one_retry(
@@ -1014,6 +1206,63 @@ def test_an_ignored_date_filter_is_noticed_instead_of_trusted(
     assert store.kv_get(senate.KV_PAUSED) is None
 
 
+def test_a_row_whose_date_column_cannot_be_read_is_passed_on_without_a_date(
+    site: FakeSite, opted_in: Settings, store: Store, caplog: pytest.LogCaptureFixture
+):
+    """Made up from the 30-day capture: one row's date column is empty. That says nothing about the date
+    filter, so the answer is used; the report is listed without a filing date and its page has the stamp."""
+    payload = json.loads(raw("search_30d_newest_first.json"))
+    payload["data"][3][4] = ""
+    site.search_pages = {0: json.dumps(payload).encode()}
+
+    async def scenario(client: SenateEFD, http: Http):
+        return await client.discover(SINCE)
+
+    refs = drive(opted_in, store, scenario)
+    wanted = golden("search_30d_newest_first.json")["refs"]
+    wanted[3]["filing_date"] = None
+    assert [dataclasses.asdict(ref) for ref in refs] == wanted
+    assert (
+        refs[3].report_id == "2c6aa6e3-1d8d-4ac5-a68a-f9b181eec9f1"
+        and refs[3].extra["link_date"] == "2026-12-03"
+    )
+    assert "its date column is not a date: ''" in caplog.text
+    assert site.log == [*HANDSHAKE, SEARCH] and store.kv_get(senate.KV_PAUSED) is None
+
+
+@pytest.mark.parametrize("amendment", [False, True])
+def test_without_a_date_column_the_link_date_of_an_original_report_still_shows_an_ignored_filter(
+    site: FakeSite, opted_in: Settings, store: Store, amendment: bool
+):
+    """Made up from the capture of the ignored filter: its oldest row (12/04, three days before the search)
+    loses its date column. The link text of an original report dates it too, so the ignored filter is still
+    noticed. An amendment's link text names the amended report's date, which proves nothing."""
+    payload = json.loads(raw("search_bad_date_filter_ignored.json"))
+    payload["recordsTotal"] = payload["recordsFiltered"] = 3
+    payload["data"][2][4] = ""
+    if amendment:
+        payload["data"][2][3] = payload["data"][2][3].replace("12/04/2026<", "12/04/2026 (Amendment 1)<")
+    site.search_pages = {0: json.dumps(payload).encode()}
+
+    async def scenario(client: SenateEFD, http: Http):
+        if not amendment:
+            with pytest.raises(SenateError, match="date filter was not applied") as caught:
+                await client.discover(date(2026, 12, 8))
+            return caught.value
+        return await client.discover(date(2026, 12, 8))
+
+    result = drive(opted_in, store, scenario)
+    if amendment:
+        assert [(ref.filing_date, ref.amendment) for ref in result] == [
+            ("2026-12-09", 0),
+            ("2026-12-07", 0),
+            (None, 1),
+        ]
+    else:
+        assert "79f071aa-f042-4d52-b525-8ebc5808d09c dated 2026-12-04 in its link text" in str(result)
+        assert "its date column cannot be read" in str(result)
+
+
 def test_a_search_that_never_ends_stops_at_the_page_cap(site: FakeSite, opted_in: Settings, store: Store):
     """Made up: every page claims 2,442 rows and no row is old enough to give the ignored filter away."""
     endless = raw("search_bad_date_filter_ignored.json")
@@ -1081,6 +1330,110 @@ def test_a_refusal_by_the_edge_stops_the_feed_without_a_retry(
     assert (again.status, again.request_id) == (status, REQUEST_ID)
     assert store.kv_get(senate.KV_PAUSED)["until"] == "2026-12-14T05:00:00Z"
     assert blocked == 0  # the pause is this source's own record; the shared HTTP layer is left alone
+
+
+@pytest.mark.parametrize("status", [400, 401, 405, 408, 410, 451])
+def test_every_other_4xx_is_a_refusal_as_well(site: FakeSite, opted_in: Settings, store: Store, status: int):
+    """Made up: statuses no capture holds. They must stop the feed for a day like an unknown 403 or a 429;
+    raised as a plain HTTP error instead, they would let the next poll, 15 minutes later, send again."""
+
+    async def scenario(client: SenateEFD, http: Http):
+        await client.discover(SINCE)
+        site.log.clear()
+        site.canned[SEARCH] = lambda: answer(status, b"Request refused")
+        with pytest.raises(SenateRefused) as caught:
+            await client.discover(SINCE)
+        assert site.log == [SEARCH]  # not retried
+        on, why = client.enabled()
+        assert on is False and f"(HTTP {status})" in why and REQUEST_ID in why
+        for call in (
+            client.discover(SINCE),
+            client.fetch(ref_for("ptr_exchange_row.html")),
+            client.accept_agreement(),
+        ):
+            with pytest.raises(SenateRefused):
+                await call
+        assert site.log == [SEARCH]  # nothing is sent during the pause
+        return caught.value, http.blocked_for(senate.DATA_URL)
+
+    error, blocked = drive(opted_in, store, scenario)
+    assert (error.status, error.request_id) == (status, REQUEST_ID)
+    pause = store.kv_get(senate.KV_PAUSED)
+    assert (pause["status"], pause["request_id"], pause["until"]) == (
+        status,
+        REQUEST_ID,
+        "2026-12-14T05:00:00Z",
+    )
+    assert blocked == 0
+
+
+REPORT_VIEW = "GET /search/view/ptr/5ecc9b5c-07c1-4ec1-bd4a-2db759eff299/"
+
+
+@pytest.mark.parametrize(
+    ("refused", "status", "sent"),
+    [
+        ("GET /search/home/", 451, ["GET /search/home/"]),
+        ("POST /search/home/", 400, HANDSHAKE),
+        ("GET /search/", 410, [*HANDSHAKE, SEARCH, SEARCH, "GET /search/"]),
+        (REPORT_VIEW, 401, [*HANDSHAKE, SEARCH, REPORT_VIEW]),
+        ("agreement()", 405, ["GET /search/home/"]),
+    ],
+)
+def test_a_4xx_on_any_kind_of_request_pauses_the_feed(
+    site: FakeSite, opted_in: Settings, store: Store, refused: str, status: int, sent: list[str]
+):
+    """Made up: the home page, the agreement form, the reload of the search page, a report page, and the
+    read-only check behind `insiderdesk senate-agreement`. Each refusal pauses; nothing follows it."""
+    site.reports["5ecc9b5c-07c1-4ec1-bd4a-2db759eff299"] = raw("ptr_exchange_row.html")
+
+    async def scenario(client: SenateEFD, http: Http):
+        if refused == "agreement()":
+            site.canned["GET /search/home/"] = lambda: answer(status)
+            call = client.agreement()
+        elif refused.endswith(" /search/home/"):
+            site.canned[refused] = lambda: answer(status)
+            call = client.discover(SINCE)
+        else:
+            await client.discover(SINCE)
+            site.canned[refused] = lambda: answer(status)
+            if refused == "GET /search/":
+                site.csrf = "CSRFSECRET0002"  # the next search fails the CSRF check, so the page is reloaded
+                call = client.discover(SINCE)
+            else:
+                call = client.fetch(ref_for("ptr_exchange_row.html"))
+        with pytest.raises(SenateRefused) as caught:
+            await call
+        with pytest.raises(SenateRefused):
+            await client.discover(SINCE)
+        return caught.value, client.enabled()
+
+    error, (on, why) = drive(opted_in, store, scenario)
+    assert site.log == sent  # the refused request was the last one
+    assert error.status == status and on is False and f"(HTTP {status})" in why
+    assert store.kv_get(senate.KV_PAUSED)["status"] == status
+    nothing_accepted = refused in ("GET /search/home/", "POST /search/home/", "agreement()")
+    assert (store.kv_get(senate.KV_ACCEPTED) is None) == nothing_accepted
+
+
+def test_a_5xx_ends_the_call_and_the_next_poll_tries_again(site: FakeSite, opted_in: Settings, store: Store):
+    """Made up: a server error is not a refusal. The call fails with the HTTP layer's error, nothing is
+    retried inside it, nothing is paused, and the next call sends the request again."""
+
+    async def scenario(client: SenateEFD, http: Http):
+        await client.discover(SINCE)
+        site.log.clear()
+        site.canned[SEARCH] = lambda: answer(503, b"Service Unavailable")
+        with pytest.raises(HTTPError) as caught:
+            await client.discover(SINCE)
+        assert site.log == [SEARCH]
+        del site.canned[SEARCH]
+        assert client.enabled() == (True, "")
+        return caught.value, await client.discover(SINCE), http.blocked_for(senate.DATA_URL)
+
+    error, refs, blocked = drive(opted_in, store, scenario)
+    assert error.status == 503 and not isinstance(error, SenateError) and len(refs) == 11
+    assert site.log == [SEARCH, SEARCH] and store.kv_get(senate.KV_PAUSED) is None and blocked == 0
 
 
 def test_a_refusal_before_any_session_exists_accepts_nothing(

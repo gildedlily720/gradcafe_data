@@ -10,9 +10,11 @@ import argparse
 import asyncio
 import json
 import logging
+import re
 import signal
 import socket
 import sys
+import textwrap
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -28,8 +30,15 @@ OK, FAIL, INFO = "ok  ", "FAIL", "--  "
 
 
 # --- small text helpers -----------------------------------------------------------------------------
+# What the console never receives from a record: control characters other than newline and tab, and
+# the bidirectional embedding, override and isolate controls (see briefing.UNSAFE_CHARS).
+_TERMINAL_UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
 def out(text: str = "") -> None:
-    print(text, flush=True)
+    """Print one block. Records carry outside text (names, titles, remarks, whole pages), so a control
+    character or a bidirectional override in it is printed as U+FFFD instead of reaching the terminal."""
+    print(_TERMINAL_UNSAFE.sub("\ufffd", str(text)), flush=True)
 
 
 def table(
@@ -870,7 +879,7 @@ def cmd_senate_agreement(args: argparse.Namespace) -> int:
 async def _senate_agreement(settings: Settings) -> int:
     """Print the agreement the Senate eFD site shows right now. Reads only; never submits it."""
     from .http import Http
-    from .sources.senate import SenateEFD
+    from .sources.senate import AgreementChanged, SenateEFD
     from .store import Store
 
     store = Store(settings.db_path)
@@ -880,6 +889,17 @@ async def _senate_agreement(settings: Settings) -> int:
         was_on, was_off_because = efd.enabled()
         agreement = await efd.agreement()
         is_on, off_because = efd.enabled()
+    except AgreementChanged as exc:
+        out(f"The Senate eFD agreement page has changed: {exc}")
+        if exc.page_text:
+            out("")
+            out("The agreement card now reads (plain text; the page's numbering is not shown):")
+            out(textwrap.fill(exc.page_text, width=100))
+        out("")
+        out("This version of insiderdesk accepts the agreement only in the layout verified on 2026-12-13,")
+        out("so the Senate feed stays off until insiderdesk is updated for the new page.")
+        out("Nothing has been submitted.")
+        return 1
     except Exception as exc:
         out(f"could not read the agreement page: {type(exc).__name__}: {exc}")
         return 1

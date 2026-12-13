@@ -100,10 +100,17 @@ Seen in pages but never requested (**OPEN** what they answer): `/search/print/pa
 | The base page template loads DataTables 1.10.15 from `cdn.datatables.net` and jQuery 3.7.1 | `home_agreement.html` lines 27 to 32 |
 | Response time from the recon machine: 0.10 to 0.66 s per request | request log |
 | `/` redirects (302) to `/search/home/` and sets a `messages` cookie, like `/search/` | exchange 14 |
-| **V2**: the same stack on all 52 responses of session 2: `Server: gunicorn`, `Strict-Transport-Security: max-age=31536000`, `x-content-type-options: nosniff`, `referrer-policy: same-origin`, `x-frame-options: DENY`, and an `X-Request-ID` | response headers of session 2 |
-| **V2**: `X-Akamai-Transformed: 0 - 0 -` is on exactly the pages that carry the injected script: the home page, the search form page and all 36 electronic report pages. It is absent on the 2 paper filing pages (which have no injected script), on the JSON answers and on the redirects | same |
-| **V2**: caching behind the agreement. The search form page, all 38 report pages and the 3 redirects carry no `Cache-Control`, `ETag`, `Last-Modified` or `Expires`. The 9 search answers carry `Cache-Control: max-age=0, no-cache, no-store, must-revalidate, private` and an `Expires` equal to their `Date` | same |
-| **V2**: session 2 sent no `Accept-Encoding` and every body came uncompressed. 48 responses had a `Content-Length`; 4 HTML pages (the search form page and 3 report pages) came with chunked transfer encoding instead | same |
+| **V2**: caching behind the agreement. The 9 search answers carry `Cache-Control: max-age=0, no-cache, no-store, must-revalidate, private`. The electronic report pages carry no `Cache-Control`, `ETag` or `Last-Modified` | notes of session 2 (not in the repository) |
+| **V2**: session 2 sent no `Accept-Encoding` header | the request headers listed in `MANIFEST.md` |
+
+Not recorded for session 2: its other response headers. Session 2 has no transcript in the
+repository, and its notes record only the caching headers above. So this file states nothing, as
+an observation of session 2, about `Server`, the security headers, `X-Request-ID`,
+`X-Akamai-Transformed`, `Expires`, `Content-Length` or chunked transfer, nor about any cookie
+beyond what section 3.2 states (the `sessionid` cookie and its attributes, and that
+`GET /search/` set `csrftoken` again). The session-1 rows above are the reference for all of
+these. What the bodies of session 2 do show: the CDN's injected script is on the search form page
+and on all 36 electronic report pages, and not on the 2 paper filing pages (section 7).
 
 HTTP timestamps are RFC 7231 GMT strings. The timestamps that belong to filings are in page
 content, not in headers: sections 5.5 and 6.5.
@@ -152,10 +159,22 @@ The left-hand column of the same page states the coverage of the site, also verb
 - Checkbox label: text of the `<label>` inside the form.
 - Collapse runs of whitespace to one space and trim. The source wraps item 2 over four lines.
 
-**DESIGN**: `parse_agreement` reads the card this way and nothing else. If the card holds any
-text outside these pieces, or the heading, the two paragraphs, the one list or the label are not
-all there, it raises `AgreementChanged` instead of returning a text: words the fingerprint would
-not cover must never be accepted unseen.
+**DESIGN**: `parse_agreement` reads the card this way and nothing else. It raises
+`AgreementChanged` instead of returning a text when:
+
+- the card holds any text outside these pieces;
+- the heading, the two paragraphs, the one list or the label are not all there;
+- the heading is not exactly `Get Access`;
+- the list does not have the shape above: two items, a nested `<ol>` of four sub-items in the
+  first, nothing nested in the second, no deeper level.
+
+The fingerprint (section 2.2) covers the nine strings but neither the heading nor the nesting,
+so both are checked here. Words the fingerprint would not cover must never be accepted unseen,
+and neither may the same words regrouped: with sub-item 4 moved up to an item of its own, the
+nine strings and the fingerprint stay the same, but item 2 would be shown as item 3. A change of
+wording within this layout parses and gives another fingerprint, which the operator can read and
+accept (section 2.3). A page that ends before its closing `</html>` tag raises `SenateError`
+instead: it arrived incomplete, which is not a change of the agreement.
 
 ### 2.2 Canonical text and its hash
 
@@ -223,8 +242,8 @@ Cookies set by this response:
 | `bm_s` | long opaque string | `Domain=.senate.gov; Path=/; Max-Age=2678400; Secure; HttpOnly` | Akamai bot manager. Re-set on most responses. |
 | `bm_so` | long opaque string | `Domain=.senate.gov; Path=/; Max-Age=86400; Secure` | Akamai bot manager. Set when the client sent no `bm_*` cookies (not on every such response). |
 
-**V2**: the first request of session 2 was this request again. The answer was again 12028 bytes
-and set `csrftoken` with the same attributes.
+**V2**: the first request of session 2 was this request again. The answer was again 12028 bytes.
+The attributes of the cookies it set were not recorded (section 1).
 
 **DESIGN**: `parse_agreement` also checks the form: it must post back to the home page and hold
 exactly the two fields above, the checkbox with the value `1`. Any other form raises
@@ -252,13 +271,13 @@ The answer:
 |---|---|
 | Status | `302` |
 | `Location` | `/search/` |
-| Body | empty (`Content-Length: 0`); `Connection: keep-alive` |
-| `Set-Cookie` | `sessionid=<85 characters>; HttpOnly; Path=/; SameSite=Strict; Secure`. No `Expires`, no `Max-Age`: a browser would drop it when it closes. `bm_s` was set again as well. |
+| Body | empty |
+| `Set-Cookie` | `sessionid=<85 characters>; HttpOnly; Path=/; SameSite=Strict; Secure`. No `Expires`, no `Max-Age`: a browser would drop it when it closes. The other headers of this answer were not recorded (section 1). |
 
 What followed in session 2:
 
 - `GET /search/` (all cookies, no `Referer`) answered `200` with the search form page of section
-  5.1 and set `csrftoken` again, with the attributes of section 3.1.
+  5.1 and set `csrftoken` again (its attributes were not recorded).
 - The 49 requests after that (9 searches, 38 report pages, 2 probes with an id that cannot exist)
   were all answered as an agreed session, up to 4.5 minutes after the submission.
 
@@ -347,9 +366,8 @@ The next `GET /search/home/` that sends it renders
 (`Max-Age=0`). Fixture: `home_agreement_gate_notice.html`, lines 172 to 173.
 
 **V2**: with the agreement accepted, the same two report URLs with the all-zero id answered `302`
-with `Location: /search/` instead, and without a `messages` cookie (section 6.6). The target of
-the redirect therefore tells "agreement not in effect" (`/search/home/`) from "no such report"
-(`/search/`).
+with `Location: /search/` instead (section 6.6). The target of the redirect therefore tells
+"agreement not in effect" (`/search/home/`) from "no such report" (`/search/`).
 
 **OPEN**: whether a session that has **lapsed** produces exactly the answers of this table. A
 session was created in session 2, but none was ever seen to lapse. **DESIGN**: the client reads
@@ -372,18 +390,22 @@ transactions".
 | 403 with `CSRF verification failed` in the body | **V1** | `csrf_failed` | load `GET /search/` once (**V2**: it sets `csrftoken` again), then the request once more. A second failure drops the stored session and raises `SenateError` |
 | 404 (the page titled `eFD: Page Not Found`) | **V1** | `not_found` | raise `SenateNotFound`; no retry |
 | 200 with a JSON content type; 200 HTML titled `eFD: ...` other than the home page | **V2** | `ok` | parse. The parsers check again that the page is the kind that was asked for (sections 5.6, 6.8) |
-| any other 403, any 429, a 200 that is not an eFD page (a challenge page), a redirect to any other place, any other status | never seen. **OPEN**: what this site's edge sends when it refuses | `refused` | raise `SenateRefused`, write the pause record, send nothing for 24 hours, log the `X-Request-ID`. No retry, no change of identity |
+| any other 403, any 429, any other 4xx (400, 401, 405, 410, 451, ...), a 200 that is not an eFD page (a challenge page), a redirect to any other place, any other status below 500 | never seen. **OPEN**: what this site's edge sends when it refuses | `refused` | raise `SenateRefused`, write the pause record, send nothing for 24 hours, log the `X-Request-ID`. No retry, no change of identity |
 
 Notes:
 
 - Two of the 403 bodies are ordinary application answers, not refusals. Tell them apart by body
   before applying any "back off on 403" rule. **DESIGN**: the client asks the shared HTTP layer to
-  hand back 302, 403, 404 and 429 untouched, so that layer's own cool-down for 403 and 429 is
-  not triggered by an application answer; a test checks that `http.blocked_for(url)` stays 0.
+  hand back every 4xx untouched (a 3xx comes back anyway, because redirects are not followed).
+  So every answer below 500 reaches `classify`, any 4xx that is not one of the known answers
+  pauses the source like a 403, and the HTTP layer's own cool-down for 403 and 429 is not
+  triggered by an application answer. Tests check that `http.blocked_for(url)` stays 0, that
+  400, 401, 405, 408, 410 and 451 pause the source, and that a 4xx does so on every kind of
+  request (home page, agreement form, search page, search, report page).
 - A `200` from the data endpoint that is an eFD page instead of JSON is `ok` for `classify` and is
   then rejected by the search code (`SenateError`, nothing parsed). Not seen.
 - A 5xx or a transport failure does not reach this table: the HTTP layer raises `HTTPError`,
-  nothing is retried inside the call, and the next poll tries again.
+  nothing is retried inside the call, the source is not paused, and the next poll tries again.
 - The 24-hour pause (record `senate_efd_paused`) ends by itself, or earlier when
   `insiderdesk senate-agreement` gets a normal answer from the home page.
 
@@ -391,8 +413,8 @@ Notes:
 
 ### 5.1 The search form page
 
-`GET /search/` with an agreed session: `200`, `text/html; charset=utf-8`, 57,719 bytes, title
-`eFD: Find Reports`, sets `csrftoken`, no caching headers. Fixture: `search_form_page.html`.
+`GET /search/` with an agreed session: `200`, an HTML page of 57,719 bytes titled
+`eFD: Find Reports`; it sets `csrftoken` again. Fixture: `search_form_page.html`.
 
 The form is `form#searchForm` (`method="POST"`, `action=""`). Its inputs:
 
@@ -476,8 +498,8 @@ The date filter:
 ### 5.3 Answer
 
 `200`, `Content-Type: application/json`,
-`Cache-Control: max-age=0, no-cache, no-store, must-revalidate, private`, an `Expires` equal to
-the `Date`. The body, here for the 30-day search (fixture `search_30d_newest_first.json`):
+`Cache-Control: max-age=0, no-cache, no-store, must-revalidate, private`. The body, here for the
+30-day search (fixture `search_30d_newest_first.json`):
 
 ```json
 {"draw": 0, "recordsTotal": 11, "recordsFiltered": 11, "data": [["Rick", "Scott", "Scott, Rick (Senator)", "<a href=\"/search/view/ptr/5bd12135-e879-4644-b658-8b2732c1ea80/\" target=\"_blank\">Periodic Transaction Report for 12/09/2026</a>", "12/09/2026"], ...], "result": "ok"}
@@ -555,14 +577,19 @@ It refuses to use an answer (`SenateError`) when:
 - the content type is not JSON, or the body is not `{"result": "ok", "data": [...]}` with an
   integer `recordsTotal`;
 - a page has rows but none of them can be read;
-- a row was filed more than one day before `since`, or its date cannot be read. That is the sign
-  of the ignored date filter. One day of slack is allowed because the filter's time zone is
-  unknown;
+- a row was filed more than one day before `since`. That is the sign of the ignored date filter.
+  One day of slack is allowed because the filter's time zone is unknown. When the date column of
+  an original report cannot be read, the date in its link text is checked instead: it is the UTC
+  day of filing, never earlier than the Eastern day of column 4 (section 5.5). The link date of
+  an amendment names the amended report and is not checked;
 - the search does not end within 30 pages (a 12-month search needs 2), or a page comes back
   empty before `recordsTotal` is reached.
 
 A single row that is not five strings, whose link does not point at a report route of this host,
 or whose link text is not a PTR label, is skipped and logged as a warning. It is never guessed.
+A row whose date column cannot be read is passed on with a warning and without `filing_date`;
+its link date stays in `extra["link_date"]`, and an electronic report's page carries its own
+"Filed" stamp. One unreadable cell does not stop the feed.
 
 Names are cleaned only of surrounding whitespace and of a trailing comma (`Moran,  ` becomes
 `Moran`). The raw strings are kept in `extra["raw_first"]` and `extra["raw_last"]`, the office
@@ -589,9 +616,9 @@ Referer: https://efdsearch.senate.gov/search/
 Cookie: csrftoken=...; 33a5c6d97f299a223cb6fc3925909ef7=...; sessionid=...; bm_s=...; bm_so=...
 ```
 
-`200`, `text/html; charset=utf-8`, 12,690 to 73,708 bytes (36 pages). No `Cache-Control`, `ETag`,
-`Last-Modified` or `Expires` on any of them, so there is nothing to send a conditional request
-against. All 38 report requests sent the `Referer` above; whether it is needed is **OPEN**.
+`200`, `text/html; charset=utf-8`, 12,690 to 73,708 bytes (36 pages). No `Cache-Control`, `ETag`
+or `Last-Modified` on any of them, so there is nothing to send a conditional request against.
+All 38 report requests sent the `Referer` above; whether it is needed is **OPEN**.
 
 ### 6.2 Structure of an electronic report page
 
@@ -653,7 +680,9 @@ Tickers and asset types:
   also occur. Nothing on the page says whether a symbol is a valid exchange symbol.
 - 11 of the 85 `Stock` rows have nothing but `--` in the ticker cell. 4 of them carry the symbol
   in front of the asset name instead (`AAPL - Apple Inc. - Common Stock`, `EA - Electronic Arts
-  Inc`). The other 7 have no symbol anywhere.
+  Inc`). 1 is named by its symbol alone: its asset name is `WBD` (a capture that is not in the
+  repository). The other 6 have no symbol anywhere: 4 rows of one structured note, `Nestle ADR`
+  and `Otis Worldwide Corporation Common Stock`.
 
 ### 6.4 The exchange row
 
@@ -696,10 +725,10 @@ database (`America/New_York`), precision `minute`: `Filed 12/02/2026 @ 11:32 PM`
 ### 6.6 A report id that does not exist
 
 With the agreed session, `GET /search/view/ptr/00000000-0000-0000-0000-000000000000/` and the
-same id on the paper route both answered `302` with `Location: /search/`, an empty body and no
-`messages` cookie. Without the agreement the same URLs redirect to `/search/home/` (section 4),
-and so does an id that is not a uuid at all (`/search/view/ptr/not-a-uuid/`, **V1**): the gate
-answers before the id is looked at.
+same id on the paper route both answered `302` with `Location: /search/` and an empty body.
+Without the agreement the same URLs redirect to `/search/home/` (section 4), and so does an id
+that is not a uuid at all (`/search/view/ptr/not-a-uuid/`, **V1**): the gate answers before the
+id is looked at.
 
 **DESIGN**: `fetch` raises `SenateNotFound` for the `302` to `/search/` and does not retry. It
 only ever requests `https://efdsearch.senate.gov/search/view/ptr/<uuid>/` or the same under
@@ -723,7 +752,7 @@ answer the same way.
   `/search/print/paper/<uuid>/`.
 - No filer name, no "Filed" stamp, no table: nothing on the page can be read as a transaction.
   The filer and the filing day are known only from the search row.
-- Neither page carries the injected script tag or the `X-Akamai-Transformed` header.
+- Neither page carries the injected script tag.
 
 The search rows of paper filings look different too: `["RICHARD ", "BLUMENTHAL", "Senator",
 ...]`, an upper-case name with a trailing space and an office string without a name. All 10 paper
@@ -747,10 +776,10 @@ whom. Neither was requested.
 | `row` | `#` | kept as text |
 | `tx_date` | Transaction Date | `YYYY-MM-DD` |
 | `owner`, `owner_raw` | Owner | `self`, `spouse`, `joint`, `child` |
-| `ticker` | Ticker | the linked symbol, upper case, as printed. `None` for `--` |
+| `ticker` | Ticker | the linked symbol, upper case, as printed. `None` for `--`, and for a cell in markup that was not seen (with a warning) |
 | `asset_name` | Asset Name | the cell's own text |
-| `details` | detail blocks | keys `rate_coupon`, `matures`, `company`, `description`; `ticker_in_name` when a stock row has no linked symbol but its name starts with one (`AAPL - ...`) |
-| `asset_type`, `asset_type_raw` | Asset Type | `Stock` is `stock`; a type that contains "option" would be `option` (not seen); every other type is `other`. The site's own word is kept in `asset_type_raw` |
+| `details` | detail blocks | keys `rate_coupon`, `matures`, `company`, `description`; `ticker_in_name` when a stock row has no linked symbol but its name starts with one (`AAPL - ...`) or is one (`WBD`); `ticker_raw` and `asset_raw` with the text of a cell that was not understood |
+| `asset_type`, `asset_type_raw` | Asset Type | `Stock` is `stock`; a type that contains "option" would be `option` (not seen); every other type is `other`. The site's own word is kept in `asset_type_raw`. A type other than the five of section 6.3 also gives a warning |
 | `tx_type`, `tx_type_raw` | Type | `purchase`, `sale_full`, `sale_partial`, `exchange` |
 | `amount_min`, `amount_max`, `amount_raw` | Amount | `$15,001 - $50,000` is 15001 and 50000; `Over $50,000,000` is 50000001 and no maximum |
 | `comment` | Comment | `None` for `--` |
@@ -761,16 +790,27 @@ separately, because the filer did not put it in the column and nothing confirms 
 What the parser refuses, and what it only notes:
 
 - It raises `SenateError`, and returns nothing, when the page is not an electronic report page
-  (another title or heading, the agreement page, the 404 page, the search page) or when there is
-  not exactly one table with the nine header cells above. A lapsed session or a changed layout
-  must never read as "a report with no transactions".
-- It records a warning and still returns the rest for: an owner, type or amount it does not
-  know, a date it cannot read, a row with another number of cells (skipped), a row count that
-  differs from the stated total, a heading or stamp it cannot read, a ticker cell with text that
-  is neither `--` nor a symbol.
-- An asset type it has not seen produces no warning. It becomes `other` with the site's word in
-  `asset_type_raw`. An amount bracket it has not seen parses like the others if it has the form
-  `$A - $B` or `Over $A`.
+  (another title or heading, the agreement page, the 404 page, the search page), when there is
+  not exactly one table with the nine header cells above, or when the page ends before its
+  closing `</html>` tag. A lapsed session or a changed layout must never read as "a report with
+  no transactions", and a body cut off inside the last cell, which still has nine cells and the
+  stated number of rows, must never read as a shorter value. The paper filing page and the
+  agreement page are checked for their closing tag in the same way.
+- It records a warning and still returns the rest for: an owner, transaction type or amount it
+  does not know, an asset type other than the five of section 6.3, a date it cannot read, a row
+  with another number of cells (skipped), a row count that differs from the stated total, a
+  heading or stamp it cannot read, a ticker cell with text that is neither `--` nor a symbol,
+  and an asset cell without a name.
+- Markup the sample did not have in the ticker and asset cells is never dropped silently. A
+  ticker cell that holds a `<div>` or a link without text gives no ticker, because a symbol may
+  be hidden in it; the warning names what was found, and the cell's text is kept in
+  `details["ticker_raw"]`. An asset cell that holds a `<div>` other than `div.text-muted` keeps
+  its whole text in `details["asset_raw"]`, with a warning; only `div.text-muted` blocks are
+  read as details. Any other element in either cell is read as part of the cell's text.
+- An asset type it has not seen still gets a type by the rule of the table above, so a label
+  that only resembles a known one (`Common Stock`) becomes `other`, not `stock`; the warning
+  says so. An amount bracket it has not seen parses like the others, without a warning, if it
+  has the form `$A - $B` or `Over $A`.
 
 Over the whole sample (36 electronic pages, 2 paper pages, 9 search answers) the parsers
 produced no warning.
@@ -779,7 +819,7 @@ produced no warning.
 
 - Asset types other than the five of section 6.3: no stock option, no cryptocurrency, no fund
   type of its own. For an option, nothing is known about how strike, expiry or the underlying
-  symbol are printed.
+  symbol are printed. The parser records a warning for each such row (section 6.8).
 - The amount brackets between `$1,000,001 - $5,000,000` and `Over $50,000,000`. From the form's
   other brackets they would be `$5,000,001 - $25,000,000` and `$25,000,001 - $50,000,000`; that
   wording was not seen.
@@ -813,7 +853,7 @@ Verified (V2):
   whole session (so the `bm_*` cookies were returned every time) and no JavaScript. Within a run
   of requests they were 1 to 2 s apart; the 38 report pages took 59 s. All 52 were answered by
   the application: 49 x 200 and 3 x 302 (the agreement submission and the two probes with an id
-  that cannot exist). No challenge page, no CAPTCHA, no 429, no `Retry-After`, no edge refusal.
+  that cannot exist). No challenge page, no CAPTCHA, no 429, no edge refusal.
 - The injected script is on the search form page and on all 36 electronic report pages as well.
   Its path there is `/Xt2zhCNdY4wM9si-UQ/rhLuQr3f/TVwBGXI5AQ/Di/0WOVdWbBV6AQ?v=<uuid>`: the last
   two segments differ from session 1.
@@ -951,16 +991,17 @@ are filed long after the trades (section 5.5).
 | Measure | Days |
 |---|---|
 | minimum | 1 |
-| 10th percentile | 13.7 |
+| 10th percentile | 13 |
 | median | 28 |
 | mean | 31.8 |
 | 90th percentile | 43 |
 | maximum | 465 |
 
-113 of the 158 rows were filed within 30 days of the trade and 155 within 45 days. The 3 rows
-filed later took 157, 208 and 465 days. The 36 pages are not a random sample: they are the most
-recent filings plus pages picked for their variety, so these figures describe the sample and are
-an estimate for the feed.
+Percentiles are by nearest rank; with linear interpolation the 10th percentile would be 13.7 and
+the 90th still 43. 113 of the 158 rows were filed within 30 days of the trade and 155 within 45
+days. The 3 rows filed later took 157, 208 and 465 days. The 36 pages are not a random sample:
+they are the most recent filings plus pages picked for their variety, so these figures describe
+the sample and are an estimate for the feed.
 
 What the 193 rows hold for a tool that follows stock trades: 74 rows are typed `Stock` and have a
 linked symbol (38 %). 20 of those are purchases. 30 of the 74 are in a bracket of $15,001 or
@@ -998,6 +1039,7 @@ Found in session 2 (**V2**):
 | Courtesy titles other than `The Honorable` | `ptr_courtesy_title_mrs.html`, `ptr_courtesy_title_ms.html`, `ptr_filed_stamp_without_minutes.html` |
 | An exchange: two lines in the ticker cell and in the asset cell | `ptr_exchange_row.html` |
 | A stock row whose ticker cell is `--` while the name starts with the symbol | `ptr_ticker_inside_asset_name.html`, `ptr_one_row_stock_sale.html` |
+| A stock row named by its symbol alone (`WBD`), with `--` in the ticker cell | not in the repository; `tests/test_senate.py` builds the row from a fixture |
 | Stock rows without a symbol anywhere | `ptr_filed_late_evening_utc_next_day.html`, `ptr_amendment_2.html` |
 | Exchange-traded funds typed `Stock`; Treasury bills typed `Other` without a detail block | `ptr_treasury_bills_and_bond_etfs.html` |
 | Bond rows with coupon and maturity; owner `Child` | `ptr_municipal_bonds_self_and_spouse.html`, `ptr_corporate_bonds_child_owner.html` |
@@ -1009,7 +1051,6 @@ Found in session 2 (**V2**):
 | A paper filing: images only | `paper_scanned_4_pages.html` |
 | A report id that does not exist: 302 to `/search/` | no body to store; replayed in `tests/test_senate.py` |
 | An eFD page that is neither a report nor the agreement | `search_form_page.html` |
-| Some HTML pages arrive chunked, without `Content-Length` | section 1 |
 
 ## 11. Runbook: what was run on 2026-12-13 and what remains
 
@@ -1064,9 +1105,10 @@ What remains, in the order that settles the most:
    client stops by itself at the first refusal; do not restart it to see what happens next.
 5. **Asset types and amount brackets not seen.** They show up in stored rows before they show up
    anywhere else: list the distinct `asset_type_raw` and `amount_raw` values of stored Senate rows
-   and compare with section 6.3. For each new value, save the page as a fixture, write its golden
-   file from the raw HTML and extend the test that lists the value sets. An option row needs a
-   decision on how its terms go into `details`.
+   and compare with section 6.3. An unseen asset type also leaves a warning on its report. For
+   each new value, save the page as a fixture, write its golden file from the raw HTML and extend
+   the test that lists the value sets (`ASSET_TYPES_SEEN` in `senate.py` as well, for a new asset
+   type). An option row needs a decision on how its terms go into `details`.
 6. **Smaller points**, when a session is open anyway: the two invalid agreement submissions; one
    search per other report type and filer type; one report together with its amendment (to see
    whether the amendment repeats the rows); the same first page twice some minutes apart.
@@ -1079,8 +1121,8 @@ The four that matter for running the feed:
 |---|---|---|
 | 1. Session lifetime | How long `sessionid` lasts, idle and absolute. Whether a lapsed session answers exactly as in section 4. What the home page answers to a session, agreed or lapsed | Does not predict expiry. Keeps the session until the site answers as in section 4, then makes one handshake and one retry. If the site asks for the agreement again right after one, it pauses for 24 hours instead of submitting again |
 | 2. Time zone of the date filter | Whether `submitted_start_date` is read in US Eastern time, in UTC or otherwise | `discover` accepts rows filed up to one day before `since` and refuses older ones. Callers ask from a few days back and identify reports by id |
-| 3. Sustained polling | Any rate limit; what the edge does with a client that returns for days; what a refusal looks like | 2 s between requests, 900 s between polls by default. Any answer that is not one of the known ones counts as a refusal: one day of silence, no retry, no disguise |
-| 4. Asset types and amount brackets not in the sample | The labels of other asset types (options, cryptocurrency and whatever else the form offers); how an option's terms are printed; the wording of the brackets between $5,000,001 and $50,000,000 | An unseen asset type becomes `other`, or `option` if its label contains that word, with the site's label kept. An unseen bracket of the usual form parses by the same rule; anything else gives no amount and a warning. No test covers these against a real page |
+| 3. Sustained polling | Any rate limit; what the edge does with a client that returns for days; what a refusal looks like | 2 s between requests, 900 s between polls by default. Any answer below 500 that is not one of the known ones, any 4xx included, counts as a refusal: one day of silence, no retry, no disguise. A 5xx or a transport failure only ends the call |
+| 4. Asset types and amount brackets not in the sample | The labels of other asset types (options, cryptocurrency and whatever else the form offers); how an option's terms are printed; the wording of the brackets between $5,000,001 and $50,000,000 | An unseen asset type becomes `other`, or `option` if its label contains that word, with the site's label kept and a warning on the report. An unseen bracket of the usual form parses by the same rule; anything else gives no amount and a warning. No test covers these against a real page |
 
 Smaller open points:
 

@@ -210,3 +210,12 @@ def test_small_helpers():
     assert duration(None) == "n/a" and duration(59.6) == "1m 00s" and duration(42) == "42s"
     assert short_address(None) == "?" and short_address("0xabc") == "0xabc"
     assert short_address("0x" + "ab" * 20) == "0xabab...abab"
+
+
+def test_outside_text_cannot_reverse_the_line_or_reach_the_terminal():
+    """A right-to-left override in a market title would show the amount after it reversed."""
+    hostile = "Will it rain\u202e?\u2066 \x1b[31mred\x1b[0m\nsecond line\x85\x00"
+    cleaned = esc(hostile)
+    assert not any(ch in cleaned for ch in "\u202e\u2066\x1b\n\x85\x00")
+    assert "Will it rain" in cleaned and "red" in cleaned and "second line" in cleaned
+    assert "\n" not in cleaned  # one brief line stays one line

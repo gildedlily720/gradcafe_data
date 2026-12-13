@@ -17,18 +17,25 @@ MAX_LINE = 330
 MAX_BRIEF = 1900  # Discord rejects message content over 2000 characters
 _MD_SPECIAL = re.compile(r"([\\*_~`|<\[\]])")
 ZWSP = "\u200b"  # zero-width space: breaks a mention or an auto-link without changing how the text reads
+# Never carried from outside text into a brief, the console or the terminal: C0 and C1 control characters
+# (an escape sequence could restyle or rewrite the reader's terminal) and the Unicode bidirectional
+# embedding, override and isolate controls (a right-to-left override inside a market title would make
+# everything after it on the line, the amount included, display reversed).
+UNSAFE_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
 
 def esc(text: Any) -> str:
     """Neutralise Discord markup in text that came from a filing or a market title.
 
     Outside text must not be able to format the message, ping anyone, or plant a clickable link:
-    markdown characters and ``<`` (mentions, channels, custom emoji, timestamps) are escaped, and
-    ``@`` and ``://`` are split with a zero-width space.
+    markdown characters and ``<`` (mentions, channels, custom emoji, timestamps) are escaped,
+    ``@`` and ``://`` are split with a zero-width space, and control and bidirectional-override
+    characters (:data:`UNSAFE_CHARS`, newlines included) become spaces.
     """
     value = "" if text is None else str(text)
+    value = UNSAFE_CHARS.sub(" ", value)
     value = value.replace(ZWSP, "").replace("@", "@" + ZWSP).replace("://", ":" + ZWSP + "//")
-    return _MD_SPECIAL.sub(r"\\\1", value).replace("\n", " ").strip()
+    return _MD_SPECIAL.sub(r"\\\1", value).strip()
 
 
 def usd(value: float | None, *, cents: bool = False) -> str:
