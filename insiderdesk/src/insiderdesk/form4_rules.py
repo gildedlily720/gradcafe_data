@@ -865,30 +865,30 @@ def _filing_day(ctx: Form4Context) -> date | None:
     return filed
 
 
-def _business_days_to_file(tx_date: str | None, filed: date | None) -> int | None:
-    """Business days from one transaction to the filing day, or None when either date is unknown
-    or the transaction is dated after the filing (the dates contradict each other)."""
-    traded = parse_date(tx_date)
-    if traded is None or filed is None or traded > filed:
-        return None
-    return business_days_between(traded, filed)
+def _timeliness(kept: list[Form4Row], ctx: Form4Context) -> tuple[int | None, bool | None, str | None]:
+    """``(business days, late, counted from)``: the business days from the earliest judged purchase
+    to the filing day, whether the filing was late, and that purchase's date.
 
-
-def _timeliness(kept: list[Form4Row], ctx: Form4Context) -> tuple[int | None, bool | None]:
-    """Business days from the earliest kept purchase to the filing day, and whether the filing was
-    late. Section 16(a) gives every transaction its own two business days, so one late purchase
-    makes the filing late however recent the others are. Timely needs every kept purchase dated,
-    on or before the filing day and within the limit, and no "L" (late) mark from the filer: the
-    mark alone never makes a filing late, but it does stop a timely verdict. Otherwise None."""
+    Section 16(a) gives every transaction its own two business days, so one late purchase makes the
+    filing late however recent the others are; the lag only grows with age, so the earliest one
+    decides and the days are counted once. A row the filer marked "E" (reported early: a transaction
+    that could have been reported later, such as a small acquisition Rule 16a-6 lets wait) is not
+    judged. Timely needs every judged purchase dated, on or before the filing day and within the
+    limit, and no "L" (late) mark from the filer: the mark alone never makes a filing late, but it
+    does stop a timely verdict. A purchase dated after the filing day contradicts it and is not
+    counted from. With nothing to count from, all three are None."""
     filed = _filing_day(ctx)
-    lags = [_business_days_to_file(row.tx_date, filed) for row in kept]
-    known = [lag for lag in lags if lag is not None]
-    days = max(known, default=None)  # the earliest purchase that is not dated after the filing
-    if days is not None and days > LATE_AFTER_BUSINESS_DAYS:
-        return days, True
-    if known and len(known) == len(lags) and not any(row.timeliness == "L" for row in kept):
-        return days, False
-    return days, None
+    judged = [row for row in kept if row.timeliness != "E"]
+    dates = [parse_date(row.tx_date) for row in judged]
+    usable = [day for day in dates if day is not None and filed is not None and day <= filed]
+    if filed is None or not usable:
+        return None, None, None
+    first = min(usable)
+    days = business_days_between(first, filed)
+    if days > LATE_AFTER_BUSINESS_DAYS:
+        return days, True, first.isoformat()
+    timely = len(usable) == len(judged) and not any(row.timeliness == "L" for row in judged)
+    return days, (False if timely else None), first.isoformat()
 
 
 def _form_type(doc: Form4Doc, ctx: Form4Context) -> str:
@@ -1007,7 +1007,7 @@ def evaluate(doc: Form4Doc, ctx: Form4Context, *, min_usd: float) -> Evaluation:
     dates = sorted(row.tx_date for row in kept if row.tx_date)
     last_date = dates[-1] if dates else None
     shares_after, increase_pct, new_position = _holding_change(doc, kept)
-    days_to_file, late = _timeliness(kept, ctx)
+    days_to_file, late, counted_from = _timeliness(kept, ctx)
     others = len(doc.owners) - 1
     details: dict[str, Any] = {
         "issuer_cik": doc.issuer_cik,
@@ -1024,6 +1024,7 @@ def evaluate(doc: Form4Doc, ctx: Form4Context, *, min_usd: float) -> Evaluation:
         "holding_increase_pct": increase_pct,
         "new_position": new_position,
         "business_days_to_file": days_to_file,
+        "counted_from": counted_from,
         "late": late,
         "footnote_flags": footnote_flags,
         "sic": ctx.sic,

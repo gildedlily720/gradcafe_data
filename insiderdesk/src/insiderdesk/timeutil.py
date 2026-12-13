@@ -258,6 +258,16 @@ def age_seconds(stamp: str | None, now: datetime | None = None) -> float | None:
     return ((now or utcnow()) - dt).total_seconds()
 
 
+def add_days(day: date, days: int) -> date:
+    """``day`` moved by ``days`` days, held at the first or last day of the calendar (year 1, year
+    9999) instead of raising: a date filed with a mistyped year must not break the arithmetic
+    around it."""
+    try:
+        return day + timedelta(days=days)
+    except OverflowError:
+        return date.max if days > 0 else date.min
+
+
 def days_between(start: str | None, end: str | None) -> int | None:
     """Calendar days from date ``start`` to date ``end`` (either may be a full timestamp)."""
     a, b = parse_date(start), parse_date(end)

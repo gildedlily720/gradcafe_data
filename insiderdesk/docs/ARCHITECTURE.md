@@ -124,11 +124,14 @@ among the owners), `is_entity`* (the buyer is a fund or company, not a person), 
 kept purchase rows), `first_tx_date`*, `last_tx_date`*, `shares_after` (shares owned after the last
 kept row, same ownership line), `holding_increase_pct` (purchased shares as a percentage of the
 holding before them; `None` when unknown), `new_position`* (nothing was held before the purchases),
-`business_days_to_file`* (from the first kept purchase to the filing date), `late`* (`True` when
-any kept purchase was filed more than 2 business days after it, the same as that count exceeding
-2; `False` only when every kept purchase is dated, on or before the filing date and on time;
-`None` otherwise; computed from the dates: the filer's own `L` mark never makes a filing late on
-its own but stops a `False`, `E` is unused), `footnote_flags`* (list drawn from `offering_hint`,
+`business_days_to_file`* (from the first judged purchase to the filing date: the earliest kept
+purchase not marked `E` and dated on or before the filing date), `counted_from` (that purchase's
+date), `late`* (`True` when any judged purchase was filed more than 2 business days after it, the
+same as that count exceeding 2; `False` only when every judged purchase is dated, on or before the
+filing date and on time; `None` otherwise; computed from the dates: the filer's own `L` mark never
+makes a filing late on its own but stops a `False`; a purchase marked `E`, reported early, could
+have been reported later, as a small acquisition Rule 16a-6 lets wait, and is not judged: when every
+kept one is marked `E`, all three are `None`), `footnote_flags`* (list drawn from `offering_hint`,
 `plan_hint`, `price_range`, `indirect`), `sic`, `sector`, `security_titles`* (the titles of the
 kept rows' securities as filed: Table I can carry preferred stock, units or notes as well as common
 stock), `equity_swap`* (`True` when a kept row says an equity swap was involved), `amends` (for a
@@ -203,10 +206,15 @@ committee_name, sector, why, chair_or_ranking, title}`), `leadership` (title or 
 `published_precision` (`"date"` when the source publishes a date rather than a time; gives the
 staleness rule a day of slack), `visible_at` (UTC ISO, optional: when the report first appeared
 in the chamber's public list, as seen between two consecutive polls at most an hour apart, or two
-poll intervals if that is longer; after a longer gap, the desk down for a day say, the moment it
-appeared is unknown and the report is judged by its filing stamp. The House Clerk's lists are
-refreshed in batches, so a report can become visible days after its filing stamp; when
+poll intervals if that is longer. After a longer gap, the desk down for a few hours say, the report
+appeared at some moment in it, and `visible_at` is the earliest one: the time of the previous poll,
+or the filing stamp if that is later. Such a report is never taken for fresher than it is, nor
+stored as history while it can still be news; `visible_earliest` marks it, and the visibility delays
+the desk measures leave it out. With no previous poll, or one older than `ALERT_MAX_AGE_HOURS`, the
+moment it appeared is unknown and the report is judged by its filing stamp. The House Clerk's lists
+are refreshed in batches, so a report can become visible days after its filing stamp; when
 `visible_at` is present the staleness rule counts age from it instead of `published_at`),
+`visible_earliest` (`True` when `visible_at` is only the earliest moment it can have appeared),
 `amendment` (number, when the report is an amendment), `filing_status` (the House prints
 `Amended` under a row of a report it numbers as no amendment; the word is copied and no number is
 invented), `option_kind` (`call` or `put` for an option row; a kept option row always has one),

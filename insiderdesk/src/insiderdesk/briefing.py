@@ -208,9 +208,11 @@ def brief_insider_buy(s: dict[str, Any]) -> list[str]:
     first = d.get("first_tx_date")
     several = bool(first) and first != s.get("event_time")
     if several:
-        # Several purchase dates: show both ends; the filing lag counts from the first one.
+        # Several purchase dates: show both ends; the filing lag counts from the first one, or from
+        # a later one when the first was reported early (marked E), which is then named.
         traded = f"{first} to {traded}"
-    after = " the first trade" if several else ""
+    start = d.get("counted_from") or first
+    after = (" the first trade" if start == first else f" the purchase of {start}") if several else ""
     lag_txt = "" if lag is None else f" ({lag} business day{'s' if lag != 1 else ''} after{after})"
     return [
         f"**INSIDER BUY · {esc(s['subject'])}** - {esc(s['subject_name'])} · score **{_score(s)}**/100",

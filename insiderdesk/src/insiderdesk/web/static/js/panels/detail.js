@@ -324,6 +324,14 @@ function killedBecause(sig, ctx, s, t) {
   return isText(sig.kill_reason_label) ? `Killed: ${sig.kill_reason_label}.` : "Killed.";
 }
 
+/** The day a stamp that is only a date names, as written: FORM 4 WATCH writes it as 00:00 UTC and
+ * CONGRESS RADAR as 00:00 Eastern, and either way its own calendar date is the filing day (in
+ * Eastern time, 00:00 UTC is the evening before). Null for anything else. */
+function stampDay(value) {
+  const m = isText(value) ? /^(\d{4}-\d{2}-\d{2})(?:T|$)/.exec(value.trim()) : null;
+  return m ? m[1] : null;
+}
+
 /** The age rule, told from the record's own times: when it became public, when the desk first saw
  * it and when it was last scored. A stamp that is only a date (00:00 that day) gets a day of slack,
  * as CONVERGENCE gives it. The stored reason is shown below as it was recorded. */
@@ -332,6 +340,8 @@ function staleText(sig, ctx, s) {
   const limitHours = isNum(config.alert_max_age_hours) ? config.alert_max_age_hours : null;
   const details = sig.details && typeof sig.details === "object" ? sig.details : {};
   const dated = !isText(details.visible_at) && details.published_precision === "date";
+  // After a gap between two reads of the list, visible_at is only the earliest moment it can have appeared.
+  const earliest = isText(details.visible_at) && details.visible_earliest === true;
   const publicAt = parseTs(isText(details.visible_at) ? details.visible_at : sig.published_at);
   const seenAt = parseTs(sig.created_at);
   const scoredAt = parseTs(sig.scored_at);
@@ -340,10 +350,13 @@ function staleText(sig, ctx, s) {
     return `Killed under the alert age rule: it was already old news when CONVERGENCE first looked at it, so it is never briefed.${kept}`;
   }
   const seenAfter = Math.max(0, (seenAt.getTime() - publicAt.getTime()) / 1000);
-  const since = dated ? "after the day it was filed began" : "after it became public";
+  const since = dated ? "after the day it was filed began" : earliest ? "after the earliest moment it can have appeared" : "after it became public";
+  const at = etStamp(publicAt, { seconds: true });
   const firstSight = dated
-    ? `It was filed on ${etDate(publicAt)}, a date with no time; the desk first saw it ${duration(seenAfter)} ${since}.`
-    : `It became public ${etStamp(publicAt, { seconds: true })}; the desk first saw it ${duration(seenAfter)} later.`;
+    ? `It was filed on ${stampDay(sig.published_at) || etDate(publicAt)}, a date with no time; the desk first saw it ${duration(seenAfter)} ${since}.`
+    : earliest
+      ? `It appeared on the official list between ${at} and the desk's first sight, ${duration(seenAfter)} later.`
+      : `It became public ${at}; the desk first saw it ${duration(seenAfter)} later.`;
   if (limitHours === null) return `${firstSight} It was killed under the alert age rule, so it is never briefed.${kept}`;
   const allowedHours = dated ? limitHours + 24 : limitHours;
   const limit = dated
@@ -465,7 +478,8 @@ function facts(sig) {
   if (sig.kind === "insider_buy") insiderFacts(sig, d, add);
   else if (sig.kind === "congress_trade") congressFacts(sig, d, add);
   else if (sig.kind === "whale_cluster") whaleFacts(sig, d, add);
-  add("Published", etStamp(sig.published_at, { seconds: true }), true);
+  const day = d.published_precision === "date" ? stampDay(sig.published_at) : null;
+  add("Published", day ? `${day}, a date with no time` : etStamp(sig.published_at, { seconds: true }), true);
   add("First seen by the desk", etStamp(sig.created_at, { seconds: true }));
   add("Scored", etStamp(sig.scored_at, { seconds: true }));
   add("Rubric version", text(sig.rubric_version, ""));
@@ -482,11 +496,13 @@ function insiderFacts(sig, d, add) {
     add(titles.length === 1 ? "Security" : "Securities", `${titles.join("; ")}${swap}`);
   }
   const first = eventDate(d.first_tx_date || sig.event_time);
-  const last = isText(d.last_tx_date) && d.last_tx_date !== d.first_tx_date ? `–${d.last_tx_date}` : "";
-  add("Traded", `${first}${last}`, true);
+  const several = isText(d.last_tx_date) && d.last_tx_date !== d.first_tx_date;
+  add("Traded", `${first}${several ? `–${d.last_tx_date}` : ""}`, true);
   if (isNum(d.business_days_to_file)) {
     const n = d.business_days_to_file;
-    add("Filed", `${int(n)} business ${n === 1 ? "day" : "days"} after the trade${d.late === true ? ", late" : ""}`);
+    // The days count from the first purchase, or from a later one when the first was reported early.
+    const from = isText(d.counted_from) && d.counted_from !== d.first_tx_date ? `the purchase of ${d.counted_from}` : several ? "the first trade" : "the trade";
+    add("Filed", `${int(n)} business ${n === 1 ? "day" : "days"} after ${from}${d.late === true ? ", late" : ""}`);
   }
   if (isNum(d.shares_after)) {
     const change = d.new_position === true ? ", a new position" : isNum(d.holding_increase_pct) ? `, up ${pct(d.holding_increase_pct)}` : "";
@@ -521,7 +537,11 @@ function congressFacts(sig, d, add) {
     const lag = isNum(d.lag_days) ? `, ${int(d.lag_days)} ${d.lag_days === 1 ? "day" : "days"} after the trade` : "";
     add("Disclosed", `${d.filing_date}${lag}`);
   }
-  if (isText(d.visible_at)) add("Appeared on the official list", etStamp(d.visible_at, { seconds: true }));
+  if (isText(d.visible_at)) {
+    // After a gap between two reads of the list, only the earliest moment it can have appeared is known.
+    const at = etStamp(d.visible_at, { seconds: true });
+    add("Appeared on the official list", d.visible_earliest === true ? `between ${at} and the desk's first sight` : at);
+  }
   const tx = [isText(d.tx_type) ? humanize(d.tx_type) : "", isText(d.owner) ? `owner: ${d.owner}` : ""].filter(Boolean);
   add("Transaction", tx.join("; "));
   if (isText(d.asset_type)) {

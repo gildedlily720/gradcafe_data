@@ -11,7 +11,8 @@ One pass
    nothing that is not on file (or already waiting), or :data:`MAX_FEED_PAGES` pages were read.
    When its first page cannot be fetched or read, or is empty while EDGAR is open, EDGAR full-text
    search (EFTS) lists today's filings and those of the business day before (Eastern dates) instead,
-   for this pass only. The way that worked, and when, is kept under :data:`DISCOVERY_KEY`.
+   for this pass only. The way that worked, and when, is kept under :data:`DISCOVERY_KEY` once the
+   catching up below has run too: a pass the host stops before then leaves the record as it was.
    **Catching up.** The filing days that a listing left out since the last one that worked are kept
    under :data:`CATCHUP_KEY`: when the feed ends before a page of filings on file (at the page limit,
    at a page it cannot read, or at its own end) and its oldest filing came after that listing, the
@@ -47,9 +48,10 @@ One pass
    filings could not all be read (its list failed, the pass ended, the limit was reached) stays due
    under :data:`CONTEXT_KEY` and is loaded again in later passes for ``FORM4_CLUSTER_DAYS``. Earlier
    signals on the issuer are flagged for re-scoring.
-5. **Failures** of one filing never stop the pass. The filing is stored as an ERROR placeholder and
-   read again in later passes. After :data:`MAX_ATTEMPTS` failures that are the filing's own, or
-   :data:`MAX_NETWORK_ATTEMPTS` failures of the host once it was accepted more than
+5. **Failures** of one filing never stop the pass, whether it could not be fetched, read, judged or
+   written (a failure of the database itself does stop it). The filing is stored as an ERROR
+   placeholder and read again in later passes. After :data:`MAX_ATTEMPTS` failures that are the
+   filing's own, or :data:`MAX_NETWORK_ATTEMPTS` failures of the host once it was accepted more than
    :data:`NETWORK_GIVE_UP_DAYS` ago, it is stored as UNPARSED (``f4_unreadable``) and not asked for
    again. A failure of a filing that is history is stored as history and stays out of the funnel.
 
@@ -92,6 +94,7 @@ stored, logged, put in a note or raised; errors raised out of a pass carry no ch
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, time, timedelta
@@ -114,6 +117,7 @@ from ..sources.edgar import EdgarError, FeedEntry, Submission
 from ..sources.form4_xml import Form4Doc, parse_form4
 from ..timeutil import (
     EASTERN,
+    add_days,
     edgar_is_open,
     is_business_day,
     iso,
@@ -539,6 +543,7 @@ class Form4Watch(Bot):
 
     # listing ------------------------------------------------------------------------------------
     async def _discover(self, run: _Run) -> list[FeedEntry]:
+        path = PATH_EFTS
         try:
             first = await edgar.current_feed(self.http, start=0, count=FEED_PAGE_SIZE)
         except (HostBlocked, ConfigurationError):
@@ -551,9 +556,12 @@ class Form4Watch(Bot):
             if not first and edgar_is_open(run.now):
                 listed = await self._search(run, "the latest-filings feed listed nothing while EDGAR is open")
             else:
-                listed = await self._follow(run, first)
-                self._worked(run, PATH_ATOM)
-        return await self._catch_up(run, listed)
+                listed, path = await self._follow(run, first), PATH_ATOM
+        listed = await self._catch_up(run, listed)
+        # Only now: a host that refuses the catch-up ends the pass before this listing is drawn up, and
+        # the next pass must then count from the listing before it, not from one that was lost.
+        self._worked(run, path)
+        return listed
 
     async def _follow(self, run: _Run, page: list[FeedEntry]) -> list[FeedEntry]:
         """Page back through the feed until a page lists nothing that is neither on file (ERROR
@@ -637,7 +645,6 @@ class Form4Watch(Bot):
                 f"EDGAR full-text search lists {total} filings; only the first {len(listed)} were read"
             )
         run.notes.append(f"{why}: listed through EDGAR full-text search instead")
-        self._worked(run, PATH_EFTS)
         if run.since is not None:
             self._add_gap(run, to_eastern(run.since).date(), start - timedelta(days=1))
         if not finished:
@@ -896,7 +903,7 @@ class Form4Watch(Bot):
                 SRC_FORM4,
                 doc.issuer_cik,
                 f"{day.isoformat()}T00:00:00Z",
-                f"{day + timedelta(days=2)}T00:00:00Z",
+                f"{add_days(day, 2)}T00:00:00Z",
             ),
         )
         owners = {owner.cik for owner in doc.owners}
@@ -915,20 +922,28 @@ class Form4Watch(Bot):
         issuer are flagged for re-scoring and, unless this is context already, the issuer becomes due
         and its list is loaded. Counted once: when the filing is new (or replaces a placeholder).
 
-        The filing, its signal and the flags are written in one transaction: when a write fails the
-        pass fails with none of them on file, and the filing is read again in a later pass rather
-        than left on file as kept without its signal."""
+        The filing, its signal and the flags are written in one transaction, so a failed write leaves
+        none of them on file rather than the filing kept without its signal. When the database fails
+        the pass fails, and the filing is read again in a later pass. When the filing's own facts
+        break a write, the filing is stored as a placeholder like one that cannot be read, and the
+        failure counts against its attempts: one filing never stops the pass."""
         filing = evaluation.filing
         signal_id: int | None = None
         new = False
-        with self.store.atomic():
-            filing_id, created = self.store.save_filing(filing)
-            if created and evaluation.signal is not None:
-                evaluation.signal.filing_ids = [filing_id]
-                signal_id, new = self.store.upsert_signal(evaluation.signal)
-            if created and evaluation.has_valid_purchase:
-                self._rescore(run, filing, doc, signal_id)
-                mark_overlap_rescore(self.store, filing)  # congressional buys this purchase corroborates
+        try:
+            with self.store.atomic():
+                filing_id, created = self.store.save_filing(filing)
+                if created and evaluation.signal is not None:
+                    evaluation.signal.filing_ids = [filing_id]
+                    signal_id, new = self.store.upsert_signal(evaluation.signal)
+                if created and evaluation.has_valid_purchase:
+                    self._rescore(run, filing, doc, signal_id)
+                    mark_overlap_rescore(self.store, filing)  # congressional buys this purchase corroborates
+        except sqlite3.Error:
+            raise
+        except Exception as exc:
+            self._failed(run, entry, exc, context=context)
+            return
         run.attempts.pop(entry.accession, None)
         run.network_attempts.pop(entry.accession, None)
         self.log.debug(

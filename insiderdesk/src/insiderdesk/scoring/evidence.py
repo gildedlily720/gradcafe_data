@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 from typing import Any
 
 from ..config import Settings
 from ..models import DIR_BUY, KEPT, SRC_FORM4, SRC_HOUSE, SRC_SENATE, Filing
 from ..store import Store
-from ..timeutil import parse_date, parse_iso, to_eastern
+from ..timeutil import add_days, parse_date, parse_iso, to_eastern
 
 CONGRESS_OVERLAP_DAYS = 45  # how far back a congressional buy still corroborates an insider buy
 INSIDER_OVERLAP_DAYS = 30  # how close an insider buy must be to corroborate a congressional buy
@@ -89,10 +89,11 @@ class Evidence:
 
 
 def _window(event: str | None, days: int) -> tuple[str | None, str | None]:
+    """``days`` either side of the event date, held inside the calendar; ``(None, None)`` without one."""
     d = parse_date(event)
     if d is None:
         return None, None
-    return (d - timedelta(days=days)).isoformat(), (d + timedelta(days=days)).isoformat()
+    return add_days(d, -days).isoformat(), add_days(d, days).isoformat()
 
 
 class _Groups:
@@ -329,14 +330,14 @@ def mark_overlap_rescore(store: Store, filing: Filing) -> int:
                     KIND_CONGRESS_TRADE,
                     spelling,
                     direction=DIR_BUY,
-                    event_since=(first - timedelta(days=INSIDER_OVERLAP_DAYS)).isoformat(),
-                    event_until=(last + timedelta(days=INSIDER_OVERLAP_DAYS)).isoformat(),
+                    event_since=add_days(first, -INSIDER_OVERLAP_DAYS).isoformat(),
+                    event_until=add_days(last, INSIDER_OVERLAP_DAYS).isoformat(),
                 )
             elif filing.source in (SRC_HOUSE, SRC_SENATE):
                 flagged += store.mark_rescore(
                     KIND_INSIDER_BUY,
                     spelling,
                     since=first.isoformat(),
-                    event_until=(last + timedelta(days=CONGRESS_OVERLAP_DAYS)).isoformat(),
+                    event_until=add_days(last, CONGRESS_OVERLAP_DAYS).isoformat(),
                 )
     return flagged

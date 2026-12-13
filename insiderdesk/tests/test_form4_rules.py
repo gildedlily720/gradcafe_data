@@ -52,6 +52,7 @@ from insiderdesk.sources.form4_xml import (
     ReportingOwner,
     parse_form4,
 )
+from insiderdesk.timeutil import business_days_between
 
 FORM4 = FIXTURES / "sec" / "form4"
 FIXTURE_FILES = sorted(FORM4.glob("*.xml"))
@@ -1298,6 +1299,7 @@ def test_signal_matches_the_insider_buy_contract() -> None:
             "holding_increase_pct": 10.0,
             "new_position": False,
             "business_days_to_file": 1,
+            "counted_from": "2026-12-09",
             "late": False,
             "footnote_flags": [],
             "sic": "3569",
@@ -1736,6 +1738,9 @@ def test_timely_needs_every_kept_purchase_on_time(dates, days, late) -> None:
     assert (signal.details["business_days_to_file"], signal.details["late"]) == (days, late)
 
 
+TIMING = ("business_days_to_file", "counted_from", "late")
+
+
 def test_the_filers_late_mark_denies_timely_but_the_dates_decide_late() -> None:
     def marked(date: str, mark: str) -> Form4Doc:
         return doc(dataclasses.replace(row(date=date), timeliness=mark))
@@ -1744,8 +1749,10 @@ def test_the_filers_late_mark_denies_timely_but_the_dates_decide_late() -> None:
     assert (on_time_dates.details["business_days_to_file"], on_time_dates.details["late"]) == (1, None)
     late_dates = judge(marked("2026-12-03", "L"), ctx(filed_date="2026-12-10")).signal
     assert (late_dates.details["business_days_to_file"], late_dates.details["late"]) == (5, True)
+    # A row marked E (reported early: one that could have been reported later) is not judged, so a
+    # filing of such rows alone has no timeliness either way.
     early = judge(marked("2026-12-09", "E"), ctx(filed_date="2026-12-10")).signal
-    assert early.details["late"] is False
+    assert tuple(early.details[key] for key in TIMING) == (None, None, None)
 
 
 def test_filing_date_falls_back_to_the_eastern_day_of_acceptance() -> None:
@@ -1984,6 +1991,50 @@ def test_a_late_earlier_purchase_can_keep_a_signal_under_the_threshold(store, se
     ev = judge(doc(*rows), ctx(filed_date="2026-12-11", accepted_at="2026-12-11T21:31:00Z"))
     _, score = scored(ev, store, settings)
     assert (score.total, score.passed) == (70.0, False)
+
+
+def test_a_purchase_reported_early_is_not_judged_for_lateness(store, settings) -> None:
+    """$7,500 bought 2026-10-15 and marked E by the filer (reported early: Rule 16a-6 lets a small
+    acquisition wait until later ones take the total over $10,000), reported with a $1M purchase of
+    2026-12-09 on 2026-12-10. Judged with the other, it made the filing 38 business days late."""
+    small = dataclasses.replace(row(date="2026-10-15", shares=300.0, after=10_300.0), timeliness="E")
+    big = row(date="2026-12-09", shares=40_000.0, after=50_300.0)
+    ev = judge(doc(small, big), ctx(filed_date="2026-12-10"))
+    assert tuple(ev.signal.details[key] for key in TIMING) == (1, "2026-12-09", False)
+    stored, score = scored(ev, store, settings)
+    assert component(score, "late") is None and component(score, "timely") is not None
+    brief = briefing.build_brief({**stored, "score": score.total, "score_detail": score.to_dict()})
+    assert brief.splitlines()[3].endswith(
+        "| traded 2026-10-15 to 2026-12-09, filed 2026-12-10 16:05 ET"
+        " (1 business day after the purchase of 2026-12-09)"
+    )
+
+
+def test_a_late_purchase_behind_one_reported_early_is_the_one_named_late(store, settings) -> None:
+    early = dataclasses.replace(row(date="2026-10-15", shares=300.0, after=10_300.0), timeliness="E")
+    ev = judge(doc(early, row(date="2026-12-01"), row(date="2026-12-09")), ctx(filed_date="2026-12-10"))
+    assert tuple(ev.signal.details[key] for key in TIMING) == (7, "2026-12-01", True)
+    stored, score = scored(ev, store, settings)
+    late = component(score, "late").reason
+    assert late == "filed late (7 business days after the purchase of 2026-12-01; 2 allowed)"
+    brief = briefing.build_brief({**stored, "score": score.total, "score_detail": score.to_dict()})
+    assert brief.splitlines()[3].endswith("(7 business days after the purchase of 2026-12-01)")
+
+
+def test_business_days_are_counted_once_per_filing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lag of the earliest purchase is the longest: one count decides. Counted row by row, 30
+    rows with a mistyped year (0001) took about 0.4 s each."""
+    starts = []
+
+    def counting(start, end):
+        starts.append(start)
+        return business_days_between(start, end)
+
+    monkeypatch.setattr(form4_rules, "business_days_between", counting)
+    rows = [row(date="0001-01-05", shares=100.0) for _ in range(30)] + [row(date="2026-12-09")]
+    ev = judge(doc(*rows), ctx(filed_date="2026-12-10"))
+    assert [day.isoformat() for day in starts] == ["0001-01-05"]
+    assert ev.signal.details["counted_from"] == "0001-01-05" and ev.signal.details["late"] is True
 
 
 def test_scoring_sees_cautions_entities_and_new_positions(store, settings) -> None:

@@ -208,6 +208,15 @@ def test_nyse_early_closes_follow_the_exchange_rule():
     assert tu.nyse_close_at(date(2026, 7, 1)) == datetime(2026, 7, 1, 20, 0, tzinfo=UTC)
 
 
+def test_add_days_stops_at_the_edges_of_the_calendar():
+    """A date filed with a mistyped year (0001, 9999) is moved to the calendar's first or last day
+    rather than breaking the arithmetic around it."""
+    assert tu.add_days(date(2026, 12, 9), 30) == date(2027, 1, 8)
+    assert tu.add_days(date(2026, 12, 9), -30) == date(2026, 11, 9)
+    assert tu.add_days(date(1, 1, 5), -30) == date.min
+    assert tu.add_days(date(9999, 12, 30), 30) == date.max
+
+
 def test_days_between_and_age():
     assert tu.days_between("2026-11-01", "2026-12-11T21:32:05Z") == 40
     assert tu.days_between(None, "2026-12-11") is None

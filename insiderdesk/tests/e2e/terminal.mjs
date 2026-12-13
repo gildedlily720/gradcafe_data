@@ -27,9 +27,10 @@
 //      key presses; dates in the tape stay on one line inside their column;
 //   4. Enter on a signal opens its detail with every rubric component (and the sample tag on the
 //      sample desk), Escape closes it and the focus returns to the row's button; the address
-//      (#signal-<id>) reopens it after a reload; a re-scored stale signal is told from its own times;
-//      a congressional report's rows carry the report's own numbers (the Senate lists them in
-//      reverse) and the signal's row is marked;
+//      (#signal-<id>) reopens it after a reload; a re-scored stale signal is told from its own times,
+//      and a stamp that is only a date is named by its own day; an insider buy's filing lag names
+//      the purchase it counts from; a congressional report's rows carry the report's own numbers
+//      (the Senate lists them in reverse) and the signal's row is marked;
 //   5. a slow answer for an earlier choice never paints over a later one (window, tape source,
 //      signal history);
 //   6. a view the desk refuses says so in its panel and in the masthead and is asked for again on
@@ -574,18 +575,19 @@ async function detailByKeyboard(page) {
 /** A signal seen 2 s after it became public and re-scored 50 hours later, killed as stale: the
  * detail must tell the timing from those stamps, not repeat the stored label's claim. A stamp that
  * is only a date gets CONVERGENCE's day of slack: seen 60 hours after its day began, it was inside
- * the limit. */
+ * the limit. Such a stamp is named by its own day, whether FORM 4 WATCH wrote it (00:00 UTC, the
+ * evening before in Eastern time) or CONGRESS RADAR (00:00 Eastern). */
 async function staleRescoreToldFromTimes(page) {
   const button = page.locator("#sig-body tr button.open").first();
   const id = await button.evaluate((el) => el.closest("tr").dataset.key);
   const limit = (await api("/api/overview?window=session")).config?.alert_max_age_hours;
   assert(isNum(limit), "the overview gives no alert age limit");
   const isDetail = (url) => isApi(url, `/api/signals/${id}`);
-  const told = async (seenMs, scoredMs, precision) => {
+  const told = async (seenMs, scoredMs, precision, publishedAt = null) => {
     const rewrite = async (route) => {
       const response = await route.fetch();
       const data = await response.json();
-      const published = Date.parse(data.published_at || data.created_at);
+      const published = Date.parse(publishedAt || data.published_at || data.created_at);
       const stamp = (ms) => new Date(published + ms).toISOString().replace(/\.\d{3}Z$/, "Z");
       const details = { ...(data.details || {}), published_precision: precision };
       delete details.visible_at;
@@ -608,6 +610,7 @@ async function staleRescoreToldFromTimes(page) {
       await page.keyboard.press("Enter");
       await detailOpen(page);
       const why = await page.$$eval("#detail-body .dt-verdict .dt-why", (els) => els.map((el) => el.textContent).join(" "));
+      published = await factText(page, "Published");
       await page.keyboard.press("Escape");
       await detailClosed(page);
       return why;
@@ -615,6 +618,7 @@ async function staleRescoreToldFromTimes(page) {
       await page.unroute(isDetail, rewrite);
     }
   };
+  let published = null;
   const hour = 3600 * 1000;
   let why = await told(2000, 50 * hour, "minute");
   assert(why.includes("first saw it 2s later"), `the detail does not say when the desk first saw it: "${why}"`);
@@ -625,6 +629,64 @@ async function staleRescoreToldFromTimes(page) {
     why.includes(`inside the ${nf0.format(limit + 24)}-hour age limit`),
     `the detail leaves out the day of slack a date-only stamp gets: "${why}"`,
   );
+  for (const stamp of ["2026-12-08T00:00:00Z", "2026-12-08T05:00:00Z"]) {
+    why = await told(60 * hour, 75 * hour, "date", stamp);
+    assert(why.includes("filed on 2026-12-08,"), `the detail names the wrong day for the date stamp ${stamp}: "${why}"`);
+    assert(published === "2026-12-08, a date with no time", `the date stamp ${stamp} is published as "${published}"`);
+  }
+}
+
+/** The text of the open detail's fact with this label; null when there is none. */
+async function factText(page, label) {
+  return page.$$eval(
+    "#detail-body .fact",
+    (els, name) => {
+      const fact = els.find((el) => el.querySelector("dt").textContent === name);
+      return fact ? fact.querySelector("dd").textContent : null;
+    },
+    label,
+  );
+}
+
+/** An insider buy's filing lag counts from its first purchase, or from a later one when the filer
+ * marked the first as reported early: when the trades span several days, the detail names the one
+ * it counts from. */
+async function filedLagNamesItsStart(page) {
+  const button = page.locator("#sig-body tr button.open").first();
+  const id = await button.evaluate((el) => el.closest("tr").dataset.key);
+  const isDetail = (url) => isApi(url, `/api/signals/${id}`);
+  const filed = async (dates) => {
+    const rewrite = async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const details = { ...(data.details || {}), business_days_to_file: 9, late: true, counted_from: null, ...dates };
+      await route.fulfill({ response, json: { ...data, kind: "insider_buy", details } });
+    };
+    await page.route(isDetail, rewrite);
+    try {
+      await button.focus();
+      await page.keyboard.press("Enter");
+      await detailOpen(page);
+      const text = await factText(page, "Filed");
+      await page.keyboard.press("Escape");
+      await detailClosed(page);
+      return text;
+    } finally {
+      await page.unroute(isDetail, rewrite);
+    }
+  };
+  const cases = [
+    [{ first_tx_date: "2026-11-30", last_tx_date: "2026-12-10" }, "9 business days after the first trade, late"],
+    [
+      { first_tx_date: "2026-11-30", last_tx_date: "2026-12-10", counted_from: "2026-12-02" },
+      "9 business days after the purchase of 2026-12-02, late",
+    ],
+    [{ first_tx_date: "2026-12-01", last_tx_date: "2026-12-01", counted_from: "2026-12-01" }, "9 business days after the trade, late"],
+  ];
+  for (const [dates, expected] of cases) {
+    const text = await filed(dates);
+    assert(text === expected, `traded ${dates.first_tx_date} to ${dates.last_tx_date}, the detail says "${text}"`);
+  }
 }
 
 /** A Senate report lists its rows in reverse: the rows table numbers them as the report does (the
@@ -1259,6 +1321,7 @@ try {
     await onDesk("tape dates stay on one line inside their column", tapeDatesStayWhole);
     await onDesk("Enter opens a signal's detail, Escape closes it and focus returns; a reload keeps it", detailByKeyboard);
     await onDesk("a re-scored stale signal is told from its own times", staleRescoreToldFromTimes);
+    await onDesk("a filing lag names the purchase it counts from", filedLagNamesItsStart);
     await onDesk("a report's rows carry its own numbers and the signal's row is marked", rowsNumberedAsTheReport);
     await onDesk("a slow answer for an earlier window never paints over the window chosen last", slowWindowAnswerIsDropped);
     await onDesk("a slow tape answer never paints over the source chosen since", slowTapeAnswerIsDropped);

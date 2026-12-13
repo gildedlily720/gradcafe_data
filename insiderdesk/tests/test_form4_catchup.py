@@ -17,7 +17,7 @@ import respx
 from helpers import no_sleep, run
 from insiderdesk.bots.base import Context
 from insiderdesk.bots.form4 import CATCHUP_KEY, DISCOVERY_KEY, WAITING_KEY, Form4Watch
-from insiderdesk.http import Http
+from insiderdesk.http import HostBlocked, Http
 from insiderdesk.models import SRC_FORM4
 from insiderdesk.sources import edgar
 from insiderdesk.sources.edgar import EdgarError
@@ -223,8 +223,8 @@ class Killed(BaseException):
 def test_a_pass_that_dies_before_its_end_leaves_the_days_to_the_next(
     settings, store, sec, search, monkeypatch
 ):
-    """The last listing that worked moves on as soon as the feed was read, so the days it left out are
-    written down before they are listed: a pass killed before its write-back loses none of them."""
+    """The days the feed left out are written down before they are listed, and the last listing that
+    worked moves on once they were: a pass killed before its write-back loses none of them."""
     monkeypatch.setattr("insiderdesk.bots.form4.MAX_FEED_PAGES", 2)
     monkeypatch.setattr("insiderdesk.bots.form4.FEED_PAGE_SIZE", 4)
     tuesday, wednesday, thursday = outage(sec)
@@ -247,6 +247,38 @@ def test_a_pass_that_dies_before_its_end_leaves_the_days_to_the_next(
     clock.set("2026-12-10T22:35:00Z")
     run(bot.run_once())
     assert on_file(store, *wednesday, *thursday) == [True] * 7
+    assert store.kv_get(CATCHUP_KEY) is None
+
+
+def test_a_refused_catch_up_leaves_the_last_listing_that_worked_as_it_was(
+    settings, store, sec, search, monkeypatch
+):
+    """EFTS refuses the catch-up (429) after the feed was read: the pass ends before its listing is
+    drawn up, so that listing is lost and must not count as the last one that worked. Had it, the
+    next feed, cut short again, would seem to reach back far enough, and a filing it no longer
+    shows (Thursday 06:05 Eastern) would never be read."""
+    monkeypatch.setattr("insiderdesk.bots.form4.MAX_FEED_PAGES", 1)
+    monkeypatch.setattr("insiderdesk.bots.form4.FEED_PAGE_SIZE", 6)  # three filings a page
+    serve(sec, gift(1, "2026-12-08T21:00:00Z"))
+    bot, clock = make_bot(settings, store, TUESDAY)
+    run(bot.run_once())
+
+    wednesday = gift(2, "2026-12-10T02:55:00Z")  # 21:55 Eastern
+    thursday = [gift(3, "2026-12-10T11:05:00Z"), gift(4, "2026-12-10T11:10:00Z")]  # 06:05, 06:10
+    serve(sec, wednesday, *thursday)
+    sec.search_route.mock(return_value=httpx.Response(429, text="Too Many Requests"))
+    clock.set("2026-12-10T11:30:00Z")
+    with pytest.raises(HostBlocked):
+        run(bot.run_once())
+    assert store.kv_get(DISCOVERY_KEY) == {"path": "atom", "at": TUESDAY}
+    assert on_file(store, wednesday, *thursday) == [False] * 3
+
+    sec.search_route.mock(side_effect=search.answer)
+    later = [gift(5, "2026-12-10T11:35:00Z"), gift(6, "2026-12-10T11:40:00Z")]  # the feed now starts here
+    serve(sec, *later)
+    bot, _ = make_bot(settings, store, "2026-12-10T11:45:00Z")  # past the pause
+    run(bot.run_once())
+    assert on_file(store, wednesday, *thursday, *later) == [True] * 5
     assert store.kv_get(CATCHUP_KEY) is None
 
 

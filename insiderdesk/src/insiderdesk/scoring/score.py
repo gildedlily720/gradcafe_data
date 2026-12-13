@@ -167,8 +167,10 @@ def score_insider_buy(signal: dict[str, Any], evidence: Evidence, rubric: Rubric
     if d.get("late") is True:
         days = d.get("business_days_to_file")
         first, last = d.get("first_tx_date"), d.get("last_tx_date")
-        # The days count from the earliest purchase, the late one: name it when there are several.
-        trade = f"the purchase of {first}" if first and last and first != last else "the trade"
+        # The days count from the earliest judged purchase, the late one (a purchase the filer
+        # marked as reported early is not judged): name it when there are several.
+        start = d.get("counted_from") or first
+        trade = f"the purchase of {start}" if start and last and first != last else "the trade"
         out.append(
             ScoreComponent(
                 "late",

@@ -1655,8 +1655,9 @@ class Store:
     def visibility_stats(self, source: str) -> dict[str, Any] | None:
         """How long after its filing stamp a report became visible to this desk.
 
-        Only a report that was seen to appear between two consecutive polls carries
-        ``payload["visible_at"]``, so only those are measured: the delay runs from the filing
+        Only a report that was seen to appear between two consecutive polls is measured: its
+        ``payload["visible_at"]``, unless ``visible_earliest`` marks it as only the earliest moment
+        the report can have appeared during a longer gap. The delay runs from the filing
         stamp (``published_at``) to that first sighting, and is therefore long by up to the gap
         between those polls (at most an hour, or two poll intervals if longer). Reports whose
         stamp is a calendar date rather than a time (``payload["published_precision"] == "date"``)
@@ -1674,7 +1675,7 @@ class Store:
             payload = r["payload"] if isinstance(r["payload"], dict) else {}
             seen = parse_iso(payload.get("visible_at"))
             stamp = parse_iso(r["published_at"])
-            if seen is None or stamp is None:
+            if seen is None or stamp is None or payload.get("visible_earliest"):
                 continue
             if payload.get("published_precision") == "date":
                 filed = parse_date(payload.get("filing_date")) or _filing_day(r["published_at"])

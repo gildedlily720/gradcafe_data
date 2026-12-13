@@ -239,6 +239,20 @@ def test_a_ptr_purchase_flags_the_insider_buys_whose_overlap_it_joins(store, set
     assert mark_overlap_rescore(store, sale) == 0
 
 
+@pytest.mark.parametrize("day", ["0001-01-05", "9999-12-30"])
+def test_a_mistyped_year_at_the_edge_of_the_calendar_breaks_no_window(store, settings, day):
+    """A purchase dated in year 1 or 9999 (a typo): the windows around it stop at the calendar's
+    edge instead of overflowing, for the flags a stored filing sets and for the evidence alike."""
+    congress_id, _ = store.upsert_signal(congress_signal(event_time=day))
+    filing = form4_filing(tx_date=day)
+    store.save_filing(filing)
+    assert mark_overlap_rescore(store, filing) == 1 and store.get_signal(congress_id)["rescore"]
+    assert overlap(store, settings, congress_id) == ["Vance Eleanor R."]
+    insider_id, _ = store.upsert_signal(insider_signal(event_time=day))
+    cluster = gather(store.get_signal(insider_id), store, settings).cluster
+    assert [m.name for m in cluster] == ["Vance Eleanor R."]
+
+
 def test_gather_for_a_whale_cluster_needs_no_store_evidence(store, settings):
     from factories import whale_signal
 

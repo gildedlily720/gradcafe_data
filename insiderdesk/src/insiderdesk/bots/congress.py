@@ -469,6 +469,7 @@ class _Stamp:
     visible_at: str | None
     first_seen_at: str
     is_backfill: bool
+    visible_earliest: bool = False  # visible_at is only the earliest moment it can have appeared
 
 
 @dataclass(frozen=True)
@@ -1191,11 +1192,15 @@ class CongressRadar(Bot):
         have it, and was looking at its filing date already: a listing that started later (the
         look-back window was widened since) says nothing about it. That last condition is a
         judgement added here, and so is the next: the listing must have been read at most
-        :meth:`_sight_window` ago, since ``visible_at`` can be late by the whole gap between the two
-        listings (after the desk was down for a day, by a day). After a longer gap the report is
-        judged by its filing stamp, as at a first sync. A report with a stored placeholder keeps
-        what it was given at first sight, and so does a report the previous listing left for a later
-        pass.
+        :meth:`_sight_window` ago, since ``visible_at`` = now can be late by the whole gap between
+        the two listings. After a longer gap (the desk was down for a few hours, say) the report
+        appeared at some moment in it, and ``visible_at`` is the earliest one, the moment that
+        listing was read (:meth:`_stamp` keeps it from going before the filing stamp): the report is
+        never taken for fresher than it is, nor stored as history while it can still be news. A
+        listing read longer ago than ``ALERT_MAX_AGE_HOURS`` is not compared with
+        (:meth:`_listing`): then, as at a first sync, the report is judged by its filing stamp. A
+        report with a stored placeholder keeps what it was given at first sight, and so does a
+        report the previous listing left for a later pass.
         """
         if placeholder is not None:
             payload = placeholder.get("payload")
@@ -1203,13 +1208,15 @@ class CongressRadar(Bot):
             return payload.get("first_seen_at") or iso(now), payload.get("visible_at")
         if listing is not None and ref.report_id in listing.waiting:
             return listing.waiting[ref.report_id]
-        appeared = (
-            listing is not None
-            and ref.report_id not in listing.ids
-            and (listing.since is None or ref.filing_date is None or ref.filing_date >= listing.since)
-            and (listing.read_at is None or now - listing.read_at <= self._sight_window(ref.source))
-        )
-        return iso(now), iso(now) if appeared else None
+        if (
+            listing is None
+            or ref.report_id in listing.ids
+            or (listing.since is not None and ref.filing_date is not None and ref.filing_date < listing.since)
+        ):
+            return iso(now), None
+        if listing.read_at is None or now - listing.read_at <= self._sight_window(ref.source):
+            return iso(now), iso(now)
+        return iso(now), iso(listing.read_at)
 
     def _sight_window(self, source: str) -> timedelta:
         """How long ago the previous listing may have been read for a report missing from it to
@@ -1231,12 +1238,15 @@ class CongressRadar(Bot):
         date is written as that date at 00:00 U.S. Eastern, as docs/ARCHITECTURE.md specifies,
         whichever way the source wrote it: the House source writes 00:00 Eastern, the Senate
         source midnight UTC (both name the same day, see :func:`eastern_day`). Without a stamp the
-        listed filing date stands in, also at 00:00 Eastern. History: not seen to appear, and no
-        stamp or a stamp that was already older than ``ALERT_MAX_AGE_HOURS`` (plus CONVERGENCE's
-        day of slack when the stamp is only a date, see :meth:`_max_age`) when the desk first saw
-        the report: the age rule CONVERGENCE applies when it scores, applied at first sight. A
-        report that was fresh then and is read later (it failed, or waited for the roster) stays
-        live and is counted; whether it is still worth an alert is CONVERGENCE's call.
+        listed filing date stands in, also at 00:00 Eastern. A ``visible_at`` earlier than the
+        first sight is the earliest moment the report can have appeared (:meth:`_first_sight`): it
+        is marked ``visible_earliest`` and moved up to the filing stamp when it is earlier, since a
+        report cannot appear before it is filed. History: no ``visible_at``, and no stamp or a stamp
+        that was already older than ``ALERT_MAX_AGE_HOURS`` (plus CONVERGENCE's day of slack when the
+        stamp is only a date, see :meth:`_max_age`) when the desk first saw the report: the age rule
+        CONVERGENCE applies when it scores, applied at first sight. A report that was fresh then and
+        is read later (it failed, or waited for the roster) stays live and is counted; whether it is
+        still worth an alert is CONVERGENCE's call.
         """
         published_at, precision = None, PRECISION_DATE
         if report is not None and report.filed_at:
@@ -1249,6 +1259,10 @@ class CongressRadar(Bot):
         limit = self._max_age(precision)
         first_seen = parse_iso(first_seen_at) or now
         old = moment is None or (limit is not None and first_seen - moment > limit)
+        seen = parse_iso(visible_at)
+        earliest = seen is not None and seen < first_seen
+        if seen is not None and moment is not None and seen < moment <= first_seen:
+            visible_at = published_at
         return _Stamp(
             published_at=published_at,
             precision=precision,
@@ -1256,6 +1270,7 @@ class CongressRadar(Bot):
             visible_at=visible_at,
             first_seen_at=first_seen_at,
             is_backfill=visible_at is None and old,
+            visible_earliest=earliest,
         )
 
     async def _hold(self, run: _Run, sid: str, ref: ReportRef, placeholder: dict[str, Any]) -> bool:
@@ -1472,6 +1487,7 @@ class CongressRadar(Bot):
         rows = report.rows if report is not None else []
         amended = ref.amendment > 0 or any(_is_amended_row(row) for row in rows)
         printed = (report.filer_name if report is not None else "") or ref.filer_name or ""
+        earliest = {"visible_earliest": True} if stamp.visible_earliest else {}
         return Filing(
             source=sid,
             ext_id=ref.report_id,
@@ -1486,6 +1502,7 @@ class CongressRadar(Bot):
                 "filing_date": stamp.filing_date,
                 "published_precision": stamp.precision,
                 "visible_at": stamp.visible_at,
+                **earliest,
                 "first_seen_at": stamp.first_seen_at,
                 "state_district": ref.state_district,
                 "match": _match_record(match, roster_as_of),
@@ -1847,6 +1864,8 @@ class CongressRadar(Bot):
         }
         if stamp.visible_at:
             details["visible_at"] = stamp.visible_at
+        if stamp.visible_earliest:
+            details["visible_earliest"] = True
         if verdict.date_problem:
             details["date_problem"] = verdict.date_problem
         if case.ref.amendment > 0:

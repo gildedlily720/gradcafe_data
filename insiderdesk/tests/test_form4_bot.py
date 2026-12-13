@@ -532,6 +532,60 @@ def test_a_broken_submission_is_retried_and_stored_as_unreadable_after_five_atte
     assert not sec.search_route.called  # EDGAR was closed whenever the feed was empty
 
 
+def test_a_filing_whose_own_write_fails_waits_as_a_placeholder_and_the_pass_goes_on(
+    settings, store, sec, monkeypatch
+):
+    """Not the database but the filing breaks the write (here the overlap flags): the filing is
+    stored as a placeholder with the failure counted against its attempts, the pass reads on, and
+    after the fifth failure the filing is stored as unreadable."""
+
+    def overlap(store, filing):
+        raise ValueError("date value out of range")
+
+    monkeypatch.setattr("insiderdesk.bots.form4.mark_overlap_rescore", overlap)
+    gift = listed("gift", acc(5), "2026-12-10T20:00:00Z")  # older than the purchase: read after it
+    sec.add(CEO, gift)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, gift)
+    bot, _ = make_bot(settings, store)
+
+    for attempt in range(1, MAX_ATTEMPTS):
+        stats = run(bot.run_once())
+        row = stored(store, CEO.accession)
+        assert (row["disposition"], stats.errors, store.signals()) == (ERROR, 1, [])
+        assert row["payload"]["error"].startswith("ValueError: date value out of range")
+        assert store.kv_get(ATTEMPTS_KEY) == {CEO.accession: attempt}
+    assert stored(store, gift.accession)["disposition"] == KILLED
+
+    run(bot.run_once())
+    row = stored(store, CEO.accession)
+    assert (row["disposition"], row["kill_reason"]) == (UNPARSED, F4_UNREADABLE)
+    assert store.kv_get(ATTEMPTS_KEY) == {}
+
+
+def test_a_mistyped_year_in_one_form4_does_not_stop_the_filings_listed_with_it(settings, store, sec):
+    """A purchase dated 0001-01-05: the windows around it overflowed while the filing was written,
+    so every pass failed and the older filing listed with it was never read. A 4/A that names
+    9999-12-31 as its original's date is judged too, not failed for the date."""
+    xml = ownership_xml("ceo_single_purchase").replace(
+        "<value>2026-12-09</value>", "<value>0001-01-05</value>"
+    )
+    typo = Listed(acc(77), xml, utc("2026-12-10T21:05:00Z"), "4", "3569")
+    older = listed("ceo_single_purchase", acc(76), "2026-12-10T20:05:00Z")
+    original_date = "<dateOfOriginalSubmission>{}</dateOfOriginalSubmission>"
+    amendment = ownership_xml("amendment_repeats_purchase").replace(
+        original_date.format("2026-12-10"), original_date.format("9999-12-31")
+    )
+    amended = Listed(acc(78), amendment, utc("2026-12-10T22:05:00Z"), "4/A", "3569")
+    sec.add(typo, older, amended)
+    sec.issuers[EXRB[0]] = exrb_doc(typo, older, amended)
+    bot, _ = make_bot(settings, store)
+
+    stats = run(bot.run_once())
+    assert [stored(store, acc(n))["disposition"] for n in (77, 76)] == [KEPT, KEPT]
+    row = stored(store, acc(78))
+    assert (row["disposition"], row["kill_reason"], stats.errors) == (KILLED, "f4_amendment_duplicate", 0)
+
+
 def test_a_404_for_one_filing_does_not_stop_the_others_and_a_later_success_replaces_it(settings, store, sec):
     sec.add(
         listed("gift", acc(1), "2026-12-10T21:49:00Z"),

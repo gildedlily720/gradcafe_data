@@ -1791,11 +1791,13 @@ def test_old_reports_are_history_recent_ones_are_live_and_one_seen_to_appear_is_
     assert d.filing("20038700")["payload"]["visible_at"] == d.clock.stamp
 
 
-def test_a_report_missing_from_a_list_read_long_ago_is_judged_by_its_stamp_not_seen_to_appear(
+def test_a_report_missing_from_a_list_read_long_ago_appeared_no_earlier_than_that_read(
     settings: Settings, store: Store
 ) -> None:
     """The desk was down for 40 hours, inside ALERT_MAX_AGE_HOURS: the report may have been posted at
-    any time in those hours, so "now" would make it look up to 40 hours fresher than it is."""
+    any time in those hours, so "now" would make it look up to 40 hours fresher than it is. The list
+    read 40 hours ago did not have it, so that read is the earliest moment it can have appeared:
+    the age rule counts from there, and the delay figures leave it out."""
     d = desk(settings, store)
     d.go()
     d.house.add(
@@ -1803,14 +1805,56 @@ def test_a_report_missing_from_a_list_read_long_ago_is_judged_by_its_stamp_not_s
     )
     d.later(hours=40)
     after_gap = d.filing("20038500")
-    assert (after_gap["is_backfill"], after_gap["payload"]["visible_at"]) == (1, None)
+    assert (after_gap["is_backfill"], after_gap["payload"]["visible_at"]) == (0, T0)
+    assert after_gap["payload"]["visible_earliest"] is True
+    signal = d.signal("20038500")
+    assert signal is not None and signal["details"]["visible_at"] == T0
+    assert signal["details"]["visible_earliest"] is True
+    assert store.visibility_stats(SRC_HOUSE) is None
 
     # The next poll comes on time again: what is posted now is seen appearing.
     d.house.add(
         report(ref("20038700", filed="2026-12-06"), [row(on="2026-12-02")], filed_at="2026-12-06T15:00:00Z")
     )
     d.later()
-    assert d.filing("20038700")["payload"]["visible_at"] == d.clock.stamp
+    payload = d.filing("20038700")["payload"]
+    assert payload["visible_at"] == d.clock.stamp and "visible_earliest" not in payload
+    assert store.visibility_stats(SRC_HOUSE)["n"] == 1
+
+
+@pytest.mark.parametrize("gap", [timedelta(hours=2), timedelta(minutes=70)])
+def test_a_report_posted_while_the_desk_was_down_for_hours_is_still_news(
+    settings: Settings, store: Store, gap: timedelta
+) -> None:
+    """A restart after a couple of hours down: a report the Clerk posted in the meantime, six days
+    after its filing stamp, appeared at most that long ago. It is news, not history."""
+    d = desk(settings, store)
+    d.go()
+    d.house.add(
+        report(ref("20038500", filed="2026-12-04"), [row(on="2026-11-30")], filed_at="2026-12-04T15:00:00Z")
+    )
+    d.later(seconds=gap.total_seconds())
+    after_gap = d.filing("20038500")
+    assert (after_gap["is_backfill"], after_gap["payload"]["visible_at"]) == (0, T0)
+    assert after_gap["payload"]["visible_earliest"] is True
+    assert store.visibility_stats(SRC_HOUSE) is None
+    d.score()
+    signal = d.signal("20038500")
+    assert signal is not None and (signal["status"], signal["kill_reason"]) == (SIG_PASSED, None)
+
+
+def test_a_report_cannot_have_appeared_before_its_own_stamp(settings: Settings, store: Store) -> None:
+    """The list read 20 hours ago did not have it, but the report was filed after that read: it
+    cannot have appeared before it was filed, so its filing stamp is the earliest moment."""
+    d = desk(settings, store)
+    d.go()
+    d.house.add(
+        report(ref("20039500", filed="2026-12-11"), [row(on="2026-12-08")], filed_at="2026-12-11T09:00:00Z")
+    )
+    d.later(hours=20)
+    appeared = d.filing("20039500")
+    assert (appeared["is_backfill"], appeared["payload"]["visible_at"]) == (0, "2026-12-11T09:00:00Z")
+    assert appeared["payload"]["visible_earliest"] is True
 
 
 def test_reports_left_over_by_the_per_run_cap_are_not_taken_for_new_arrivals(
@@ -1924,9 +1968,10 @@ def test_without_an_age_limit_nothing_is_history(settings: Settings, store: Stor
     d.house.add(
         report(ref("20038002", filed="2026-12-02"), [row(on="2026-11-26")], filed_at="2026-12-02T15:00:00Z")
     )
-    d.later(days=30)  # no limit: still live, but a list read a month ago cannot say when it appeared
+    d.later(days=30)  # no limit: the list read a month ago only says it appeared since then
     late = d.filing("20038002")
-    assert (late["is_backfill"], late["payload"]["visible_at"]) == (0, None)
+    assert (late["is_backfill"], late["payload"]["visible_at"]) == (0, T0)
+    assert late["payload"]["visible_earliest"] is True
     d.house.add(
         report(ref("20038003", filed="2026-12-03"), [row(on="2026-11-27")], filed_at="2026-12-03T15:00:00Z")
     )
