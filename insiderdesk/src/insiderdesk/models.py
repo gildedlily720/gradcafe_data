@@ -140,6 +140,10 @@ KILL_REASONS: dict[str, str] = {
     "pm_excluded_market": "Market not tracked (combination bet, recurring intraday market, or about to end)",
     "pm_no_cluster": "Fewer tracked wallets bought this outcome inside the window than required",
     "pm_resolved": "Market already resolved or closed",
+    "pm_unreadable_row": (
+        "Feed row could not be read (unknown field, malformed value, another wallet's row, or an outcome "
+        "never identified)"
+    ),
     # CONVERGENCE (signal level)
     "score_below_threshold": "Convergence score below the threshold",
     "stale_at_first_sight": "Published before the alert age limit (startup backlog)",

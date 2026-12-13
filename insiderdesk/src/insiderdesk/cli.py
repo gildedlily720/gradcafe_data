@@ -324,6 +324,19 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _serve_until_stopped(server: Any, sock: socket.socket) -> None:
+    """Serve until SIGINT or SIGTERM. While it serves, uvicorn takes either signal itself; once shut
+    down it puts back the handlers it found and raises the signal again. These handlers receive it, so
+    the caller's cleanup runs: without them SIGTERM would end the process by its default action."""
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, setattr, server, "should_exit", True)
+        except (NotImplementedError, RuntimeError):  # Windows: Ctrl-C arrives as KeyboardInterrupt
+            pass
+    await server.serve(sockets=[sock])
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     """Open the terminal on a throwaway database of fictional sample records. No network access."""
     import tempfile
@@ -362,7 +375,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
             create_app(settings, store, demo=True), log_level="warning", access_log=False, lifespan="off"
         )
         try:
-            asyncio.run(uvicorn.Server(config).serve(sockets=[sock]))
+            asyncio.run(_serve_until_stopped(uvicorn.Server(config), sock))
         except KeyboardInterrupt:
             pass
     finally:

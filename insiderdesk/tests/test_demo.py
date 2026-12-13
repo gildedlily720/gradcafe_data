@@ -87,7 +87,8 @@ SOURCE_BOT = {
 FUNNEL_FIELDS = (("scanned", "scanned"), ("kept", "kept"), ("killed", "killed"), ("unparsed", "unparsed"),
                  ("error", "errors"))  # fmt: skip
 KILL_REASONS_USED = " UNION ".join(
-    f"SELECT kill_reason FROM {table}" for table in ("filings", "transactions", "whale_trades", "signals")
+    f"SELECT kill_reason FROM {table}"
+    for table in ("filings", "transactions", "whale_trades", "unreadable_rows", "signals")
 )
 STRAY_FILL = {
     "ext_id": "fill-1",
@@ -174,19 +175,33 @@ def contradicted_fills(store: Store, since: str | None) -> tuple[int, int]:
     return len(notes), len({note["cluster_note"].split(" not emitted:")[0] for note in notes})
 
 
+def unreadable_feed_rows(store: Store, since: str | None) -> int:
+    """Whale feed rows that could not be read (stored ``since``, history excluded). The funnel counts
+    each as scanned and unreadable; WHALE TRACKER's run counts it as unparsed only."""
+    where = "source = ? AND is_backfill = 0" + (" AND observed_at >= ?" if since else "")
+    return int(
+        store.scalar(
+            f"SELECT COUNT(*) FROM unreadable_rows WHERE {where}",
+            (SRC_POLYMARKET, *([since] if since else [])),
+        )
+    )
+
+
 def funnel_matches_runs(store: Store, since: str | None) -> None:
     """The funnel (counted from stored records) equals the totals the bot runs recorded, once the
-    fills of a contradicted cluster are moved back to where the runs counted them."""
+    fills of a contradicted cluster are moved back to where the runs counted them and unreadable
+    feed rows are taken out of the whale scan."""
     funnel = store.funnel(since)
     runs = store.bot_status(since)
     moved, clusters = contradicted_fills(store, since)
+    unread = unreadable_feed_rows(store, since)
     for bot in (BOT_FORM4, BOT_CONGRESS, BOT_WHALES):
         sources = [s for s in SOURCES if SOURCE_BOT[s] == bot]
         totals = runs.get(bot, {}).get("totals") or {}
         for counted, recorded in FUNNEL_FIELDS:
             stored = sum(int(funnel["by_source"][s][counted]) for s in sources)
             if bot == BOT_WHALES:
-                stored += {"kept": moved, "error": clusters - moved}.get(counted, 0)
+                stored += {"kept": moved, "error": clusters - moved, "scanned": -unread}.get(counted, 0)
             assert stored == int(totals.get(recorded) or 0), (since, bot, counted)
     emitted = sum(int((runs.get(bot, {}).get("totals") or {}).get("signals") or 0)
                   for bot in (BOT_FORM4, BOT_CONGRESS, BOT_WHALES))  # fmt: skip
@@ -355,6 +370,9 @@ def test_all_four_sources_fill_the_funnel_in_realistic_proportions(sample):
     assert by_source[SRC_HOUSE]["error"], "a House report could not be fetched"
     fills = by_source[SRC_POLYMARKET]
     assert max(fills["reasons"], key=fills["reasons"].get) == "pm_no_cluster"
+    assert fills["unparsed"] == fills["reasons"]["pm_unreadable_row"] == 1, (
+        "a feed row the parser cannot read"
+    )
     assert fills["reasons"]["pm_no_cluster"] > fills["killed"] / 2
 
 
@@ -627,20 +645,10 @@ def free_port() -> int:
     pytest.skip("no free port between 8800 and 8899")
 
 
-# uvicorn re-raises the signal that stopped it once it has shut down; cmd_demo handles the
-# KeyboardInterrupt that SIGINT turns into, but nothing handles SIGTERM, so the process dies by the
-# signal before its cleanup runs and leaves the throwaway database behind.
-SIGTERM_UNHANDLED = pytest.mark.xfail(
-    strict=True, reason="cli.cmd_demo does not handle SIGTERM: it exits by the signal and skips its cleanup"
-)
-
-
+# uvicorn raises the signal that stopped it again once it has shut down; cmd_demo's own handlers take
+# it, so SIGTERM (what systemd and docker send) cleans up as Ctrl-C does.
 @pytest.mark.parametrize(
-    "sig",
-    [
-        pytest.param(signal.SIGINT, id="SIGINT"),
-        pytest.param(signal.SIGTERM, marks=SIGTERM_UNHANDLED, id="SIGTERM"),
-    ],
+    "sig", [pytest.param(signal.SIGINT, id="SIGINT"), pytest.param(signal.SIGTERM, id="SIGTERM")]
 )
 def test_cli_demo_serves_the_sample_terminal_and_shuts_down_cleanly(tmp_path, sig):
     port = free_port()

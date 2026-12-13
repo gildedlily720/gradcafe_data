@@ -78,6 +78,7 @@ from .models import (
     KIND_WHALE_CLUSTER,
     SRC_FORM4,
     SRC_HOUSE,
+    SRC_POLYMARKET,
     SRC_SENATE,
     UNPARSED,
     Filing,
@@ -544,6 +545,9 @@ class Find:
     # The chain contradicts a cluster signalled earlier: the fills it was built from and why. The fills
     # become errors and the run counts one error, as WHALE TRACKER does.
     contradicted: tuple[list[str], str] | None = None
+    # Feed rows that could not be read at all: (key, the parser's reason). WHALE TRACKER records each
+    # once (store.save_unreadable_rows) and its run counts them as unparsed, not as scanned.
+    unreadable: list[tuple[str, str]] = field(default_factory=list)
 
 
 # Row recipes for Form 4 noise: (SEC code, table, acquired/disposed, kill reason).
@@ -1229,6 +1233,7 @@ class Desk:
         # Rows stamped by the wall clock when they are stored, and the moment of the story they belong to.
         self._filing_stamps: list[tuple[str, int]] = []
         self._fill_stamps: list[tuple[str, int]] = []
+        self._unreadable_stamps: list[tuple[str, str, str]] = []  # (moment, source, key) of unreadable rows
         self._signal_stamps: list[tuple[str, str, int]] = []
         self._refresh_stamps: list[tuple[str, int]] = []  # signals emitted again: only updated_at moves
         self._run_stamps: list[tuple[str, str, int]] = []
@@ -1310,6 +1315,7 @@ class Desk:
         stats = RunStats(requests=polls)
         tally: dict[str, list[int]] = {}  # source -> [new, kept, older, not read]
         contradicted = 0  # signals that now record a contradiction by the chain
+        unreadable = 0  # feed rows that could not be read, seen for the first time
         depth = ""
         for find in self.finds.pop((bot, at), []):
             filing = find.filing
@@ -1361,7 +1367,15 @@ class Desk:
                 self._record_contradiction(find.signals[0].key, *find.contradicted)
                 stats.errors += 1
                 contradicted += 1
-        stats.note = self._note(bot, index, tally, contradicted=contradicted)
+            if find.unreadable:
+                rows = [(key, why, False) for key, why in find.unreadable]
+                fresh = sum(
+                    self.store.save_unreadable_rows(SRC_POLYMARKET, "pm_unreadable_row", rows).values()
+                )
+                self._unreadable_stamps += [(stamp, SRC_POLYMARKET, key) for key, _why in find.unreadable]
+                stats.unparsed += fresh
+                unreadable += fresh
+        stats.note = self._note(bot, index, tally, contradicted=contradicted, unreadable=unreadable)
         self.store.finish_run(run_id, stats, ok=True)
         return depth
 
@@ -1386,7 +1400,9 @@ class Desk:
         for fill_id in ids:
             self.store.set_whale_trade_details(fill_id, {"cluster_note": f"cluster {key} not emitted: {why}"})
 
-    def _note(self, bot: str, index: int, tally: dict[str, list[int]], *, contradicted: int = 0) -> str:
+    def _note(
+        self, bot: str, index: int, tally: dict[str, list[int]], *, contradicted: int = 0, unreadable: int = 0
+    ) -> str:
         """The run note, worded like the notes the source bots write."""
 
         def sentence(key: str) -> str:
@@ -1405,6 +1421,8 @@ class Desk:
             note = sentence(SRC_FORM4 if bot == BOT_FORM4 else BOT_WHALES)
             if contradicted:
                 note += f"; {contradicted} signal{'' if contradicted == 1 else 's'} marked contradicted by the chain"
+            if unreadable:
+                note += f"; {unreadable} unreadable row{'' if unreadable == 1 else 's'} counted"
             return note
         wait = float(self.settings.senate_poll_seconds) - float(self.settings.house_poll_seconds)
         senate = sentence(SRC_SENATE) if index % 2 == 0 else f"next poll in {wait:.0f} s"
@@ -1930,6 +1948,10 @@ class Desk:
             "1 of 4 fill(s) could not be checked; first: the node has no receipt for this transaction (yet)"
         )
         self.contradict(today, doubted, 26, today.at(1110) + timedelta(seconds=320))
+        # Two hours ago a wallet's poll served a row with a field the verified format does not have. It is
+        # counted as unreadable once, never stored or guessed at: a change of the feed shows up this way.
+        self.add(today, BOT_WHALES, now - timedelta(hours=2),
+                 Find(unreadable=[(f"unreadable:{'5e' * 8}:0", "unknown_field")]))  # fmt: skip
         # Nine hours ago: four wallets, two of them in the top ten (92: briefed; the price has
         # risen since). Five hours later six more buy the same outcome (90): inside the cool-down.
         self.cluster(today, now - timedelta(hours=9), "cup", 0, [(3, 190_000, 0.41, 0), (9, 150_000, 0.41, 150),
@@ -1992,6 +2014,10 @@ class Desk:
         with self.store.tx() as conn:
             conn.executemany("UPDATE filings SET observed_at = ? WHERE id = ?", self._filing_stamps)
             conn.executemany("UPDATE whale_trades SET observed_at = ? WHERE id = ?", self._fill_stamps)
+            conn.executemany(
+                "UPDATE unreadable_rows SET observed_at = ? WHERE source = ? AND key = ?",
+                self._unreadable_stamps,
+            )
             conn.executemany(
                 "UPDATE signals SET created_at = ?, updated_at = ? WHERE id = ?", self._signal_stamps
             )
