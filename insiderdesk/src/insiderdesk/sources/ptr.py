@@ -73,7 +73,9 @@ class PtrReport:
 
     ref: ReportRef
     filer_name: str  # as printed on the report itself
-    filed_at: str | None  # ISO-8601 UTC; midnight UTC of the filing date when only a date is known
+    # ISO-8601 UTC. When only the date is known, the chambers differ: House reports write 00:00 U.S.
+    # Eastern of that date (04:00Z or 05:00Z), Senate paper reports write midnight UTC.
+    filed_at: str | None
     filed_precision: str  # PRECISION_MINUTE | PRECISION_DATE
     rows: list[PtrRow] = field(default_factory=list)
     paper: bool = False

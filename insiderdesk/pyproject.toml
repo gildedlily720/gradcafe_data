@@ -13,6 +13,8 @@ dependencies = [
   "defusedxml>=0.7",
   "beautifulsoup4>=4.12",
   "pdfplumber>=0.11",
+  # The House PDF checks rely on this release's internals (pdfplumber 0.11.10/0.11.11 pin it too).
+  "pdfminer.six==20260107",
 ]
 
 [project.optional-dependencies]

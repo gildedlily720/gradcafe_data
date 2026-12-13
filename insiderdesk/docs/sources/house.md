@@ -1698,11 +1698,17 @@ below; the rest of 12.1 stands.
    scans use a cross-reference stream and one object stream, which pdfminer decodes while it opens
    the file; both are read and checked before it does (point 3). Every font a page names is a Type0
    font, an object of its own, with the encoding Identity-H and a ToUnicode map, over a CIDFontType2
-   font with an embedded TrueType program; the scans name no font. The limits of the second group
-   are about 4 times the most seen on a page and 3 times the most seen in a document; those of the
-   first and third groups have wider margins because a file at the limit still costs little (point
-   3) and an 80-page document would have about 3 times the counts of the 26-page one. The limit on
-   codes leaves room for one map of every 2-byte code in a single range, a form no PTR uses:
+   font with an embedded TrueType program; the scans name no font. No object is nothing but a
+   reference to another, every glyph width is a number, every font descriptor names its font with a
+   name, the document information holds at most 4 values (none an array or a dictionary), and no PDF
+   has page labels; the values the libraries resolve in full number at most 276 in one document and
+   nest 1 deep. The 24 encrypted PTRs use RC4 with a 128-bit key (V 2, R 3). The limits of the
+   second group are about 4 times the most seen on a page and 3 times the most seen in a document;
+   those of the first and third groups have wider margins because a file at the limit still costs
+   little (point 3) and an 80-page document would have about 3 times the counts of the 26-page one.
+   The limit on codes leaves room for one map of every 2-byte code in a single range, a form no PTR
+   uses. The limits on what the libraries resolve in full and decrypt are 4 to 80 times the most
+   seen:
 
    | What | Most seen | Limit |
    |---|---|---|
@@ -1724,9 +1730,14 @@ below; the rest of 12.1 stands.
    | Fonts the pages and their forms name, per document | 3 | 16 (`MAX_FONTS`) |
    | One ToUnicode map | 960 bytes | 64 KiB (`MAX_CMAP_BYTES`) |
    | Codes the maps give a text for (ranges in full, each font counted) | 155 | 65,536 (`MAX_CMAP_ENTRIES`) |
-   | Glyph widths the CID fonts declare, counted the same way | 203 | 65,536 (`MAX_WIDTH_ENTRIES`) |
+   | Glyph widths the fonts declare, counted the same way | 203 | 65,536 (`MAX_WIDTH_ENTRIES`) |
    | Arrays inside one another in content and in maps | 1 | 16 (`MAX_NESTING`) |
    | Operands waiting for an operator | 6 | 64 (`MAX_OPERANDS`) |
+   | Values resolved in full, references followed each time, per document | 276 | 10,000 (`MAX_RESOLVED`) |
+   | Arrays and dictionaries inside one another in those values | 1 | 16 (`MAX_NESTING`) |
+   | One stream of an encrypted PDF, as stored | 31,072 bytes | 128 KiB (`MAX_ENCRYPTED_STREAM`) |
+   | One string of an encrypted PDF | 52 bytes | 4 KiB (`MAX_ENCRYPTED_STRING`) |
+   | All streams and strings of an encrypted PDF, as stored | 244,696 bytes | 1 MiB (`MAX_ENCRYPTED_BYTES`) |
 
 3. **No bound on parse time or memory (F3).** Reproduced with the reviewer's files: four of them,
    3,156 to 12,833 bytes, took 3.5 to 23.6 s and 210 to 1,081 MB before the change. Every limit of
@@ -1769,9 +1780,39 @@ below; the rest of 12.1 stands.
    interpreter code reading through a parser that refuses nesting deeper than 16, and refusing to
    hold more than 64 operands (`_Interpreter`). Each of these files is now refused in at most
    0.01 s with at most 37 MiB of peak RSS, and the costliest fonts that pass every limit (16 fonts,
-   64 KiB maps, 65,536 codes and 65,536 widths in all) take 0.25 s and 67 MiB. The costliest
-   file that passes every limit (16,206 bytes, 38 pages) takes 20 to 24 s and 74 MiB of peak RSS
-   before it is refused for its layout. There is no timeout and no child process: Python cannot stop
+   64 KiB maps, 65,536 codes and 65,536 widths in all) take 0.25 s and 67 MiB. A sixth gap is in
+   what the libraries resolve in full. pdfminer's `resolve1` follows an object that is nothing but a
+   reference to another with no guard, so an object that names itself hung the parse for good (646
+   bytes, also with the original code). pdfplumber resolves the document information while it opens
+   a file, the rotation and boxes of a page when it makes it, what pdfminer copies from an image each
+   time it is drawn and the font name for every character; pdfminer resolves the bounding box and the
+   widths of every font and reads the page label tree when it lists the pages. Each follows every
+   reference every time it meets it, so a chain of 40 arrays, each naming the next twice, is 2**40
+   values: files of 2.7 to 2.9 KB built so (the document information, a page rotation or box, a font
+   bounding box) ran for more than 20 to 40 s, and files of 1.5 to 2.1 KB of 8 arrays each naming the
+   next 10 times (the document information, four page boxes, a font bounding box, name and widths,
+   three values of an image) for more than 30 s, as did a 1.6 KB page label tree built the same way;
+   five of these ran for more than 20 s with the original code too. Checking this fix also showed
+   that pdfplumber's `PDF.close()`, which ends its `with` block, makes a `Page` of every page, so a
+   file a check had refused still had every box resolved. Now `house_pdf` refuses an object that is
+   nothing but a reference before pdfminer opens the file, walks every value the libraries resolve in
+   full before they do, following the same references (`_Resolved`: at most `MAX_RESOLVED` values in
+   a document, nested at most 16 deep, counted before they are read), refuses a width that is not a
+   number and a font name that is an array or a dictionary, counts the widths of every font, reads
+   the document information with pdfminer's recovery off, and closes pdfplumber only once every check
+   has passed. Each of these files is now refused in at most 0.08 s with at most 40 MiB of peak RSS
+   (a 3.5 KB file of 16 fonts sharing 95,000 widths in 0.45 s and 54 MiB). A seventh gap is in
+   decryption: pdfminer decrypts RC4, the cipher of the 24 encrypted PTRs, in pure Python and builds
+   the result one byte at a time, so the time grows with the square of the length (64 KiB took
+   0.06 s, 256 KiB 1.2 s and 1 MiB 43 s), and the stream check of point 1 decrypts every compressed
+   stream: a 2 MiB encrypted file took 165 s, and with the original code a page whose content stream
+   holds 1 MB took 20 s. Now `house_pdf` counts what pdfminer would decrypt before it opens the file
+   (`_encrypted_bytes`) and refuses a stream longer than 128 KiB, a string longer than 4 KiB and more
+   than 1 MiB in all; those files are refused in at most 0.01 s, and the most an encrypted file may
+   store (eight streams just under 128 KiB) takes 3.8 to 4.3 s to decrypt and read. The costliest
+   file that passes every limit (16,206 bytes, 38 pages) takes 20 to 24 s and 75 MiB of peak RSS
+   before it is refused for its layout (20.1 and 20.4 s on the final code); encrypted, it would take
+   about 4 s more (inferred, not built). There is no timeout and no child process: Python cannot stop
    a thread, `asyncio.wait_for` would give up waiting while the parse went on and would release the
    lock that keeps parses one at a time, and the brief asks for a worker thread. The checks add 35
    to 65 % to the parse time of a real PTR (best of two runs, each alternated with the old code:
@@ -1806,9 +1847,8 @@ below; the rest of 12.1 stands.
    answered but the index was never read, so the bot records a failed pass instead of passing old
    PTRs off as new. Evidence: in the first case discover raises until the index is read and then
    returns 66 dated references; the other two return 66 dated references, and the DocID whose row
-   was skipped keeps its date. A row that
-   `parse_index` skips on the very first index read of a desk still has no stored date: if the
-   search lists that DocID, it is returned undated.
+   was skipped keeps its date. A row that `parse_index` skips on the very first index read of a desk
+   still has no stored date: if the search lists that DocID, it is returned undated.
 7. **The previous year (F4, F5).** The daily look at the previous year is noted whenever its search
    answered, whatever its index did, so a broken previous-year index no longer makes the search run
    at every poll (in February 2027 with a 2026 index the parser refuses: 1 search of 2026 a day
@@ -1827,23 +1867,27 @@ below; the rest of 12.1 stands.
    `index_failures`, `index_failed_at` and `index_error`, a `problems` list (a search failing in a
    row, PTRs held back) and `counts.held_back`.
 10. **Logging (F8, F10).** Anomalies are logged once, when a new search or index answer is stored:
-   names outside the verified shape, an address under another year, a DocID in two indexes, rows a
-   newer index leaves out, search rows that link to a PTR under a label other than `PTR Original`,
-   and a search that lists filings but no PTR where the last one listed some. Building references,
-   `discover` and `state()` log nothing.
+    names outside the verified shape, an address under another year, a DocID in two indexes, rows a
+    newer index leaves out, search rows that link to a PTR under a label other than `PTR Original`,
+    and a search that lists filings but no PTR where the last one listed some. Building references,
+    `discover` and `state()` log nothing.
 11. **pdfminer.six is imported directly (F11)** but only pdfplumber is declared in `pyproject.toml`,
-   which this module does not own; the change was reported. pdfplumber 0.11.10 and 0.11.11 both pin
-   pdfminer.six 20260107, the only version these checks were run with.
+    which this module does not own; the change was reported. pdfplumber 0.11.10 and 0.11.11 both
+    pin pdfminer.six 20260107, the only version these checks were run with.
 
-Evidence after the changes: `tests/test_house_pdf.py` 215 tests and `tests/test_house.py` 160 (plus
+Evidence after the changes: `tests/test_house_pdf.py` 262 tests and `tests/test_house.py` 160 (plus
 the live test), all passing under Python 3.13 (pdfplumber 0.11.11) and 3.10 (0.11.10) and in the
 time zones Asia/Tokyo and America/Los_Angeles; 31 of the poller tests fail on the code before the
 change, 23 of the 24 tests of the checks made before opening fail on the parser as committed before
-them (the 24th, a scan that must still be read, passes on both), and each of the 10 bounds of those
-checks, disabled alone, fails at least one test. On the 39 PDFs (35 from the recon and the 4 of
-12.2): 36 e-filed documents and 1,486 rows, a label count equal to the row count in each, no
-warning, 15 of 15 goldens equal, and the three scans read as paper with one warning each. 0.71 s a
-document on average (median 0.33 s, at most 3.3 to 3.8 s for the 23- and 26-page documents), of
-which the checks made before opening take at most 16 ms; at most 6.7 MiB of traced memory, and at
-most 54 MiB of peak RSS for a fresh process that parses one document, 3.6 MiB above what it holds
-after its imports.
+them (the 24th, a scan that must still be read, passes on both), each of the 10 bounds of those
+checks, disabled alone, fails at least one test, and so does each of the 40 checks of the fonts, the
+content, the references, the values resolved in full, the decryption and the closing of pdfplumber.
+On the 39 PDFs (35 from the recon and the 4 of 12.2): 36 e-filed documents and 1,486 rows, a label
+count equal to the row count in each, no warning, 15 of 15 goldens equal, and the three scans read
+as paper with one warning each. 0.70 s a document on average (median 0.39 s, at most 3.5 s for the
+26-page document; 0.76 s, 0.46 s and 3.8 s in an earlier run), of which the checks made before
+opening take at most 16 ms; at most 6.7 MiB of traced memory, and at most 55 MiB of peak RSS for a
+fresh process that parses one document, at most 3.6 MiB above what it holds after its imports. The
+3,959 damaged copies of point 1 and the 82 hostile files of point 3 give the same results on the
+final code: 3,850 refused, 109 read in full, none partly; 81 refused and the one valid scan among
+them read.

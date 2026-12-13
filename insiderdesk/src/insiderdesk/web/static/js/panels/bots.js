@@ -289,6 +289,11 @@ function renderSources(list, sources) {
       if (parseTs(info.last_ok_at)) bits.push(` · list read ${etStamp(info.last_ok_at)}`);
       if (!on && isText(info.reason)) bits.push(h("span", { class: "src-why" }, `Why: ${info.reason}`));
       if (isText(info.last_error)) bits.push(h("span", { class: "src-why is-attn" }, `Last error: ${info.last_error}`));
+      const state = info.state && typeof info.state === "object" ? info.state : {};
+      const problems = Array.isArray(state.problems) ? state.problems.filter(isText) : [];
+      for (const problem of problems.slice(0, 5)) bits.push(h("span", { class: "src-why is-attn" }, problem));
+      if (problems.length > 5) bits.push(h("span", { class: "src-why is-attn" }, `and ${problems.length - 5} more`));
+      if (isText(state.error)) bits.push(h("span", { class: "src-why is-attn" }, `Status unreadable: ${state.error}`));
       return h("li", null, ...bits);
     }),
   );

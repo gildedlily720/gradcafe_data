@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import functools
+import hashlib
 import io
 import json
 import math
@@ -20,8 +21,10 @@ from collections.abc import Sequence
 
 import pdfplumber
 import pytest
+from pdfminer.arcfour import Arcfour
 from pdfminer.cmapdb import FileUnicodeMap
-from pdfminer.pdfdocument import PDFDocument
+from pdfminer.data_structures import NumberTree
+from pdfminer.pdfdocument import PDFDocument, PDFXRefFallback
 from pdfminer.pdfinterp import PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 from pdfminer.pdfparser import PDFParser
@@ -795,6 +798,11 @@ def no_layout(monkeypatch) -> None:
     monkeypatch.setattr(house_pdf, "_page_lines", lambda page: pytest.fail("a page was laid out"))
 
 
+def no_pages(monkeypatch) -> None:
+    """Fail the test if pdfplumber makes a ``Page``: it resolves the page's rotation and boxes in full."""
+    monkeypatch.setattr(pdfplumber.pdf, "Page", lambda *a, **k: pytest.fail("pdfplumber made a page"))
+
+
 @pytest.mark.parametrize("keep", [0.3, 0.5, 0.7])
 def test_a_damaged_content_stream_is_an_error_and_never_a_shorter_report(monkeypatch, keep: float):
     """The end of page 9's content zeroed in place used to give 92, 94 or 96 of 99 rows and no warning."""
@@ -842,7 +850,7 @@ def test_an_object_the_cross_reference_table_misplaces_is_an_error(monkeypatch):
     ):
         parse_ptr_pdf(bytes(data), ref_for("20035491"))
     # the check made once the file is open still holds without the one made before opening it
-    monkeypatch.setattr(house_pdf, "_check_before_opening", lambda data: None)
+    monkeypatch.setattr(house_pdf, "_check_before_opening", lambda data: 1)  # the one section it would read
     with pytest.raises(HouseParseError, match=rf"object {page2}, listed in the cross-reference table"):
         parse_ptr_pdf(bytes(data), ref_for("20035491"))
 
@@ -947,9 +955,11 @@ def test_what_the_whole_document_draws_is_limited_before_any_page_is_laid_out(mo
 
 
 def test_the_page_limit_is_checked_before_any_stream_or_page_is_read(monkeypatch):
+    """Not even on a refusal may pdfplumber make the pages (its PDF.close() used to make them all)."""
     monkeypatch.setattr(house_pdf, "MAX_PDF_PAGES", 1)
     monkeypatch.setattr(house_pdf, "_check_streams", lambda doc: pytest.fail("the streams were read"))
     no_layout(monkeypatch)
+    no_pages(monkeypatch)
     with pytest.raises(HouseParseError, match="more than the 1 pages"):
         parse_ptr_pdf(pdf_bytes("20038015"), ref_for("20038015"))
 
@@ -1005,6 +1015,16 @@ def font_pdf(
 def fonts_not_built(monkeypatch) -> None:
     """Fail the test if pdfminer builds a font: the check under test has to come first."""
     monkeypatch.setattr(PDFResourceManager, "get_font", lambda *a, **k: pytest.fail("pdfminer built a font"))
+
+
+def chain(first: int, levels: int, width: int = 1) -> dict[int, bytes]:
+    """Objects ``first`` ... ``first + levels``: each an array naming the next ``width`` times; the last is 0.
+
+    Resolved in full, that is ``width ** levels`` values nested ``levels`` deep: 2**40 fit in 1.8 KB.
+    """
+    bodies = {n: b"[" + b" ".join([b"%d 0 R" % (n + 1)] * width) + b"]" for n in range(first, first + levels)}
+    bodies[first + levels] = b"0"
+    return bodies
 
 
 HEADINGS_MISSING = "shows none of the headings of the verified layout"  # a font that passed every check
@@ -1079,6 +1099,54 @@ def test_fonts_built_like_those_of_the_ptrs_pass_the_font_checks(unicode_map: by
             "the font F1 is written into the resource dictionary instead of being an object of its own",
         ),
         ({"font": b"<< /Type /Font /Subtype /Type9 /BaseFont /Helvetica >>"}, "is of the kind Type9"),
+        (  # pdfplumber resolves the name in full for every character shown
+            {
+                "descendant": CID_FONT.replace(b" /DW", b" /FontDescriptor 8 0 R /DW"),
+                "more": [b"<< /Type /FontDescriptor /FontName [/A /B] /FontBBox [0 0 1000 1000] >>"],
+            },
+            "the font F1 has a /FontName that is an array or a dictionary",
+        ),
+        (
+            {
+                "descendant": CID_FONT.replace(b" /DW", b" /FontDescriptor 8 0 R /DW"),
+                "more": [
+                    b"<< /Type /FontDescriptor /FontName /AAAAAA+Arial /FontBBox 9 0 R >>",
+                    *chain(9, 17).values(),
+                ],
+            },
+            "the font F1: its /FontBBox nests arrays and dictionaries more than 16 deep",
+        ),
+        (  # the descriptor of a simple font is read as that of a CID font
+            {
+                "font": b"<< /Type /Font /Subtype /TrueType /BaseFont /AAAAAA+Arial "
+                b"/Encoding /WinAnsiEncoding "
+                b"/FirstChar 65 /LastChar 65 /Widths [500] /FontDescriptor 8 0 R >>",
+                "more": [b"<< /Type /FontDescriptor /FontName << /A 1 >> /FontBBox [0 0 1000 1000] >>"],
+            },
+            "the font F1 has a /FontName that is an array or a dictionary",
+        ),
+        (  # a Type 3 font without a descriptor: pdfminer resolves the font's own /FontBBox in full
+            {
+                "font": b"<< /Type /Font /Subtype /Type3 /FontBBox 8 0 R /FontMatrix [0.001 0 0 0.001 0 0] "
+                b"/CharProcs << >> /Encoding << /Differences [65 /a] >> /FirstChar 65 /LastChar 65 "
+                b"/Widths [500] >>",
+                "more": list(chain(8, 17).values()),
+            },
+            "the font F1: its /FontBBox nests arrays and dictionaries more than 16 deep",
+        ),
+        (  # pdfminer resolves every width in full: here 2**40 values in 1.8 KB
+            {"descendant": CID_FONT.replace(b"[3 [278] 36 [667]]", b"[3 [8 0 R]]"), "more": [b"[1 2]"]},
+            "the font F1 declares a glyph width that is not a number",
+        ),
+        (
+            {
+                "font": b"<< /Type /Font /Subtype /TrueType /BaseFont /AAAAAA+Arial "
+                b"/Encoding /WinAnsiEncoding "
+                b"/FirstChar 65 /LastChar 66 /Widths [500 8 0 R] >>",
+                "more": [b"[500]"],
+            },
+            "the font F1 declares a glyph width that is not a number",
+        ),
         (  # a 1 MB Type 1 header of brackets took 5.6 s and 245 MB
             {
                 "font": b"<< /Type /Font /Subtype /Type1 /BaseFont /AAAAAA+Embedded /FirstChar 65 /LastChar 65 "
@@ -1117,6 +1185,15 @@ def test_the_codes_and_widths_of_the_fonts_are_counted_over_the_document(monkeyp
     sixty_widths = CID_FONT.replace(b"[3 [278] 36 [667]]", b"[0 59 500]")
     with pytest.raises(HouseParseError, match="the font F2 declares more glyph widths than the 100"):
         parse_ptr_pdf(font_pdf(descendant=sixty_widths, **two_fonts), ref_for("20036867"))
+    simple = (  # two TrueType fonts that share one /Widths array of 60: pdfminer builds 60 widths for each
+        b"<< /Type /Font /Subtype /TrueType /BaseFont /AAAAAA+Arial /Encoding /WinAnsiEncoding /FirstChar 0 "
+        b"/Widths 9 0 R >>"
+    )
+    with pytest.raises(HouseParseError, match="the font F2 declares more glyph widths than the 100"):
+        parse_ptr_pdf(
+            font_pdf(simple, named=b"/F1 5 0 R /F2 8 0 R", more=[simple, b"[" + b"500 " * 60 + b"]"]),
+            ref_for("20036867"),
+        )
     # a range is counted before pdfminer's code adds its codes one by one, even in the check itself
     monkeypatch.setattr(FileUnicodeMap, "add_cid2unichr", lambda *a: pytest.fail("a code was added"))
     with pytest.raises(
@@ -1166,6 +1243,134 @@ def test_content_is_interpreted_with_bounds_before_it_is_laid_out(monkeypatch, c
 def test_content_within_the_bounds_is_read():
     within = DRAW_PIXEL + b" " + b"[" * 16 + b"]" * 16 + b" " + b"1 " * 63
     assert parse_ptr_pdf(build_pdf([within]), ref_for("9116421")).paper
+
+
+def scan_with(
+    *,
+    page: bytes = b"",
+    colorspace: bytes = b"/DeviceGray",
+    more: dict[int, bytes] | None = None,
+    trailer=b"",
+    catalog: bytes = b"",
+) -> bytes:
+    """A one-page scan like ``scan_pdf(1)``: ``page`` keys are added to the page dictionary (a key given
+    twice takes the second value), ``colorspace`` is the colour space of the image, ``more`` are objects
+    6, 7 ..., ``trailer`` keys go into the trailer and ``catalog`` keys into the catalog."""
+    bodies = {
+        1: b"<< /Type /Catalog /Pages 2 0 R " + catalog + b">>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 4 0 R >> >> "
+        b"/Contents 5 0 R " + page + b">>",
+        4: GREY_PIXEL.replace(b"/DeviceGray", colorspace),
+        5: stream_object(DRAW_PIXEL),
+        **(more or {}),
+    }
+    return assemble(bodies, trailer=trailer)
+
+
+@pytest.mark.parametrize("key", ["Rotate", "MediaBox", "CropBox", "TrimBox", "BleedBox", "ArtBox"])
+def test_the_rotation_and_boxes_of_a_page_are_walked_before_pdfplumber_resolves_them(monkeypatch, key):
+    """Resolved in full when pdfplumber makes a page: a 2.7 KB /Rotate of 2**40 values ran for over 40 s."""
+    no_pages(monkeypatch)
+    no_layout(monkeypatch)
+    data = scan_with(page=b"/%s 6 0 R " % key.encode(), more=chain(6, 17))
+    with pytest.raises(
+        HouseParseError, match=f"the /{key} of page 1 nests arrays and dictionaries more than 16"
+    ):
+        parse_ptr_pdf(data, ref_for("9116421"))
+    wide = scan_with(page=b"/%s 6 0 R " % key.encode(), more=chain(6, 14, width=2))
+    with pytest.raises(HouseParseError, match=f"the /{key} of page 1 brings the values .* past 10,000"):
+        parse_ptr_pdf(wide, ref_for("9116421"))
+
+
+def test_the_document_information_is_walked_before_pdfplumber_opens_the_file(monkeypatch):
+    """pdfplumber resolves every value of it in full while it opens the file, before any check can run."""
+    monkeypatch.setattr(pdfplumber, "open", lambda *a, **k: pytest.fail("pdfplumber opened the PDF"))
+    info = {6: b"<< /Producer (scanner) /Title 7 0 R >>"}
+    with pytest.raises(HouseParseError, match="the document information entry /Title nests arrays and dict"):
+        parse_ptr_pdf(scan_with(more={**info, **chain(7, 17)}, trailer=b"/Info 6 0 R "), ref_for("9116421"))
+    with pytest.raises(HouseParseError, match="the document information entry /Title brings the values"):
+        parse_ptr_pdf(
+            scan_with(more={**info, **chain(7, 14, 2)}, trailer=b"/Info 6 0 R "), ref_for("9116421")
+        )
+
+
+def label_tree(first: int, levels: int, width: int = 1) -> dict[int, bytes]:
+    """Objects ``first`` ... ``first + levels`` of a page label tree: each node's /Kids names the next
+    ``width`` times, and the last node labels every page with its number."""
+    bodies = {
+        n: b"<< /Kids [" + b" ".join([b"%d 0 R" % (n + 1)] * width) + b"] >>"
+        for n in range(first, first + levels)
+    }
+    bodies[first + levels] = b"<< /Nums [0 << /S /D >>] >>"
+    return bodies
+
+
+def test_the_page_label_tree_is_walked_before_pdfminer_reads_it(monkeypatch):
+    """pdfminer reads it when it yields the first page, every /Kids reference followed every time it is
+    met: a 1.6 KB tree 8 nodes deep, each naming the next 10 times, ran for more than 30 s."""
+    monkeypatch.setattr(NumberTree, "_parse", lambda self: pytest.fail("pdfminer read the page labels"))
+    no_pages(monkeypatch)
+    with pytest.raises(HouseParseError, match="the page label tree of the PDF nests arrays and dictionaries"):
+        parse_ptr_pdf(scan_with(catalog=b"/PageLabels 6 0 R ", more=label_tree(6, 8)), ref_for("9116421"))
+    with pytest.raises(
+        HouseParseError, match="the page label tree of the PDF brings the values .* past 10,000"
+    ):
+        parse_ptr_pdf(
+            scan_with(catalog=b"/PageLabels 6 0 R ", more=label_tree(6, 6, width=5)), ref_for("9116421")
+        )
+
+
+def test_what_pdfminer_copies_from_an_image_is_walked_every_time_the_image_is_drawn(monkeypatch):
+    """pdfplumber resolves an image's size, mask, bits and colour space in full for every drawing of it."""
+    no_layout(monkeypatch)
+    with pytest.raises(HouseParseError, match="page 1: the image Im0: its /ColorSpace nests arrays"):
+        parse_ptr_pdf(scan_with(colorspace=b"6 0 R", more=chain(6, 17)), ref_for("9116421"))
+    # each page: its /MediaBox, 5 values, and the 4 values of its one image, each drawing counted
+    monkeypatch.setattr(house_pdf, "MAX_RESOLVED", 17)
+    with pytest.raises(
+        HouseParseError, match="page 2: the image Im0: its /ColorSpace brings the values .* past 17"
+    ):
+        parse_ptr_pdf(scan_pdf(2), ref_for("9116421"))
+    monkeypatch.setattr(house_pdf, "MAX_RESOLVED", 12)
+    with pytest.raises(
+        HouseParseError, match="page 1: the image Im0: its /ColorSpace brings the values .* past 12"
+    ):
+        parse_ptr_pdf(build_pdf([DRAW_PIXEL + b" " + DRAW_PIXEL]), ref_for("9116421"))
+
+
+def test_values_within_the_bounds_are_resolved(monkeypatch):
+    info = {6: b"<< /Title 7 0 R >>"}
+    assert parse_ptr_pdf(
+        scan_with(more={**info, **chain(7, 16)}, trailer=b"/Info 6 0 R "), ref_for("9116421")
+    ).paper
+    assert parse_ptr_pdf(scan_with(colorspace=b"6 0 R", more=chain(6, 12, 2)), ref_for("9116421")).paper
+    labels = scan_with(catalog=b"/PageLabels 6 0 R ", more=label_tree(6, 6, width=2))  # 64 leaves, 14 deep
+    assert parse_ptr_pdf(labels, ref_for("9116421")).paper
+    monkeypatch.setattr(house_pdf, "MAX_RESOLVED", 18)
+    assert parse_ptr_pdf(scan_pdf(2), ref_for("9116421")).paper
+    monkeypatch.setattr(house_pdf, "MAX_RESOLVED", 13)
+    assert parse_ptr_pdf(build_pdf([DRAW_PIXEL + b" " + DRAW_PIXEL]), ref_for("9116421")).paper
+
+
+def test_the_walk_counts_every_value_as_often_as_it_is_reached_and_before_it_reads_it(monkeypatch):
+    shared = [1, 2, 3]
+    resolved = house_pdf._Resolved()
+    resolved.walk([shared, {"A": shared}], "a test value")
+    assert resolved.values == 1 + 2 + 3 + 1 + 3  # the list, its 2 items, the 3 of one, the 1 of the dict, 3
+    nested: list = []
+    for _ in range(15):
+        nested = [nested]
+    house_pdf._Resolved().walk(nested, "16 arrays")
+    with pytest.raises(HouseParseError, match="17 arrays nests arrays and dictionaries more than 16 deep"):
+        house_pdf._Resolved().walk([nested], "17 arrays")
+    calls = []
+    monkeypatch.setattr(house_pdf, "resolve1", lambda value: calls.append(value) or value)
+    with pytest.raises(HouseParseError, match="a wide value brings the values .* past 10,000"):
+        house_pdf._Resolved().walk([list(range(20_000))] * 10, "a wide value")
+    assert (
+        len(calls) == 2
+    )  # the outer list and the first wide one: their items are counted before they are read
 
 
 def xref_stream_pdf(
@@ -1228,6 +1433,7 @@ def xref_stream_pdf(
 def not_opened(monkeypatch) -> None:
     """Fail the test if pdfminer opens the file: the check under test has to come first."""
     monkeypatch.setattr(pdfplumber, "open", lambda *a, **k: pytest.fail("the PDF was opened"))
+    monkeypatch.setattr(house_pdf, "PDFDocument", lambda *a, **k: pytest.fail("the PDF was opened"))
 
 
 def test_a_scan_whose_streams_must_be_decoded_to_open_it_is_read_like_the_paper_ptrs():
@@ -1338,6 +1544,118 @@ def test_the_syntax_of_every_object_is_read_with_bounds_before_the_pdf_is_opened
     not_opened(monkeypatch)
     with pytest.raises(HouseParseError, match=problem):
         parse_ptr_pdf(build_pdf([text_content(["one page"])], objects=objects), ref_for("9116421"))
+
+
+@pytest.mark.parametrize(
+    "objects, problem",
+    [
+        ([b"7 0 R"], "object 7 of the PDF is nothing but a reference to object 7"),
+        ([b"8 0 R", b"7 0 R"], "object 7 of the PDF is nothing but a reference to object 8"),
+    ],
+)
+def test_an_object_that_is_nothing_but_a_reference_is_refused_before_the_pdf_is_opened(
+    monkeypatch, objects, problem
+):
+    """pdfminer's resolve1 follows such references with no guard: a 646-byte page whose content named an
+    object naming itself hung for good."""
+    not_opened(monkeypatch)
+    with pytest.raises(HouseParseError, match=problem):
+        parse_ptr_pdf(build_pdf([DRAW_PIXEL], objects=objects), ref_for("9116421"))
+
+
+def test_a_bare_reference_inside_an_object_stream_is_never_read_as_one():
+    """pdfminer reads the objects of an object stream one token at a time, so a lone R there raises."""
+    with pytest.raises(HouseParseError, match="the PDF could not be read"):
+        parse_ptr_pdf(xref_stream_pdf(objstm_extra=b" 2 0 R"), ref_for("9116421"))
+
+
+def test_a_file_pdfminer_cannot_read_in_full_is_never_read_from_recovered_fragments(monkeypatch):
+    """Even past the checks before opening, pdfminer's recovery (it decodes streams unchecked) never runs."""
+    monkeypatch.setattr(PDFXRefFallback, "load", lambda *a: pytest.fail("pdfminer recovered the file"))
+    data = tiny_pdf([["one page"]])
+    table = data.rindex(b"startxref\n") + len(b"startxref\n")
+    not_a_table = data.index(b"1 0 obj")
+    monkeypatch.setattr(house_pdf, "_check_before_opening", lambda data: 1)
+    with pytest.raises(HouseParseError, match="the PDF could not be read"):
+        parse_ptr_pdf(data[:table] + b"%d\n%%%%EOF\n" % not_a_table, ref_for("9116421"))
+    monkeypatch.setattr(house_pdf, "_check_before_opening", lambda data: 2)  # as if it read the /Prev
+    with pytest.raises(HouseParseError, match="no usable cross-reference table"):
+        parse_ptr_pdf(
+            data.replace(b"trailer\n<< ", b"trailer\n<< /Prev %d " % not_a_table), ref_for("9116421")
+        )
+
+
+PASSWORD_PADDING = bytes.fromhex("28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a")
+OWNER_ENTRY = bytes(range(32))  # the /O of the encrypted test files: with an empty user password any will do
+FILE_ID = bytes(range(16))
+
+
+def encrypted_scan(*extra: bytes) -> bytes:
+    """``scan_pdf(1)`` encrypted as the PTRs filed up to September 2026 are: RC4 with a 128-bit key and an
+    empty user password (PDF Reference, algorithms 3.2 and 3.5, revision 3). ``extra`` are objects 7, 8 ...,
+    added as they are, unencrypted, and named by nothing."""
+    key = hashlib.md5(PASSWORD_PADDING + OWNER_ENTRY + struct.pack("<i", -3904) + FILE_ID).digest()
+    for _ in range(50):
+        key = hashlib.md5(key).digest()
+    user = Arcfour(key).encrypt(hashlib.md5(PASSWORD_PADDING + FILE_ID).digest())
+    for i in range(1, 20):
+        user = Arcfour(bytes(byte ^ i for byte in key)).encrypt(user)
+
+    def encrypt(objid: int, data: bytes) -> bytes:
+        return Arcfour(hashlib.md5(key + struct.pack("<L", objid)[:3] + b"\0\0").digest()).encrypt(data)
+
+    content = encrypt(5, zlib.compress(DRAW_PIXEL))
+    bodies = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 4 0 R >> >> "
+        b"/Contents 5 0 R >>",
+        4: GREY_PIXEL.replace(b"\x80", encrypt(4, b"\x80")),
+        5: b"<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+        6: b"<< /Filter /Standard /V 2 /R 3 /Length 128 /P -3904 /O <%s> /U <%s> >>"
+        % (OWNER_ENTRY.hex().encode(), (user * 2).hex().encode()),
+        **dict(enumerate(extra, start=7)),
+    }
+    return assemble(
+        bodies, trailer=b"/Encrypt 6 0 R /ID [<%s> <%s>] " % (FILE_ID.hex().encode(), FILE_ID.hex().encode())
+    )
+
+
+ENCRYPTED_SCAN_BYTES = 32 + 32 + 1 + len(zlib.compress(DRAW_PIXEL))  # /O, /U, the image and the content
+
+
+def test_what_pdfminer_would_decrypt_is_limited_before_it_opens_the_file(monkeypatch):
+    """pdfminer decrypts RC4 in pure Python, in time that grows with the square of the length (1 MiB took
+    43 s), and the stream check decrypts every compressed stream: a 1 MiB file took 23 s."""
+    assert parse_ptr_pdf(encrypted_scan(), ref_for("9116421")).paper
+    not_opened(monkeypatch)
+    stored = stream_object(bytes(128 * 1024 + 1), compress=False, keys=b"/Filter /FlateDecode ")
+    with pytest.raises(
+        HouseParseError,
+        match="object 7 of the encrypted PDF is a stream of 131,073 bytes, more than the 131,072",
+    ):
+        parse_ptr_pdf(encrypted_scan(stored), ref_for("9116421"))
+    with pytest.raises(
+        HouseParseError,
+        match="object 7 of the encrypted PDF holds a string of 4,097 bytes, more than the 4,096",
+    ):
+        parse_ptr_pdf(encrypted_scan(b"[(" + b"a" * 4097 + b")]"), ref_for("9116421"))
+    monkeypatch.setattr(house_pdf, "MAX_ENCRYPTED_BYTES", ENCRYPTED_SCAN_BYTES - 1)
+    with pytest.raises(
+        HouseParseError,
+        match=f"the streams and strings of the encrypted PDF hold more than {ENCRYPTED_SCAN_BYTES - 1} bytes",
+    ):
+        parse_ptr_pdf(encrypted_scan(), ref_for("9116421"))
+
+
+def test_what_pdfminer_would_decrypt_within_the_bounds_is_read(monkeypatch):
+    monkeypatch.setattr(house_pdf, "MAX_ENCRYPTED_BYTES", ENCRYPTED_SCAN_BYTES)
+    assert parse_ptr_pdf(encrypted_scan(), ref_for("9116421")).paper
+    monkeypatch.setattr(house_pdf, "MAX_ENCRYPTED_BYTES", 1024 * 1024)
+    at_limit = stream_object(bytes(128 * 1024), compress=False)  # without a filter nothing here decrypts it
+    assert parse_ptr_pdf(encrypted_scan(at_limit, b"(" + b"a" * 4096 + b")"), ref_for("9116421")).paper
+    monkeypatch.setattr(house_pdf, "MAX_ENCRYPTED_BYTES", 0)  # a file that is not encrypted is not counted
+    assert parse_ptr_pdf(scan_pdf(1), ref_for("9116421")).paper
 
 
 def test_syntax_within_the_bounds_is_accepted():
