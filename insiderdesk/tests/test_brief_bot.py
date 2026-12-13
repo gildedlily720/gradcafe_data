@@ -12,11 +12,13 @@ import respx
 
 from factories import insider_signal, whale_signal
 from helpers import no_sleep, run
+from insiderdesk.bots import brief as brief_module
 from insiderdesk.bots.base import Context
 from insiderdesk.bots.brief import MAX_ATTEMPTS, RETRY_CAP_SECONDS, Brief, retry_wait
 from insiderdesk.bots.convergence import Convergence
 from insiderdesk.http import Http, HTTPError
 from insiderdesk.paper import Ledger
+from insiderdesk.scoring.rubric import DEFAULT_RUBRIC_PATH
 from insiderdesk.sources import discord
 from insiderdesk.store import SIG_BRIEFED, SIG_KILLED, SIG_SUPPRESSED
 from insiderdesk.timeutil import utcnow
@@ -573,3 +575,39 @@ def test_a_brief_given_up_after_refusals_stops_holding_back_the_next_one_too(set
         first_id: "given_up",
         second_id: "delivered",
     }
+
+
+@respx.mock
+@pytest.mark.parametrize("broken", ["a field left empty", "an error nobody foresaw"])
+def test_a_broken_rubric_override_never_stops_a_delivery(settings, store, tmp_path, monkeypatch, broken):
+    """CONVERGENCE loaded the rubric when it started; the override is broken since. BRIEF reads the
+    rubric only for the cool-down of a brief that will not go out: it retries and delivers without
+    it, and when it cannot load it, it re-opens every duplicate (the cool-down is None)."""
+    settings.discord_webhook_url = WEBHOOK
+    route = respx.post(WEBHOOK).mock(
+        side_effect=[httpx.Response(503, text="upstream down"), httpx.Response(204)]
+    )
+    bot, clock, (signal_id,), http = pipeline(settings, store, [insider_signal()])
+    override = tmp_path / "scoring.yaml"
+    override.write_text(
+        DEFAULT_RUBRIC_PATH.read_text().replace("alert_cooldown_hours: 24", "alert_cooldown_hours:")
+    )
+    settings.scoring_path = override
+    real, reads = brief_module.load_rubric, []
+
+    def load(s):
+        reads.append(s.scoring_path)
+        if broken == "an error nobody foresaw":
+            raise TypeError(broken)
+        return real(s)
+
+    monkeypatch.setattr(brief_module, "load_rubric", load)
+    failed = run(bot.run_once())  # Discord is down: the brief waits for a retry
+    clock.advance(retry_wait(1) + 1)
+    sent = run(bot.run_once())
+    run(http.aclose())
+    assert (failed.errors, sent.signals, sent.errors, route.call_count) == (1, 1, 0, 2)
+    assert store.alert_for_signal(signal_id)["status"] == "delivered"
+    assert store.get_signal(signal_id)["status"] == SIG_BRIEFED
+    assert reads == []  # neither the failed attempt nor the delivery needed it
+    assert bot.cooldown_hours is None and reads == [override]

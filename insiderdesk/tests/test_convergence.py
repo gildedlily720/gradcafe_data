@@ -7,12 +7,14 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import httpx
+import pytest
 import respx
 
 from factories import ARMED_SERVICES_MATCH, congress_signal, form4_filing, insider_signal, whale_signal
 from helpers import no_sleep, run
 from insiderdesk import store as store_module
 from insiderdesk.bots import brief as brief_module
+from insiderdesk.bots import convergence as convergence_module
 from insiderdesk.bots.base import Context
 from insiderdesk.bots.brief import Brief
 from insiderdesk.bots.convergence import Convergence
@@ -20,6 +22,7 @@ from insiderdesk.bots.form4 import Form4Watch
 from insiderdesk.http import Http
 from insiderdesk.models import KIND_CONGRESS_TRADE, KIND_INSIDER_BUY, Signal
 from insiderdesk.paper import Ledger
+from insiderdesk.scoring.rubric import DEFAULT_RUBRIC_PATH
 from insiderdesk.store import SIG_BRIEFED, SIG_KILLED, SIG_NEW, SIG_PASSED, SIG_SUPPRESSED
 from insiderdesk.timeutil import iso, utcnow
 from sec_helpers import FakeSec, Listed, ownership_xml, submissions_doc, utc
@@ -565,3 +568,184 @@ def test_a_duplicate_released_once_it_is_old_news_keeps_its_reason(settings, sto
         "duplicate_recent_alert",
         0,
     )
+
+
+@pytest.mark.parametrize("ending", ["withdrawn", "given_up", "not_formatted"])
+def test_a_duplicate_suppressed_while_it_waited_for_brief_is_briefed_when_the_winner_never_goes_out(
+    settings, store, monkeypatch, ending
+):
+    """D passes while BRIEF writes nothing (it is not running) for longer than the cool-down. A
+    stronger filing then wins the subject, and D, still waiting, is suppressed in that pass: the
+    decision time is recorded with the status. BRIEF comes back more than ``alert_cooldown_hours``
+    after D passed, and the winner's brief never goes out: a correction vetoes it before it is sent
+    (withdrawn), Discord refuses it until it is given up, or it cannot be formatted. D was decided in
+    the pass that chose the winner, so it is re-opened, and briefed while it is still news."""
+    settings.discord_webhook_url = WEBHOOK
+    clock = {"now": NOW}
+    monkeypatch.setattr(store_module, "_now", lambda: iso(clock["now"]))  # the store stamps on this clock
+    http = Http(settings, store, sleep=no_sleep, retries=0)
+    ctx = Context(settings=settings, store=store, http=http, now=lambda: clock["now"])
+    convergence, brief = Convergence(ctx), Brief(ctx)
+
+    def at(hours: float) -> str:
+        clock["now"] = NOW + timedelta(hours=hours)
+        return iso(clock["now"])
+
+    with respx.mock(assert_all_called=False) as router:
+        route = router.post(WEBHOOK).mock(return_value=httpx.Response(204))
+        d, _ = store.upsert_signal(insider_signal(accession="0000999001-26-000031", published_at=at(0)))  # 85
+        run(convergence.run_once())
+        assert store.get_signal(d)["status"] == SIG_PASSED
+        stamp = at(25)  # D is news for 48 hours
+        winner, _ = store.upsert_signal(
+            insider_signal(amount=6_000_000, new_position=True, published_at=stamp)
+        )
+        run(convergence.run_once())  # 98
+        row = store.get_signal(d)
+        assert (row["status"], row["kill_reason"], row["scored_at"]) == (
+            SIG_SUPPRESSED,
+            "duplicate_recent_alert",
+            stamp,
+        )
+        if ending == "withdrawn":
+            route.mock(return_value=httpx.Response(503, text="down"))
+            run(brief.run_once())
+            at(26)  # the purchase was a director's, for far less: 63, under the threshold
+            store.upsert_signal(
+                insider_signal(
+                    amount=300_000,
+                    role_class="director",
+                    role="Director",
+                    new_position=True,
+                    published_at=stamp,
+                )
+            )
+        elif ending == "given_up":
+            route.mock(return_value=httpx.Response(404, json={"message": "Unknown Webhook"}))
+            for _ in range(brief_module.MAX_ATTEMPTS + 2):
+                run(brief.run_once())
+                clock["now"] += timedelta(seconds=brief_module.RETRY_CAP_SECONDS + 100)
+        else:
+            real = brief_module.build_brief
+
+            def garbled(signal):
+                if signal["id"] == winner:
+                    raise ValueError("cannot format this one")
+                return real(signal)
+
+            monkeypatch.setattr(brief_module, "build_brief", garbled)
+            assert run(brief.run_once()).errors == 1
+        route.mock(return_value=httpx.Response(204))
+        run(convergence.run_once())
+        run(brief.run_once())
+    sent = [json.loads(c.request.content)["content"] for c in route.calls if c.response.status_code == 204]
+    assert len(sent) == 1 and "0000999001-26-000031" in sent[0]
+    assert store.get_signal(d)["status"] == SIG_BRIEFED and store.alert_for_signal(d)["status"] == "delivered"
+    assert clock["now"] < NOW + timedelta(hours=settings.alert_max_age_hours)
+    expected = None if ending == "not_formatted" else ending
+    assert (store.alert_for_signal(winner) or {}).get("status") == expected
+
+
+@pytest.mark.parametrize("same_pass", [True, False], ids=["rescored-with-the-newcomer", "rescored-earlier"])
+def test_a_brief_not_sent_yet_that_a_newcomer_beats_is_withdrawn_so_one_brief_goes_out(
+    settings, store, same_pass
+):
+    """A CEO's $6M first purchase is briefed at 98, and the brief has not gone out yet. The filing is
+    amended to $1M with no new position (85, still passing), and a second CEO filing of $6M (98)
+    arrives. It beats the brief as it will go out by ``realert_min_gain``, so it passes, and the
+    brief not sent yet is withdrawn as superseded: one brief on the subject goes out, the strongest,
+    and the withdrawn one has no paper position."""
+    now = utcnow()
+    fresh = iso(now)
+    first, _ = store.upsert_signal(insider_signal(amount=6_000_000, new_position=True, published_at=fresh))
+    bot = make(settings, store, now=now)
+    score_all(bot)  # 98
+    store.create_alert(first, kind=KIND_INSIDER_BUY, subject="ACME", score=98.0, brief="x")  # not sent yet
+    store.upsert_signal(insider_signal(amount=1_000_000, published_at=fresh))  # the amended filing: 85
+    if not same_pass:
+        score_all(bot)
+        assert (store.get_signal(first)["status"], store.get_signal(first)["score"]) == (SIG_BRIEFED, 85)
+    newcomer, _ = store.upsert_signal(
+        insider_signal(
+            accession="0000999001-26-000032", amount=6_000_000, new_position=True, published_at=fresh
+        )
+    )
+    stats = score_all(bot)
+    assert (store.get_signal(newcomer)["status"], store.get_signal(newcomer)["score"]) == (SIG_PASSED, 98)
+    row = store.get_signal(first)
+    assert (row["status"], row["kill_reason"], row["score"]) == (SIG_SUPPRESSED, "duplicate_recent_alert", 85)
+    assert stats.kill_reasons == {"duplicate_recent_alert": 1}
+    alert = store.alert_for_signal(first)
+    assert (alert["status"], alert["status_reason"]) == (
+        "withdrawn",
+        f"withdrawn before it was sent: superseded by a stronger signal on ACME (signal {newcomer}, score 98)",
+    )
+    assert brief_and_book(bot) == 1
+    assert store.query("SELECT signal_id, status FROM alerts ORDER BY id") == [
+        {"signal_id": first, "status": "withdrawn"},
+        {"signal_id": newcomer, "status": "delivered"},
+    ]
+    assert [p["alert_id"] for p in store.paper_positions()] == [store.alert_for_signal(newcomer)["id"]]
+
+
+def test_a_brief_whose_signal_cannot_be_scored_again_is_withdrawn_for_that_not_superseded(
+    settings, store, monkeypatch
+):
+    """The amended filing cannot be scored in the pass a stronger newcomer arrives: the signal is
+    parked as a score error and keeps that reason, and BRIEF withdraws its brief for it."""
+    now = utcnow()
+    fresh = iso(now)
+    first, _ = store.upsert_signal(insider_signal(published_at=fresh))  # 85
+    bot = make(settings, store, now=now)
+    score_all(bot)
+    store.create_alert(first, kind=KIND_INSIDER_BUY, subject="ACME", score=85.0, brief="x")  # not sent yet
+    store.upsert_signal(insider_signal(amount=1_200_000, published_at=fresh))  # an amendment to score
+    newcomer, _ = store.upsert_signal(
+        insider_signal(
+            accession="0000999001-26-000032", amount=6_000_000, new_position=True, published_at=fresh
+        )
+    )
+    real = convergence_module.score_signal
+
+    def garbled(signal, evidence, rubric):
+        if int(signal["id"]) == first:
+            raise ValueError("a garbled amendment")
+        return real(signal, evidence, rubric)
+
+    monkeypatch.setattr(convergence_module, "score_signal", garbled)
+    assert score_all(bot).errors == 1
+    assert store.get_signal(newcomer)["status"] == SIG_PASSED
+    row = store.get_signal(first)
+    assert (row["status"], row["kill_reason"]) == (SIG_KILLED, "score_error")
+    assert store.alert_for_signal(first)["status"] == "pending"
+    assert brief_and_book(bot) == 1
+    alert = store.alert_for_signal(first)
+    assert alert["status"] == "withdrawn"
+    assert alert["status_reason"].startswith("withdrawn before it was sent: its signal is now killed")
+    assert store.alert_for_signal(newcomer)["status"] == "delivered"
+
+
+def test_with_no_gain_required_a_brief_not_sent_yet_still_wins_a_tie(settings, store, tmp_path):
+    """With ``realert_min_gain`` at 0, a newcomer that only equals a brief not sent yet does not
+    supersede it (the earlier one on a tie); one that scores higher does."""
+    override = tmp_path / "scoring.yaml"
+    override.write_text(
+        DEFAULT_RUBRIC_PATH.read_text(encoding="utf-8").replace("realert_min_gain: 10", "realert_min_gain: 0")
+    )
+    settings.scoring_path = override
+    now = utcnow()
+    fresh = iso(now)
+    first, _ = store.upsert_signal(insider_signal(published_at=fresh))  # 85
+    bot = make(settings, store, now=now)
+    score_all(bot)
+    store.create_alert(first, kind=KIND_INSIDER_BUY, subject="ACME", score=85.0, brief="x")  # not sent yet
+    equal, _ = store.upsert_signal(insider_signal(accession="0000999001-26-000032", published_at=fresh))  # 85
+    score_all(bot)
+    assert store.get_signal(equal)["status"] == SIG_SUPPRESSED
+    assert store.alert_for_signal(first)["status"] == "pending"
+    higher, _ = store.upsert_signal(
+        insider_signal(accession="0000999001-26-000033", amount=5_000_000, published_at=fresh)
+    )  # 90
+    score_all(bot)
+    assert store.get_signal(higher)["status"] == SIG_PASSED
+    assert store.alert_for_signal(first)["status"] == "withdrawn"

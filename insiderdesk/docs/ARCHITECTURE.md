@@ -374,14 +374,20 @@ brief, the terminal and `insiderdesk explain <id>`. A signal ends as `killed`
 (`score_below_threshold`, a veto included; `stale_at_first_sight`; `score_error`), `suppressed`
 (`duplicate_recent_alert`) or `passed`; of the signals on one subject only the strongest passes
 inside the cool-down, which is counted from when each signal was first recorded, so a re-score does
-not outlast it. A signal that cannot be scored (gathering its evidence or scoring it raises) is
+not outlast it. A brief not sent yet that a newcomer beats by `realert_min_gain` is withdrawn
+(superseded by a stronger signal) and its signal suppressed, so one brief on the subject goes out,
+not two. A passed signal suppressed while it waits for BRIEF records when that was decided
+(`scored_at`), so a brief that then never goes out re-opens it. A signal that cannot be scored
+(gathering its evidence or scoring it raises) is
 parked as `killed` / `score_error`, counted as an error of the pass and never briefed (one whose
 brief was already delivered or given up stays `briefed`, as its alert records, and keeps its last
 score); its re-score flag is cleared, so it is scored again only when its bot refreshes it or new
 evidence flags it. BRIEF creates exactly one alert per passed signal and reads the signal again
 before every delivery attempt: a brief whose signal stopped passing is withdrawn, never sent. A
 passed signal whose brief cannot be formatted is parked as `killed` / `score_error` as well, counted
-as an error of BRIEF's pass, and the duplicates it held back are scored again. A
+as an error of BRIEF's pass, and the duplicates it held back are scored again. BRIEF reads the
+rubric only for the cool-down of a brief that will not go out; when it cannot load it, every
+duplicate on the subject is scored again, and a delivery never waits on it. A
 failed delivery is retried with capped backoff while the brief is news (`ALERT_MAX_AGE_HOURS`), then
 given up with the reason on record. Delivery is at-least-once (a post that timed out may have
 arrived).

@@ -84,6 +84,51 @@ def test_unreadable_rubric(tmp_path):
     bad.write_text("threshold: [unclosed")
     with pytest.raises(RubricError, match="not valid YAML"):
         load_rubric(path=bad)
+    latin = tmp_path / "latin.yaml"  # saved in another encoding than UTF-8
+    latin.write_bytes(DEFAULT_RUBRIC_PATH.read_bytes() + b"# caf\xe9\n")
+    with pytest.raises(RubricError, match="cannot read"):
+        load_rubric(path=latin)
+
+
+@pytest.mark.parametrize(
+    "mutate, message",
+    [
+        (lambda r: r.__setitem__("alert_cooldown_hours", None), "rubric alert_cooldown_hours must be a number of at least 0; it is empty"),
+        (lambda r: r.__setitem__("alert_cooldown_hours", "a day"), "rubric alert_cooldown_hours must be a number of at least 0; it is 'a day'"),
+        (lambda r: r.__setitem__("alert_cooldown_hours", -1), "rubric alert_cooldown_hours must be a number of at least 0; it is -1"),
+        (lambda r: r.__setitem__("realert_min_gain", [10]), "rubric realert_min_gain must be a number of at least 0; it is [10]"),
+        (lambda r: r.__setitem__("realert_min_gain", float("nan")), "rubric realert_min_gain must be a number of at least 0; it is nan"),
+        (lambda r: r["insider_buy"]["size"][0].__setitem__("min", "lots"), "insider_buy.size: 'min' must be a number; it is 'lots'"),
+        (lambda r: r["congress_trade"]["freshness"][1].__setitem__("max", None), "congress_trade.freshness: 'max' must be a number; it is empty"),
+        (lambda r: r["whale_cluster"]["wallets"][0].__setitem__("min", True), "whale_cluster.wallets: 'min' must be a number; it is True"),
+        (lambda r: r["insider_buy"].__setitem__("conviction", [8]), "insider_buy.conviction.tiers must be a non-empty list"),
+        (lambda r: r.__setitem__("threshold", True), "rubric threshold must be a number between 0 and 100"),
+    ],
+)  # fmt: skip
+def test_a_bad_value_in_an_override_is_a_rubric_error_that_names_the_field(
+    settings, tmp_path, mutate, message
+):
+    """Every caller that handles a bad rubric (CONVERGENCE, BRIEF, ``doctor``, the terminal) catches
+    RubricError: a value left empty, text, a list, yes/no or a value that is not finite must not
+    surface as another error."""
+    raw = copy.deepcopy(yaml.safe_load(DEFAULT_RUBRIC_PATH.read_text()))
+    mutate(raw)
+    path = tmp_path / "scoring.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    settings.scoring_path = path
+    with pytest.raises(RubricError, match=re.escape(message)):
+        load_rubric(settings)
+
+
+def test_a_number_yaml_reads_as_text_is_still_a_number(tmp_path):
+    """YAML reads 5e6 as text; the scorer reads it as a number, and so does the check of an override."""
+    text = DEFAULT_RUBRIC_PATH.read_text().replace("{min: 5000000,", "{min: 5e6,")
+    path = tmp_path / "scoring.yaml"
+    path.write_text(text.replace("alert_cooldown_hours: 24", 'alert_cooldown_hours: "36"'))
+    loaded = load_rubric(path=path)
+    assert (loaded.insider_buy["size"][0]["min"], loaded.alert_cooldown_hours) == ("5e6", 36.0)
+    score = score_signal(as_row(insider_signal(amount=6_000_000)), Evidence(), loaded)
+    assert [c.points for c in score.components if c.code == "size"] == [25.0]
 
 
 # --- FORM 4 calibration -----------------------------------------------------------------------------

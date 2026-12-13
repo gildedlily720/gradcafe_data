@@ -27,7 +27,6 @@ from ..briefing import build_brief, plain
 from ..http import HTTPError
 from ..models import BOT_BRIEF, RunStats, kill_label
 from ..scoring import load_rubric
-from ..scoring.rubric import RubricError
 from ..sources import discord
 from ..store import ALERT_GIVEN_UP, ALERT_PENDING, ALERT_WITHDRAWN, SIG_BRIEFED, SIG_KILLED, SIG_PASSED
 from ..timeutil import iso, parse_iso
@@ -97,11 +96,15 @@ class Brief(Bot):
     @cached_property
     def cooldown_hours(self) -> float | None:
         """The rubric's cool-down between briefs on one subject: a brief that will not go out
-        re-opens the duplicates decided within it (every one on the subject when the rubric cannot be
-        read)."""
+        re-opens the duplicates decided within it. Read only when a brief will not go out; when the
+        rubric cannot be loaded, whatever the error, it is None and every duplicate on the subject is
+        re-opened, so a broken override never stops a delivery."""
         try:
             return load_rubric(self.settings).alert_cooldown_hours
-        except RubricError:
+        except Exception as exc:
+            self.log.warning(
+                "scoring rubric not loaded (%s): a brief that will not go out re-opens every duplicate", exc
+            )
             return None
 
     def _to_brief(self) -> list[dict[str, Any]]:
@@ -275,14 +278,15 @@ class Brief(Bot):
             signal = self.store.get_signal(alert["signal_id"])
             why = self._unbriefable(signal)
             # A brief that stops here never went out: the store re-opens what it held back.
-            hours = self.cooldown_hours
             if why:
                 withdrawn += self.store.withdraw_alert(
-                    alert["id"], f"withdrawn before it was sent: {why}", cooldown_hours=hours
+                    alert["id"], f"withdrawn before it was sent: {why}", cooldown_hours=self.cooldown_hours
                 )
                 continue
             if signal is None or self.ctx.now() >= self._deadline(alert, signal):
-                given_up += self.store.give_up_alert(alert["id"], self._too_late(alert), cooldown_hours=hours)
+                given_up += self.store.give_up_alert(
+                    alert["id"], self._too_late(alert), cooldown_hours=self.cooldown_hours
+                )
                 continue
             if signal["rescore"]:
                 continue  # new evidence arrived during this pass: CONVERGENCE scores it first
@@ -297,7 +301,7 @@ class Brief(Bot):
                     given_up += self.store.give_up_alert(
                         alert["id"],
                         f"{attempts} attempts failed for a reason retrying will not fix; last error {error}",
-                        cooldown_hours=hours,
+                        cooldown_hours=self.cooldown_hours,
                     )
                 self.log.warning("brief %s not delivered (attempt %s): %s", alert["id"], attempts, exc)
                 continue

@@ -51,10 +51,16 @@ cannot drift from the code.
      (`duplicate_recent_alert`). The cool-down is counted from when the signal was first
      recorded, not from its latest scoring: a brief written up to 24 hours before the signal
      arrived, or at any time since, holds it back. A brief not sent yet counts at its signal's
-     current score, the one it will go out with. A brief that was withdrawn or given up never
-     went out, so it holds nothing back: the duplicates decided within the cool-down before its
-     signal was first recorded, or since, are scored again (in the same pass, when CONVERGENCE
-     withdraws it), and one of them that is old news by then stays suppressed;
+     current score, the one it will go out with, and holds back a signal that does not score
+     higher even when `realert_min_gain` is 0. A signal that beats such a brief by
+     `realert_min_gain` supersedes it: the brief is withdrawn before it is sent (superseded by a
+     stronger signal) and its signal is suppressed as a duplicate, so one brief on the subject
+     goes out, not two. A brief that was withdrawn or given up never went out, so it holds
+     nothing back: the duplicates decided within the cool-down before its signal was first
+     recorded, or since, are scored again (in the same pass when a re-score of its own signal
+     withdraws it, otherwise in the next one), and one of them that is old news by then stays
+     suppressed. A signal that passed and was then suppressed while it waited for BRIEF counts as
+     decided when it was suppressed;
    - otherwise it passes, and BRIEF writes the five-line message once and delivers it. Delivery is
      at-least-once: a post that timed out may have arrived and is sent again.
 5. **When new evidence arrives the signal is re-scored**, from either source: an insider purchase

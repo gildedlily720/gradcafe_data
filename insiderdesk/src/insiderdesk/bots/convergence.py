@@ -17,7 +17,10 @@ Scores every signal that survived a source bot's hard filter (0-100, rubric in
 
 A briefed signal keeps its alert when it is re-scored, except when the brief has not gone out yet
 and the signal no longer passes (a veto, say): that alert is withdrawn and the signal killed. The
-duplicates it held back are then scored in the same pass, against any newcomer on the subject.
+duplicates it held back are then scored in the same pass, against any newcomer on the subject. A
+brief not sent yet is withdrawn too when a newcomer beats it (superseded by a stronger signal), and
+its signal is suppressed as a duplicate: of two briefs that have not gone out, only the strongest
+does.
 
 The score, its components and the evidence used are stored with the signal, so the terminal can
 always show *why* something lived or died.
@@ -186,6 +189,13 @@ class Convergence(Bot):
                 self.store.note_alert(alert["id"], note)
         return False
 
+    def _latest_brief(self, kind: str, subject: str, first_seen: Any) -> dict[str, Any] | None:
+        """The subject's latest brief (not withdrawn or given up) that can hold back a signal first
+        recorded at ``first_seen``: one written less than ``alert_cooldown_hours`` before, or since."""
+        now = self.ctx.now()
+        start = min(parse_iso(first_seen) or now, now) - timedelta(hours=self.rubric.alert_cooldown_hours)
+        return self.store.last_alert_for_subject(kind, subject, since=iso(start))
+
     def _held_back(
         self,
         kind: str,
@@ -195,18 +205,17 @@ class Convergence(Bot):
         first_seen: Any,
         current: dict[int, float],
     ) -> bool:
-        """Whether the subject's latest brief (not withdrawn or given up) holds a signal back as its
-        duplicate: it was written less than ``alert_cooldown_hours`` before the signal was first
-        recorded, or since, and the signal does not beat it by ``realert_min_gain``. The cool-down
-        is counted from the signal's first record, not from this scoring, so a duplicate is still
-        one when a later filing sends it back to be scored after the cool-down has run out.
+        """Whether the subject's latest brief (:meth:`_latest_brief`) holds a signal back as its
+        duplicate: the signal does not beat it by ``realert_min_gain``. The cool-down is counted from
+        the signal's first record, not from this scoring, so a duplicate is still one when a later
+        filing sends it back to be scored after the cool-down has run out.
 
         A sent brief is measured at the score it went out with. One not sent yet goes out at its
         signal's score as it stands (BRIEF rebuilds it before each attempt), so that score counts:
-        ``current`` (this pass's scores, by signal id), else the stored one."""
-        now = self.ctx.now()
-        start = min(parse_iso(first_seen) or now, now) - timedelta(hours=self.rubric.alert_cooldown_hours)
-        last = self.store.last_alert_for_subject(kind, subject, since=iso(start))
+        ``current`` (this pass's scores, by signal id), else the stored one; and it also holds back a
+        signal that does not score higher (the earlier one on a tie), as the signal would supersede it
+        (:meth:`_supersede`)."""
+        last = self._latest_brief(kind, subject, first_seen)
         if last is None or int(last["signal_id"]) == signal_id:
             return False
         held = float(last["score"])
@@ -218,7 +227,44 @@ class Convergence(Bot):
                 stored = self.store.get_signal(briefed)
                 if stored is not None and stored.get("score") is not None:
                     held = float(stored["score"])
+            if total <= held:
+                return True
         return total < held + self.rubric.realert_min_gain
+
+    def _supersede(
+        self,
+        kind: str,
+        subject: str,
+        winner: tuple[float, int, Any],
+        in_pass: dict[int, _Verdict],
+        stats: RunStats,
+    ) -> None:
+        """The subject's winner beat its latest brief, and that brief has not gone out yet: it is
+        withdrawn, and its signal joins the duplicates, so that only the strongest brief goes out."""
+        total, sid, first = winner
+        last = self._latest_brief(kind, subject, first)
+        if last is None or last["status"] != ALERT_PENDING or int(last["signal_id"]) == sid:
+            return
+        beaten = int(last["signal_id"])
+        stored = self.store.get_signal(beaten)
+        if stored is None or stored["status"] != SIG_BRIEFED:
+            return  # it stopped passing (parked, say): BRIEF withdraws the brief and says why
+        why = (
+            f"withdrawn before it was sent: superseded by a stronger signal on {subject} "
+            f"(signal {sid}, score {total:g})"
+        )
+        with self.store.atomic():
+            if not self.store.withdraw_alert(
+                last["id"], why, cooldown_hours=self.rubric.alert_cooldown_hours
+            ):
+                return
+            self.store.suppress_signal(beaten, DUPLICATE)
+        verdict = in_pass.get(beaten)
+        if verdict is not None:  # re-scored in this pass: saved with its new score, and counted, below
+            verdict.status, verdict.reason = SIG_SUPPRESSED, DUPLICATE
+        else:
+            stats.killed += 1
+            stats.kill_reasons[DUPLICATE] = stats.kill_reasons.get(DUPLICATE, 0) + 1
 
     def _one_per_subject(self, verdicts: list[_Verdict], stats: RunStats) -> None:
         """One brief per subject inside the cool-down: the strongest signal's.
@@ -226,10 +272,11 @@ class Convergence(Bot):
         Of the signals on one subject that pass in this pass, together with any that passed earlier
         and still wait for BRIEF, those a recent brief holds back (:meth:`_held_back`) are
         suppressed, and of the rest only the highest score (the earliest signal on a tie) may go
-        out. Every other one is suppressed as a duplicate.
+        out. Every other one is suppressed as a duplicate, the waiting ones with the time of this
+        decision. A brief not sent yet that the winner beats is withdrawn (:meth:`_supersede`).
         """
-        in_pass = {int(v.signal["id"]) for v in verdicts}
-        current = {int(v.signal["id"]): float(v.score.total) for v in verdicts}
+        in_pass = {int(v.signal["id"]): v for v in verdicts}
+        current = {sid: float(v.score.total) for sid, v in in_pass.items()}
         subjects: dict[tuple[str, str], list[_Verdict]] = {}
         for v in verdicts:
             if v.status == SIG_PASSED:
@@ -247,17 +294,20 @@ class Convergence(Bot):
             ]
             contenders += [(float(s["score"] or 0.0), int(s["id"]), s.get("created_at")) for s in waiting]
             free = [
-                (total, sid)
+                (total, sid, first)
                 for total, sid, first in contenders
                 if not self._held_back(kind, subject, sid, total, first, current)
             ]
-            keep = min(free, key=lambda c: (-c[0], c[1]))[1] if free else None
+            winner = min(free, key=lambda c: (-c[0], c[1])) if free else None
+            keep = winner[1] if winner else None
+            if winner:
+                self._supersede(kind, subject, winner, in_pass, stats)
             for v in passing:
                 if int(v.signal["id"]) != keep:
                     v.status, v.reason = SIG_SUPPRESSED, DUPLICATE
             for s in waiting:
                 if int(s["id"]) != keep:
-                    self.store.set_signal_status(int(s["id"]), SIG_SUPPRESSED, DUPLICATE)
+                    self.store.suppress_signal(int(s["id"]), DUPLICATE)
                     stats.killed += 1
                     stats.kill_reasons[DUPLICATE] = stats.kill_reasons.get(DUPLICATE, 0) + 1
 

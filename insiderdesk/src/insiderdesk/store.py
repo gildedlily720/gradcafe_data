@@ -1273,6 +1273,15 @@ class Store:
             "UPDATE signals SET status = ?, kill_reason = ? WHERE id = ?", (status, kill_reason, signal_id)
         )
 
+    def suppress_signal(self, signal_id: int, kill_reason: str) -> None:
+        """Hold back a signal that is not scored again (it waits for BRIEF, or its brief was superseded)
+        and record when that was decided: ``scored_at`` moves with the status, in one UPDATE, so a brief
+        that holds it back and then never goes out re-opens it (:meth:`_reopen_held_back`)."""
+        self.execute(
+            "UPDATE signals SET status = ?, kill_reason = ?, scored_at = ? WHERE id = ?",
+            (SIG_SUPPRESSED, kill_reason, _now(), signal_id),
+        )
+
     def reopen_suppressed(
         self, kind: str, subject: str, *, exclude_id: int | None = None, since: str | None = None
     ) -> int:
