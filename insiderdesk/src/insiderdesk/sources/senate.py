@@ -40,6 +40,8 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from html import unescape
+from html.entities import html5 as html5_entities
+from html.parser import HTMLParser
 from http.cookiejar import Cookie
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -85,13 +87,15 @@ HOME_TITLE = "eFD: Home"
 # ordered list of two items whose first item holds one nested ordered list of four sub-items.
 AGREEMENT_HEADING = "Get Access"
 AGREEMENT_LIST_SHAPE = ((("ol", 4),), ())  # per item: (tag, number of <li>) of each nested list
-# The markup of the card on 2026-12-13, every element in page order: (depth below the card, name,
-# attributes). Only the words and the form token may differ. Any other element (a script, a style
-# sheet, an image, a template, another control) or attribute (an ordered list's start, type or
-# reversed, an item's value, a style, hidden or dir attribute) can change what a browser shows
-# without changing a word, so a card with one is not read. An attribute value of None means any
-# value: the token is new on every fetch, and the form check reads the form's action and method.
+# The markup of the card on 2026-12-13, the card itself (depth 0) and every element in it in page
+# order: (depth below the card, name, attributes). Only the words and the form token may differ. Any
+# other element (a script, a style sheet, an image, a template, another control) or attribute (an
+# ordered list's start, type or reversed, an item's value, a style, hidden or dir attribute, on the
+# card itself too) can change what a browser shows without changing a word, so a card with one is
+# not read. An attribute value of None means any value: the token is new on every fetch, and the
+# form check reads the form's action and method.
 AGREEMENT_MARKUP: tuple[tuple[int, str, dict[str, str | None]], ...] = (
+    (0, "div", {"class": "card-body"}),
     (1, "h4", {}),
     (2, "i", {"class": "fa fa-search mr-sm-1", "aria-hidden": "true", "title": "search icon"}),
     (1, "p", {}),
@@ -114,6 +118,25 @@ AGREEMENT_MARKUP: tuple[tuple[int, str, dict[str, str | None]], ...] = (
     ),
     (2, "input", {"type": "hidden", "name": "csrfmiddlewaretoken", "value": None}),
 )
+# The elements around the card on 2026-12-13 are div, main, body and html elements with no attribute
+# but class, id and lang. Any other element around it (s, font, details, template, ...) or attribute
+# on one (style, hidden, dir, inert, ...) can hide the whole card or change how it is shown.
+AROUND_CARD = (("div", "main", "body", "html"), ("class", "id", "lang"))
+# What _PageReader needs to know about how a browser reads a page: the elements whose content it
+# reads as text up to their end tag, the elements that have no end tag, the elements whose content it
+# reads by rules html.parser does not follow, and what it trims from both ends of an address.
+_TEXT_ONLY = ("script", "style", "xmp", "iframe", "noembed", "noframes", "textarea", "title", "plaintext")
+_VOID = frozenset(
+    "area base basefont bgsound br col embed frame hr img input keygen link meta param source track wbr".split()
+)
+_READ_OTHERWISE = {
+    "svg": "a browser reads the markup in it by rules html.parser does not follow",
+    "math": "a browser reads the markup in it by rules html.parser does not follow",
+    "noscript": "a browser that runs scripts reads what it holds as text",
+    "template": "a browser does not show what it holds, and it can replace what its parent shows",
+    "frameset": "a browser shows its frames in place of the page",
+}
+_URL_TRIM = "".join(chr(code) for code in range(0x21))
 PTR_TITLE = "eFD: Print Periodic Transaction Report"
 PAPER_TITLE = "eFD: View Report"
 AGREEMENT_REQUIRED_BODY = "Prohibition agreement required to search report data."  # the whole 403 body
@@ -293,7 +316,7 @@ def _start_tag(tag: Tag) -> str:
 
 def _markup_difference(card: Tag) -> str | None:
     """Where the card's markup first differs from :data:`AGREEMENT_MARKUP`; None when it does not."""
-    found = list(_elements(card))
+    found = [(0, card), *_elements(card)]
     for (depth, tag), (want_depth, want_name, want) in zip(found, AGREEMENT_MARKUP, strict=False):
         attributes = _attributes(tag)
         if (
@@ -323,9 +346,144 @@ def _page_style(soup: BeautifulSoup) -> str | None:
             return "a style sheet of its own (a <style> element)"
     for link in soup.find_all("link"):
         rel = [str(value).lower() for value in link.get_attribute_list("rel") if value]
-        if "stylesheet" in rel and str(link.get("href") or "").strip().lower().startswith("data:"):
+        # A browser drops tabs and line breaks anywhere in an address and trims controls and spaces
+        # from both ends before it reads the scheme, so "da&#9;ta:" is a data: address as well.
+        href = re.sub(r"[\t\n\r]", "", str(link.get("href") or "")).strip(_URL_TRIM)
+        if "stylesheet" in rel and href[:5].lower() == "data:":
             return "a style sheet of its own (a stylesheet link to a data: address)"
     return None
+
+
+def _surroundings_difference(card: Tag) -> str | None:
+    """The first element around the card that :data:`AROUND_CARD` does not allow; None when all are."""
+    names, attributes = AROUND_CARD
+    for parent in card.parents:
+        if isinstance(parent, BeautifulSoup):
+            break
+        if parent.name not in names or not set(parent.attrs) <= set(attributes):
+            return _start_tag(parent)
+    return None
+
+
+class _PageReader(HTMLParser):
+    """The page read token by token, by the tokenizer BeautifulSoup builds its tree from.
+
+    ``html.parser`` reads some markup otherwise than a browser does, and BeautifulSoup repairs
+    faulty markup by rules of its own and keeps the last value of an attribute written twice where
+    a browser keeps the first. :meth:`read` returns the first construct of the page where the tree
+    checked here and the page a browser shows can part, described for a message, or None. Both
+    captured pages hold none.
+    """
+
+    def __init__(self, page: str, card_at: tuple[int | None, int | None]) -> None:
+        super().__init__(convert_charrefs=False)  # as BeautifulSoup runs it
+        self._page = page
+        self._line_starts = [0, *(found.end() for found in re.finditer("\n", page))]
+        self._card_at = card_at  # (line, column) of the card's start tag, as BeautifulSoup saw it
+        self._card = 0  # the depth of the card while it is open, -1 once it is closed
+        self._open: list[tuple[str, int]] = []  # the open elements: name, line of the start tag
+        self._seen: dict[str, int] = {}
+        self._text: list[str] = []  # the text of an open element that a browser reads as text
+        self.problem: str | None = None
+
+    def read(self) -> str | None:
+        self.feed(self._page)
+        self.close()
+        if self._open:
+            self._found(f"opens <{self._open[-1][0]}>, which is never closed", self._open[-1][1])
+        elif self._card == 0 and self.problem is None:
+            self.problem = "the agreement card could not be found token by token"
+        return self.problem
+
+    def _found(self, problem: str, line: int | None = None) -> None:
+        if self.problem is None:
+            self.problem = f"line {line or self.getpos()[0]} {problem}"
+
+    def _start(self, tag: str, attrs: list[tuple[str, str | None]], in_card: bool) -> None:
+        names = [name for name, _ in attrs]
+        repeated = next((name for name in names if names.count(name) > 1), None)
+        if repeated is not None:
+            self._found(
+                f"repeats the attribute {repeated} in a <{tag}> tag (a browser keeps the first value)"
+            )
+        if in_card and any(
+            char.isspace() and char not in " \t\n\r\f" for _, value in attrs for char in value or ""
+        ):
+            self._found(
+                f"has a space a browser does not read as one in an attribute of a <{tag}> tag in the card"
+            )
+        if self._open and self._open[-1][0] in _TEXT_ONLY:  # only parsers older than 2025 get here
+            self._found(f"has markup inside <{self._open[-1][0]}>, which a browser reads as text")
+        if tag in _READ_OTHERWISE:
+            self._found(f"opens <{tag}>: {_READ_OTHERWISE[tag]}")
+        self._seen[tag] = self._seen.get(tag, 0) + 1
+        if tag in ("html", "head", "body") and self._seen[tag] > 1:
+            self._found(f"opens a second <{tag}>, whose attributes a browser adds to the first one")
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        at_card = self._card == 0 and self.getpos() == self._card_at
+        self._start(tag, attrs, at_card or self._card > 0)
+        if tag not in _VOID:
+            self._open.append((tag, self.getpos()[0]))
+            self._text = []
+            if at_card:
+                self._card = len(self._open)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._start(tag, attrs, self._card > 0)
+        if tag not in _VOID:
+            self._found(f"writes <{tag}/>, which a browser reads as <{tag}> left open")
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self._open or self._open[-1][0] != tag:
+            where = f"while <{self._open[-1][0]}> is open" if self._open else "while nothing is open"
+            self._found(
+                f"closes <{tag}> {where}: a browser repairs that by rules of its own, which can carry "
+                "formatting into the card or move a list item to another level"
+            )
+            return
+        name, line = self._open.pop()
+        text = "".join(self._text)
+        if name in _TEXT_ONLY and re.search(rf"</{name}[\t\n\f\r />]", text, re.I):
+            self._found(f"has </{name} inside a <{name}>, where a browser ends the element", line)
+        if name == "script" and "<!--" in text and re.search(r"<script[\t\n\f\r />]", text, re.I):
+            self._found(
+                "has a <script> holding '<!--' and '<script', which a browser reads past its end", line
+            )
+        if self._card > len(self._open):
+            self._card = -1
+
+    def handle_data(self, data: str) -> None:
+        if self._open and self._open[-1][0] in _TEXT_ONLY:
+            self._text.append(data)
+
+    def handle_comment(self, data: str) -> None:
+        if self._card > 0:
+            self._found("has a comment inside the agreement card")
+        elif (
+            data.startswith((">", "->")) or "--!>" in data or (self._open and self._open[-1][0] in _TEXT_ONLY)
+        ):
+            self._found("has a comment that a browser ends at another place ('<!-->', '<!--->' or '--!>')")
+
+    def handle_decl(self, decl: str) -> None:
+        self._seen["!doctype"] = self._seen.get("!doctype", 0) + 1
+        if len(self._seen) > 1 or self._seen["!doctype"] > 1:
+            self._found("has a doctype that is not the first thing in the page")
+
+    def unknown_decl(self, data: str) -> None:
+        self._found("has a marked section such as <![CDATA[...]]>, which a browser ends at its first '>'")
+
+    def handle_pi(self, data: str) -> None:
+        self._found("has a processing instruction (<?...>), which a browser reads as a comment")
+
+    def handle_entityref(self, name: str) -> None:
+        line, column = self.getpos()
+        after = self._line_starts[line - 1] + column + 1 + len(name)
+        if self._card > 0 and not (self._page.startswith(";", after) and f"{name};" in html5_entities):
+            self._found(
+                f"writes &{name} in the agreement card without a semicolon or with a name HTML does not "
+                "know, which a browser shows otherwise than this parser reads it"
+            )
 
 
 def _own_text(tag: Tag, *, without: tuple[str, ...]) -> str:
@@ -411,11 +569,13 @@ def parse_agreement(html: str | bytes) -> Agreement:
     the heading (its words are not in the fingerprint) and the nesting of the list (the
     fingerprint holds the items and sub-items as one flat sequence, so a sub-item moved up to the
     outer list, which changes the numbering item 2 refers to, would keep the fingerprint). It
-    also covers markup that changes what a browser shows without changing a word: the card must
-    hold exactly the elements and attributes of :data:`AGREEMENT_MARKUP`, and the page may hold
-    no style sheet of its own. A text change that keeps this layout parses, with another
-    fingerprint. What scripts of the page or the style sheet files it links to do in a browser
-    cannot be seen here.
+    also covers markup that changes what a browser shows without changing a word: the card and
+    everything in it must have exactly the elements and attributes of :data:`AGREEMENT_MARKUP`,
+    the elements around the card must be ones :data:`AROUND_CARD` allows, the page may hold no
+    style sheet of its own, and it may hold nothing that ``html.parser`` reads otherwise than a
+    browser (:class:`_PageReader`). A text change that keeps this layout parses, with another
+    fingerprint. What the page's scripts and the style sheet files it links to do in a browser, and
+    what the page shows outside the card, cannot be seen here (``docs/SENATE_AGREEMENT.md``).
     """
     page = _decode(html)
     soup = _soup(page)
@@ -500,6 +660,20 @@ def parse_agreement(html: str | bytes) -> Agreement:
         raise AgreementChanged(
             f"the eFD home page no longer has the layout of 2026-12-13: it holds {style}, which can "
             "change what the agreement card shows without changing a word",
+            page_text=_text(card),
+        )
+    around = _surroundings_difference(card)
+    if around is not None:
+        raise AgreementChanged(
+            f"the eFD home page no longer has the layout of 2026-12-13: the agreement card is inside {around}, "
+            "and an element or attribute around the card can hide it or change how it is shown",
+            page_text=_text(card),
+        )
+    problem = _PageReader(page, (card.sourceline, card.sourcepos)).read()
+    if problem is not None:
+        raise AgreementChanged(
+            f"the eFD home page no longer has the layout of 2026-12-13: {problem}, so the card a browser "
+            "shows can differ from the card read here",
             page_text=_text(card),
         )
 

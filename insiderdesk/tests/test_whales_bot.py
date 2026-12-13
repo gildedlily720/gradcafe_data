@@ -564,6 +564,43 @@ def test_a_wallet_is_probed_when_its_answer_is_missing_or_a_day_old():
     assert select_tracked(rows, {A: fresh, B: never}, rules, T0, can_probe=False).skipped["dormant"] == 1
 
 
+def test_a_failed_probe_keeps_a_wallet_of_the_last_list_only_while_the_failure_says_nothing():
+    """Hand-built answers (R3W-10, R3W-11): ``standing`` is the last list, ``failed`` the probes that
+    failed in this refresh. A failed probe says nothing about its wallet, whatever a stale answer
+    says (here: a last trade 31 days ago). A wallet of the last list is kept, undecided, with the
+    newest trade that list knew of, when its probe failed on a row the parser cannot read (a format
+    change) or while a successful answer of the last week is cached; one whose probe failed on an
+    HTTP error with no such answer is skipped as activity unknown. A wallet not on the last list is
+    still decided by its stale answer, and with no answer it is skipped."""
+    rows = [
+        pm.BoardRow(rank=i + 1, address=w, pnl=Decimal(50), volume=Decimal(1000))
+        for i, w in enumerate((A, B, C, D, E))
+    ]
+    rules = ListRules("all", 10, 0.02, 30)
+    stale = Probe(asked_at=iso(T0 - timedelta(days=6)), last_trade_at=iso(T0 - timedelta(days=31)))
+    unreadable = Probe(
+        asked_at=iso(T0), failed="the newest row could not be read (unknown_field)", unreadable=True
+    )
+    http = Probe(asked_at=iso(T0), failed="HTTP 404")
+    last = iso(T0 - timedelta(days=25))
+    standing = dict.fromkeys((A, B, C), last)
+    answers = {A: stale, B: stale, D: stale}
+    failed = {A: unreadable, B: http, C: http, D: http, E: unreadable}
+    walk = select_tracked(rows, answers, rules, T0, can_probe=True, standing=standing, failed=failed)
+    assert walk.need_probe is None  # a wallet that failed in this refresh is not asked again
+    assert [(w.address, w.last_trade_at) for w in walk.tracked] == [(A, last), (B, last)]
+    assert (walk.undecided_kept, walk.stale_answers) == (2, 1)
+    assert walk.skipped == {**NO_SKIPS, "activity_unknown": 2, "dormant": 1}  # C and E; D
+    plain = select_tracked(rows, answers, rules, T0, can_probe=False, standing=standing)
+    assert plain.tracked == () and plain.skipped["dormant"] == 3  # no failure: the answers decide
+    gone = select_tracked(rows, answers, rules, T0, can_probe=False, failed=failed)
+    assert gone.tracked == () and gone.skipped == {**NO_SKIPS, "activity_unknown": 2, "dormant": 3}
+    # A failed answer handed in as an answer is such a failure (no stale answer behind it).
+    assert select_tracked(rows[:1], {A: http}, rules, T0, can_probe=False, standing=standing).tracked == ()
+    kept = select_tracked(rows[:1], {A: unreadable}, rules, T0, can_probe=False, standing=standing)
+    assert kept.undecided_kept == 1
+
+
 def test_a_probe_answer_that_ignored_the_type_filter_leaves_the_wallet_undecided(settings, store, service):
     """Raw fixture: dataapi_activity_rank1_dormant_50.json as served without the type=TRADE filter
     (its newest row is a REDEEM): the wallet is neither active nor dormant, and an error is counted."""
@@ -672,6 +709,22 @@ def test_a_row_a_probe_could_not_read_is_not_counted_again_by_a_poll(desk):
     assert desk.bot.describe()["unreadable_rows"] == {"unknown_field": 3}
 
 
+def test_a_row_a_probe_could_not_read_older_than_the_window_is_history_for_a_warm_wallet(desk):
+    """Hand-built (R3W-12): A, B and C are polled warm when WHALE_ACTIVE_DAYS becomes 30 and the list
+    is rebuilt with probes. A's newest row, 2,000 s old, carries a field the format of 2026-12-13
+    does not have: the probe records it once, as history, because it is older than the window
+    (although A is polled warm); the funnel counts nothing. B and C traded a day ago."""
+    started(desk)
+    desk.service.add(fill(A, desk.ts + 120 - 2000, settlement_id="x"), fill(B, T0S - DAY), fill(C, T0S - DAY))
+    desk.run(after=60)  # warm: the row is older than any poll reads
+    desk.settings.whale_active_days = 30
+    stats = desk.run(after=60)
+    bad = desk.store.query("SELECT why, is_backfill FROM unreadable_rows")
+    assert [(row["why"], row["is_backfill"]) for row in bad] == [("unknown_field", 1)]
+    assert (stats.scanned, stats.unparsed) == (0, 0) and desk.service.count["probe"] == 3
+    assert desk.store.kv_get(KV_BUILD)["kept_undecided"] == 1
+
+
 def test_unreadable_probe_answers_on_the_first_run_track_nobody_and_say_why(settings, store, service):
     """Hand-built (OPS-5): a new desk. The newest row of A, B and C carries a field the format of
     2026-12-13 does not have; D has no trade at all. With no last list to keep, a wallet whose
@@ -699,7 +752,7 @@ def test_unreadable_probe_answers_on_the_first_run_track_nobody_and_say_why(sett
     assert "3 unreadable history rows recorded" in stats.note
     assert desk.bot.describe()["sources"]["polymarket"]["state"]["problems"] == [
         "the activity probes of the last list build answered 3 rows this desk cannot read "
-        f"(unknown_field 3): {CHANGED}; no wallet is tracked until such rows can be read",
+        f"(unknown_field 3): {CHANGED}; 3 candidates are not tracked until such rows can be read",
         FRESH_FIELDS,
     ]
     again = desk.run(after=60)
@@ -711,6 +764,96 @@ def test_unreadable_probe_answers_on_the_first_run_track_nobody_and_say_why(sett
     desk.close()
     assert checks["tracked list"].ok is False and reading in checks["tracked list"].detail
     assert checks["activity rows"].ok is False
+
+
+def test_one_odd_newest_row_among_a_full_list_is_information_not_a_problem(settings, store, service):
+    """Hand-built (R3W-09): WHALE_TOP_N 3 and the board A, D, B, C. D's newest row has a price no
+    fill can have; A, B and C traded a day ago. The list is full without D and the odd row is no
+    format change: the run note and the doctor name it, but the doctor's check passes and the bots
+    panel shows no problem (before, both raised the alarm for as long as D's row stayed odd)."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_top_n = 3
+    service.board = board_of(A, D, B, C)
+    service.add(*(fill(w, T0S - DAY) for w in (A, B, C)), fill(D, T0S - DAY, price="1.7"))
+    desk = Desk(settings, store, service)
+    stats = desk.run()
+    build = store.kv_get(KV_BUILD)
+    checks = {check.name: check for check in run(desk.bot.doctor())}
+    info = desk.bot.describe()
+    desk.close()
+    assert [w["address"] for w in store.tracked_whales()] == [A, B, C]
+    assert build["probes"]["unreadable"] == {"bad_price": 1} and build["skipped"]["activity_unknown"] == 1
+    reading = "1 probe answer with a newest row this desk cannot read (bad_price 1)"
+    assert reading in stats.note and reading in checks["tracked list"].detail
+    assert checks["tracked list"].ok is True and "sources" not in info
+
+
+def test_an_empty_list_names_only_the_candidates_left_out_for_their_rows(settings, store, service):
+    """Hand-built (R3W-09): A and B last traded 90 days ago (dormant); C's newest row carries a field
+    the format of 2026-12-13 does not have. The list is empty, but only C was left out for its row,
+    and the bots panel says so (before: "no wallet is tracked until such rows can be read")."""
+    settings.polygon_rpc_url = "none"
+    service.board = board_of(A, B, C)
+    service.add(fill(A, T0S - 90 * DAY), fill(B, T0S - 90 * DAY), fill(C, T0S - DAY, settlement_id="x"))
+    desk = Desk(settings, store, service)
+    desk.run()
+    problems = desk.bot.describe()["sources"]["polymarket"]["state"]["problems"]
+    desk.close()
+    assert store.tracked_whales() == []
+    assert problems[0] == (
+        "the activity probes of the last list build answered 1 row this desk cannot read "
+        f"(unknown_field 1): {CHANGED}; 1 candidate is not tracked until such rows can be read"
+    )
+
+
+def test_a_stale_answer_does_not_drop_a_listed_wallet_whose_probe_fails(settings, store, service):
+    """Hand-built (R3W-10): A last traded 25 days before the format changes, B and C a day before;
+    then all three trade every day, each row with a field the format of 2026-12-13 does not have.
+    Six days later A's cached answer (a last trade 31 days ago) is older than WHALE_ACTIVE_DAYS, but
+    A's probe failed in this refresh, and a failed probe says nothing: A stays on the list with B and
+    C, undecided (before, the stale answer dropped A as dormant). The answers stay cached."""
+    settings.polygon_rpc_url = "none"
+    service.board = board_of(A, B, C)
+    service.add(fill(A, T0S - 25 * DAY), fill(B, T0S - DAY), fill(C, T0S - DAY))
+    desk = Desk(settings, store, service)
+    desk.run()
+    for day in range(1, 7):
+        service.add(*(fill(w, T0S + day * DAY - 50, settlement_id=f"d{day}") for w in (A, B, C)))
+    stats = desk.run(after=6 * DAY + 60)
+    build = store.kv_get(KV_BUILD)
+    desk.close()
+    assert [w["address"] for w in store.tracked_whales()] == [A, B, C]
+    assert [w["details"]["last_trade_at"] for w in store.tracked_whales()] == [
+        at(T0S - 25 * DAY),
+        at(T0S - DAY),
+        at(T0S - DAY),
+    ]
+    assert (build["kept_undecided"], build["skipped"], build["probes"]["failed"]) == (3, NO_SKIPS, 3)
+    assert "3 wallets of the last list kept, undecided" in stats.note
+    assert set(store.kv_get("whales:probes")) == {A, B, C}
+
+
+def test_a_listed_wallet_whose_probes_fail_on_http_errors_is_dropped_after_a_week(settings, store, service):
+    """Hand-built (R3W-11): from the day after the list is built, A's probes and polls answer HTTP
+    404. An HTTP error says nothing about A, so A is kept, undecided, while its last good answer is
+    cached, a week; after that it is skipped as activity unknown (before, a wallet that always fails
+    stayed on the list for good, failing every round). B and C, answered every day, stay."""
+    settings.polygon_rpc_url = "none"
+    service.board = board_of(A, B, C)
+    service.add(*(fill(w, T0S - 2 * DAY) for w in (A, B, C)))
+    desk = Desk(settings, store, service)
+    desk.run()
+    service.probe_status[A] = service.poll_status[A] = 404
+    days = []
+    for _ in range(8):
+        desk.run(after=DAY)
+        build = store.kv_get(KV_BUILD)
+        days.append(
+            (len(store.tracked_whales()), build["kept_undecided"], build["skipped"]["activity_unknown"])
+        )
+    desk.close()
+    assert days == [(3, 0, 0)] + [(3, 1, 0)] * 6 + [(2, 0, 1)]  # day 1: the answer is still fresh
+    assert [w["address"] for w in store.tracked_whales()] == [B, C]
 
 
 def test_probe_answers_are_cached_and_asked_again_only_once_a_day_old(settings, store, service):
@@ -1071,6 +1214,194 @@ def test_fills_served_later_than_the_overlap_are_read_once_and_live(desk):
     )
 
 
+def test_a_warm_poll_starts_120_s_before_the_last_answer_was_made_on_the_data_api_clock(
+    settings, store, service
+):
+    """Hand-built (R3W-12, TIME-3): this machine's clock runs 300 s ahead of block time. After A's
+    fill is read, A's next poll comes 850 s later, still warm: it starts 120 s before that answer was
+    made on the Data API's clock (``served_at``), not 120 s before the last poll on this machine's
+    clock, 300 s later."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_active_days = 0
+    service.board = board_of(A, B, C)
+    service.skew = 300
+    desk = Desk(settings, store, service, start=T0 + timedelta(seconds=300))
+    desk.run()  # block time T0
+    service.add(fill(A, T0S + 10))
+    desk.run(after=60)
+    record = store.kv_get(KV_POLLS)[A]
+    assert (record["served_at"], record["hwm"]) == (T0S + 60, T0S + 10)
+    desk.run(after=850)
+    desk.close()
+    assert service.polls[-3] == (A, T0S + 60 - 120)
+
+
+def test_a_fill_dated_after_the_answer_was_made_does_not_count_as_the_newest_fill_read(desk):
+    """Hand-built (R3W-12): A's page holds a fill dated 200 s after the answer's Date and this
+    machine's clock, inside the 300 s that S13 lets pass. No fill is served before its block, so it
+    does not count as the newest fill read (``hwm``), from which the next poll reads back for fills
+    served late: the record keeps the older fill."""
+    started(desk)
+    now = desk.ts + 60
+    desk.service.pages[A] = page([fill(A, now - 30), fill(A, now + 200)]).text
+    desk.run(after=60)
+    assert len(desk.rows(address=A)) == 2
+    record = desk.store.kv_get(KV_POLLS)[A]
+    assert record["hwm"] == now - 30 and "date_behind" not in record
+
+
+def test_no_warm_poll_reads_further_back_than_the_window_and_the_overlap(desk):
+    """Hand-built (R3W-03): one round is served from a CDN copy an hour old (an Age of 3600 s, the
+    most that is read). Rule B's start, 120 s before that copy was made, would read an hour back at
+    the next poll of every wallet; no warm poll starts further back than the window and the 120 s
+    overlap (an older row is history), unless it reads a deferred row again."""
+    started(desk)
+    desk.service.age = 3600
+    desk.run(after=60)
+    desk.service.age = 0
+    desk.run(after=60)
+    assert desk.service.polls[-3:] == [(w, desk.ts - 900 - 120) for w in (A, B, C)]
+
+
+class LateDate(Service):
+    """A Data API whose ``Date`` header runs ``skew`` seconds behind block time, which is this
+    machine's clock here: its answers hold the rows up to block time (less ``age`` and ``lag``)."""
+
+    def _held(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if self.clock is None:
+            return rows
+        made = int(self.clock.now.timestamp()) - self.age - self.lag
+        return [row for row in rows if row["timestamp"] <= made]
+
+
+class RawAge(Service):
+    """Every Data API answer also carries the ``Age`` header ``raw_age``, bytes as served."""
+
+    raw_age: bytes | None = None
+
+    def _dated(
+        self, answer: Callable[[httpx.Request], httpx.Response]
+    ) -> Callable[[httpx.Request], httpx.Response]:
+        dated = super()._dated(answer)
+
+        def raw(request: httpx.Request) -> httpx.Response:
+            response = dated(request)
+            if self.raw_age is not None:
+                response.headers = httpx.Headers([*response.headers.raw, (b"age", self.raw_age)])
+            return response
+
+        return raw
+
+
+@pytest.fixture
+def late_desk(settings, store):
+    """``desk`` on :class:`LateDate`."""
+    late = LateDate()
+    with respx.mock(assert_all_called=False) as mock:
+        late.install(mock)
+        settings.polygon_rpc_url = "none"
+        settings.whale_active_days = 0
+        late.board = board_of(A, B, C)
+        d = Desk(settings, store, late)
+        yield d
+        d.close()
+
+
+def test_a_date_header_behind_block_time_is_not_taken_for_this_machine_running_ahead(desk):
+    """Hand-built (R3W-03): from the second round on, every Date header runs 200 s behind block time,
+    which is this machine's clock here. A's page holds a fill 10 s old, dated 190 s after the Date:
+    no row is served before its block, so the Date is behind, and says nothing of this machine's
+    clock. The run goes by this machine's clock: a fill 950 s old is history (by the Date it would be
+    750 s old, inside the 900 s window, and live), and the note, the poll record and the doctor say
+    why."""
+    started(desk)
+    desk.service.skew = 200
+    now = desk.ts + 850
+    desk.service.pages[A] = page([fill(A, now - 950), fill(A, now - 10)]).text
+    stats = desk.run(after=850)
+    assert [(row["traded_at"], row["is_backfill"]) for row in desk.rows()] == [
+        (at(now - 950), 1),
+        (at(now - 10), 0),
+    ]
+    assert desk.store.kv_get(KV_POLLS)[A]["date_behind"] == 190
+    assert (
+        "the Data API served rows dated up to 190 s after its Date header: that Date is behind block "
+        "time, so polls went by this machine's clock from that answer on"
+    ) in stats.note
+    assert "ahead" not in stats.note
+    clock = {check.name: check for check in run(desk.bot.doctor())}["clock"]
+    assert (clock.ok, clock.detail) == (
+        False,
+        "the last polls were served rows dated up to 190 s after the Data API's Date header: that Date is "
+        "behind block time, so polls go by this machine's clock, not the Date",
+    )
+
+
+def test_a_date_header_far_behind_moves_polls_and_the_live_boundary_an_hour_at_most(late_desk):
+    """Hand-built (R3W-03): every Date header runs 49 hours behind block time, and A, B and C bought
+    the same outcome 49 hours ago, just before the time those headers give. Before, polls went by the
+    headers: each read back to that time, and the fills, older than ALERT_MAX_AGE_HOURS (48), were
+    stored live and made a live signal. A header now sets this machine's clock back an hour at most:
+    no poll reads further back than that, the window and the overlap, so those fills are not read,
+    and the note and the doctor say how far the header is off."""
+    desk = late_desk
+    desk.service.skew = 49 * 3600
+    started(desk)
+    three_buys(desk, desk.ts - 49 * 3600, gap=20)
+    stats = desk.run(after=60)
+    assert desk.rows() == [] and desk.signals() == []
+    assert all(start >= desk.ts - 3600 - 900 - 120 for _, start in desk.service.polls)
+    assert (
+        "this machine's clock runs 176400 s ahead of the Data API's Date header, more than the 3600 s "
+        "polls follow: polls went by this machine's clock set back 3600 s"
+    ) in stats.note
+    clock = {check.name: check for check in run(desk.bot.doctor())}["clock"]
+    assert clock.ok is False and clock.detail.startswith(
+        "this machine's clock runs 176400 s ahead of the Data API's, more than the 3600 s polls follow"
+    )
+
+
+def test_no_header_makes_a_fill_older_than_alert_max_age_hours_live(late_desk):
+    """Hand-built (R3W-03): ALERT_MAX_AGE_HOURS 0.5, and every Date header an hour behind block time.
+    A, B and C bought just before that Date, an hour ago, and no row of the answers contradicts it.
+    With a lead of an hour those fills would be live; with ALERT_MAX_AGE_HOURS set, a header sets
+    this machine's clock back by that age less the window at most (here 900 s), so that no fill
+    live by it is older than ALERT_MAX_AGE_HOURS: these fills are not even read."""
+    desk = late_desk
+    desk.settings.alert_max_age_hours = 0.5
+    desk.service.skew = 3600
+    started(desk)
+    three_buys(desk, desk.ts - 3600, gap=20)
+    desk.run(after=60)
+    assert desk.rows() == [] and desk.signals() == []
+    assert all(start >= desk.ts - 900 - 900 - 120 for _, start in desk.service.polls[3:])
+
+
+@pytest.mark.parametrize("age", [b"\xb2", b"9" * 5000, b"10000000000"])
+def test_an_age_header_that_is_no_cache_age_is_ignored(settings, store, age):
+    """Hand-built (R3W-03, R3W-04): every answer of one round carries an Age header that is no cache
+    age: a non-ASCII digit, 5,000 digits or 10**10 s. Before, the first two failed the whole run
+    (ValueError) and the third sent the next poll of every wallet back to 1970. The header is
+    ignored: the round stores the fills live, and the next polls start where rule B says."""
+    service = RawAge()
+    with respx.mock(assert_all_called=False) as mock:
+        service.install(mock)
+        settings.polygon_rpc_url = "none"
+        settings.whale_active_days = 0
+        service.board = board_of(A, B, C)
+        desk = Desk(settings, store, service)
+        started(desk)
+        three_buys(desk, desk.ts + 10, gap=20)
+        service.raw_age = age
+        stats = desk.run(after=60)
+        service.raw_age = None
+        desk.run(after=60)
+        desk.close()
+    assert (stats.errors, stats.signals) == (0, 1)
+    assert [row["is_backfill"] for row in desk.rows()] == [0, 0, 0]
+    assert all(start >= desk.ts - 900 - 120 for _, start in service.polls[-3:])
+
+
 def test_a_999_row_is_resolved_by_the_token_lookup_or_deferred_never_stored_as_999(desk):
     """Raw fixture: the token lookup of dataapi_tokens_for_ctf_rows_with_outcome_index_999.json.
     Hand-built: fresh fills (empty outcome and event slug, spec 4.6) with its CTF token and with a
@@ -1187,6 +1518,25 @@ def test_a_row_whose_outcome_stays_unknown_past_the_window_is_counted_not_stored
     assert (funnel["scanned"], funnel["unparsed"], funnel["reasons"]) == (1, 1, {"pm_unreadable_row": 1})
 
 
+def test_a_row_given_up_on_its_outcome_is_history_when_first_seen_older_than_the_window(desk):
+    """Hand-built (R3W-08): one round is served from a CDN copy 900 s old, so two fills of A are first
+    read by the next warm poll, older than the window by then. The readable one is stored as history;
+    the one whose outcome stays unknown is given up at once and judged by the same rule: a history
+    row, outside the funnel (before, it was counted as a live unreadable row)."""
+    started(desk)
+    desk.service.age = 900
+    t = desk.ts + 60
+    unknown = dict(token="123456789012345678901234567890", index=999, outcome="", event_slug="")
+    desk.service.add(fill(A, t - 895), fill(A, t - 890, **unknown))
+    desk.run(after=60)  # the copy holds neither
+    desk.service.age = 0
+    stats = desk.run(after=60)  # both are 950 s old or more
+    assert [(row["address"], row["is_backfill"]) for row in desk.rows()] == [(A, 1)]
+    bad = desk.store.query("SELECT why, is_backfill FROM unreadable_rows")
+    assert [(row["why"], row["is_backfill"]) for row in bad] == [("outcome_unknown", 1)]
+    assert (stats.scanned, stats.unparsed) == (0, 0) and "1 unreadable history row recorded" in stats.note
+
+
 def test_rows_in_a_schema_the_desk_has_not_seen_fill_the_funnel_as_unreadable(desk):
     """Hand-built: once the desk is watching, every row carries a field the schema of 2026-12-13 does
     not have, as a change of the matching engine might add. No fill is stored or guessed at, and the
@@ -1249,6 +1599,24 @@ def test_one_failing_wallet_does_not_stop_the_round(desk):
     assert desk.service.polls[-2] == (B, desk.ts - 900) and desk.rows(address=B)[0]["is_backfill"] == 0
 
 
+def test_an_answer_that_raises_while_it_is_read_fails_its_wallet_not_the_run(desk, monkeypatch):
+    """Hand-built (R3W-04): reading A's answer raises ValueError, as a malformed Age header did. That
+    fails A's poll, counted and named in the note, not the whole run: B and C are polled and stored."""
+    started(desk)
+    three_buys(desk, desk.ts + 10, gap=20)
+    real = pm.wallet_fills
+
+    async def wallet_fills(http: Http, wallet: str, **kwargs: Any) -> pm.WalletFills:
+        if wallet == A:
+            raise ValueError("invalid literal for int() with base 10: '²'")
+        return await real(http, wallet, **kwargs)
+
+    monkeypatch.setattr(pm, "wallet_fills", wallet_fills)
+    stats = desk.run(after=60)
+    assert stats.errors == 1 and [row["address"] for row in desk.rows()] == [B, C]
+    assert "polled 2 of 3 wallets (1 failed: invalid literal for int() with base 10: '²')" in stats.note
+
+
 def test_requests_that_get_no_answer_are_reported_with_their_reason(desk):
     """Hand-built (DOC-7): the Data API cannot be reached at all, so no request gets an HTTP answer
     (status 0). The run note and the doctor name the reason, never a bare HTTP 0."""
@@ -1308,6 +1676,56 @@ def test_fills_dated_after_the_data_api_clock_are_unreadable_and_open_no_cluster
     assert not desk.store.kv_get(KV_CLUSTERS) and desk.service.count["book"] == 0
     assert desk.bot.describe()["unreadable_rows"] == {"bad_timestamp": 6}
     desk.run(after=150)  # the next run goes through too
+
+
+class OddDate(Service):
+    """Every Data API answer carries ``date`` as its ``Date`` header, none when ``None``."""
+
+    date: str | None = None
+
+    def _dated(
+        self, answer: Callable[[httpx.Request], httpx.Response]
+    ) -> Callable[[httpx.Request], httpx.Response]:
+        dated = super()._dated(answer)
+
+        def odd(request: httpx.Request) -> httpx.Response:
+            response = dated(request)
+            raw = [(name, value) for name, value in response.headers.raw if name.lower() != b"date"]
+            response.headers = httpx.Headers(raw + ([(b"date", self.date.encode())] if self.date else []))
+            return response
+
+        return odd
+
+
+@pytest.mark.parametrize("date", [None, "Sunday, 13-Dec-26 12:00:00 GMT"])
+def test_without_a_readable_date_this_machine_clock_bounds_block_times(settings, store, date):
+    """Hand-built (R3W-03, S13): an answer without a ``Date``, or with one in a form the client does
+    not read (RFC 850, obsolete), bounds no block time in the client. This machine's clock does, an
+    hour and 300 s ahead: buys dated a week ahead and in year 9999 are unreadable (bad_timestamp);
+    before, they were stored, and the second made every later run raise (year 10000 is out of
+    range). A buy 450 s after this machine's clock, which may run behind, is read."""
+    service = OddDate()
+    service.date = date
+    with respx.mock(assert_all_called=False) as mock:
+        service.install(mock)
+        settings.polygon_rpc_url = "none"
+        settings.whale_active_days = 0
+        service.board = board_of(A, B, C)
+        desk = Desk(settings, store, service)
+        started(desk)
+        for when in (desk.ts + 7 * 86400, 253402300000):
+            rows = [fill(wallet, when + i * 60) for i, wallet in enumerate((A, B, C))]
+            for wallet, row in zip((A, B, C), rows, strict=True):
+                service.pages[wallet] = page([row]).text
+            stats = desk.run(after=150)
+            assert (stats.signals, stats.errors) == (0, 0)
+        assert desk.rows() == [] and desk.signals() == []
+        assert desk.bot.describe()["unreadable_rows"] == {"bad_timestamp": 6}
+        service.pages[A] = page([fill(A, desk.ts + 600)]).text
+        stats = desk.run(after=150)  # the next run goes through too
+        rows = [(row["address"], row["is_backfill"]) for row in desk.rows()]
+        desk.close()
+    assert stats.errors == 0 and rows == [(A, 0)]
 
 
 def test_the_poll_record_of_a_wallet_polled_no_more_is_dropped_once_it_is_cold(desk):
@@ -1379,6 +1797,22 @@ def test_rows_the_parser_does_not_understand_are_counted_once(settings, store, s
     assert store.history_counts()["by_source"]["polymarket"] == 13  # the fill and the 12 rows
 
 
+@pytest.mark.parametrize("stamp", [0, -5])
+def test_a_row_served_with_no_block_time_is_recorded_once(desk, stamp):
+    """Hand-built (R3W-05): a row served with a timestamp of 0 or below has no block time: it is
+    unreadable (bad_timestamp) and recorded once. A warm poll cannot date it, so it is a live row,
+    as any undated row a warm poll sees first (a cold poll records it as history), and counted in
+    the funnel. Before, the poll left it out as older than its start, and it left no trace."""
+    started(desk)
+    desk.service.pages[A] = page([fill(A, stamp), fill(A, desk.ts + 10)]).text
+    stats = desk.run(after=60)
+    bad = desk.store.query("SELECT why, is_backfill FROM unreadable_rows")
+    assert [(row["why"], row["is_backfill"]) for row in bad] == [("bad_timestamp", 0)]
+    assert (stats.scanned, stats.unparsed) == (2, 1) and "1 unreadable row counted" in stats.note
+    again = desk.run(after=60)
+    assert again.unparsed == 0 and desk.store.scalar("SELECT COUNT(*) FROM unreadable_rows") == 1
+
+
 def test_a_fill_served_again_older_than_start_is_not_counted_twice(desk):
     """Hand-built (ACC-8): the Data API stops honouring ``start`` and serves A's page on every poll:
     a fill of 10 s after the first poll and one of 2,000 s before it, and from the third poll on
@@ -1408,6 +1842,26 @@ def test_a_fill_served_again_older_than_start_is_not_counted_twice(desk):
     assert check.ok is False and "the last poll of 1 wallet served rows older than the requested start" in (
         check.detail
     )
+
+
+def test_rows_served_before_start_to_a_wallet_polled_no_more_do_not_fail_the_doctor(desk):
+    """Hand-built (R3W-06): the Data API ignores start for B as long as B is polled, so the doctor's
+    activity check fails. B then leaves the list and, once its extra window is over, is polled no
+    more; its last poll record stays for one more window (S38), but it is no evidence of what the
+    Data API does now: the check counts only the recent records of wallets still polled."""
+    started(desk)
+    desk.service.pages[B] = page([fill(B, desk.ts - 2000), fill(B, desk.ts + 10)]).text
+    desk.run(after=60)
+    assert desk.store.kv_get(KV_POLLS)[B]["before_start"] == 1
+    assert {check.name: check for check in run(desk.bot.doctor())}["activity rows"].ok is False
+    desk.service.board = board_of(A, C, D)
+    desk.run(after=3600)  # the hourly refresh: B leaves the list and is polled for one more window
+    for _ in range(16):
+        desk.run(after=60)
+    assert B not in {wallet for wallet, _ in desk.service.polls[-3:]}  # its extra window is over
+    assert desk.store.kv_get(KV_POLLS)[B]["before_start"] == 2  # kept for one more window (S38)
+    check = {check.name: check for check in run(desk.bot.doctor())}["activity rows"]
+    assert (check.ok, check.detail) == (None, "no unreadable row recorded")
 
 
 # --- the cluster rule (rule D), pure -----------------------------------------------------------------

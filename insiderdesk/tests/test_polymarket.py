@@ -464,6 +464,29 @@ def test_board_and_market_numbers_that_are_not_finite_as_floats_are_not_read():
     assert pm._decimal("2E+2") == Decimal("200") and pm._decimal("0") == Decimal(0)
 
 
+def test_a_board_volume_below_one_base_unit_is_not_read(settings):
+    """R3W-07: a volume above 0 but below 0.000001, one base unit, is no trade's: profit over such a
+    volume can be too large for a float (``1E-320`` gave a profit per share of ``inf``, stored in the
+    signal and dumped as ``Infinity``). The row is unreadable (``bad_numbers``); a volume of exactly
+    0 stays a zero-volume artefact, which the whale bot skips."""
+    row = doc(PM / "dataapi_leaderboard_all_pnl_top50.json")["data"][0]
+    for tiny in ("1E-320", "0.0000009"):
+        unread = pm._board_row(dict(row, volume=Decimal(tiny)), 0)
+        assert unread == pm.BoardUnreadable(0, "bad_numbers"), tiny
+    for volume in ("0.000001", "0"):
+        read = pm._board_row(dict(row, volume=Decimal(volume)), 0)
+        assert isinstance(read, pm.BoardRow) and read.volume == Decimal(volume)
+    user = row["user_id"]
+    text = (
+        f'{{"data": [{{"rank": 1, "user_id": "{user}", "pnl": 5000, "volume": 1e-320}}], '
+        '"pagination": {"has_more": false}}'
+    )
+    with respx.mock() as mock:
+        mock.get(DATA + "/leaderboard").mock(return_value=httpx.Response(200, text=text))
+        got = call(settings, pm.leaderboard_page, period="all", limit=1)
+    assert (got.rows, got.unreadable) == ((), (pm.BoardUnreadable(0, "bad_numbers"),))
+
+
 @respx.mock
 def test_wallet_fills_reads_rows_before_start_with_their_keys_and_counts_them(settings):
     """Raw fixture: dataapi_activity_trade_start_end_window.json, served for a start 10 s after its
@@ -495,6 +518,37 @@ def test_served_time_is_the_date_header_less_the_age_of_a_cached_copy():
     assert pm.answer_time(answer(date=date, age="8")) == calendar.timegm((2026, 12, 13, 4, 58, 1))
     for blank in (answer(), answer(date="not a date"), answer(date="13 Dec 2026 04:58:01")):
         assert pm.served_time(blank) is None and pm.answer_time(blank) is None
+
+
+def test_the_data_api_clock_is_read_only_from_well_formed_headers():
+    """R3W-03, R3W-04: the clock headers move polls, so only well-formed values are read. A ``Date``
+    in the IMF-fixdate form of HTTP, as all 319 answers of the recon log carried it; an ``Age`` of 1
+    to 6 ASCII digits and at most an hour (the 11 cache hits of the recon log were 3 to 291 s old).
+    Any other value is ignored, never converted: ``²`` and a 5,000-digit ``Age`` raised before (the
+    whale run failed) and an ``Age`` of 10**10 sent the next polls back to 1970."""
+
+    def answer(date: bytes = b"Sun, 13 Dec 2026 04:58:01 GMT", age: bytes | None = None) -> Response:
+        raw = [(b"date", date)] + ([(b"age", age)] if age is not None else [])
+        return Response(200, DATA + "/activity", httpx.Headers(raw), b"{}")
+
+    clock = calendar.timegm((2026, 12, 13, 4, 58, 1))
+    for age, seconds in ((b"0", 0), (b"291", 291), (b" 3600 ", 3600), (b"000012", 12)):
+        assert pm.served_time(answer(age=age)) == clock - seconds, age
+    ignored = (b"\xb2", b"9" * 5000, b"10000000000", b"3601", b"1234567", b"-5", b"+5", b"5.0", b"5 5", b"")
+    for age in ignored:
+        assert pm.served_time(answer(age=age)) == clock, age
+    odd_dates = (
+        b"Sun, 13 Dec 2026 04:58:01 +0000",
+        b"Sunday, 13-Dec-26 04:58:01 GMT",
+        b"Sun Dec 13 04:58:01 2026",
+        b"Sun, 3 Dec 2026 04:58:01 GMT",
+        b"Sun, 13 Dec 22026 04:58:01 GMT",
+        b"Sun, 13 Dec 2026 25:61:61 GMT",
+        b"Sun, 31 Feb 2026 04:58:01 GMT",
+        b"Sun, 13 Dec 2026 04:58:01 GMT\xb2",
+    )
+    for date in odd_dates:
+        assert pm.answer_time(answer(date)) is None and pm.served_time(answer(date, b"8")) is None, date
 
 
 @respx.mock
@@ -535,6 +589,24 @@ def test_wallet_fills_does_not_read_a_block_time_after_the_data_api_clock(settin
     assert [fill.timestamp for fill in result.fills] == [1797136787, 1797136787, clock + 300]
     assert len(call(settings, pm.wallet_fills, RANK4, start=1797136700, limit=5).fills) == 5
     assert pm.FUTURE_SLACK_SECONDS == 300
+
+
+def test_an_unreadable_row_carries_a_block_time_only_when_it_is_one():
+    """R3W-05: an unreadable row keeps its served ``timestamp`` only when that is a block time, an
+    integer above 0 that is a date, as a fill's must be. A served 0 or -5 was kept as such, and the
+    whale bot left the row out as older than the requested start: it disappeared without a trace."""
+    row = doc(PM / "dataapi_activity_trade_page1_limit5.json")["data"][0]
+    rows = [dict(row, timestamp=stamp) for stamp in (0, -5, 10**13, "1797136787")]
+    rows.append(dict(row, price=Decimal("1.7")))  # unreadable for its price, dated
+    fills, unreadable = pm.read_fills(rows)
+    assert fills == []
+    assert [(item.reason, item.timestamp) for item in unreadable] == [
+        ("bad_timestamp", None),
+        ("bad_timestamp", None),
+        ("bad_timestamp", None),
+        ("bad_timestamp", None),
+        ("bad_price", row["timestamp"]),
+    ]
 
 
 def test_newest_trade_does_not_take_a_block_time_after_the_data_api_clock(settings):

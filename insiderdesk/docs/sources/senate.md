@@ -171,12 +171,28 @@ The left-hand column of the same page states the coverage of the site, also verb
 - the list does not have the shape above: two items, a nested `<ol>` of four sub-items in the
   first, nothing nested in the second, no deeper level;
 - the card's markup is not, element for element, the markup of 2026-12-13
-  (`AGREEMENT_MARKUP`): any other element (a script, a style sheet, an image, a template,
-  another control) or attribute (`start`, `type` or `reversed` on a list, `value` on an item,
-  `style`, `hidden`, `dir`) counts;
+  (`AGREEMENT_MARKUP`), the card's own `<div class="card-body">` included: any other element (a
+  script, a style sheet, an image, a template, another control) or attribute (`start`, `type`
+  or `reversed` on a list, `value` on an item, `style`, `hidden`, `dir`) counts;
+- an element around the card is not a `div`, `main`, `body` or `html` element, or has an
+  attribute other than `class`, `id` and `lang` (`AROUND_CARD`): an `<s>` or `<font>` around the
+  card, or a `style` or `hidden` attribute on one of its parents, changes how it is shown;
 - the page holds a style sheet of its own: a `<style>` element anywhere, or a stylesheet link
-  to a `data:` address. The page of 2026-12-13 has none, and one can add text to the card
-  (CSS `content`), renumber its lists or hide part of it.
+  to a `data:` address, read the way a browser reads an address (tabs and line breaks dropped,
+  controls and spaces trimmed from both ends). The page of 2026-12-13 has none, and one can add
+  text to the card (CSS `content`), renumber its lists or hide part of it;
+- the page holds markup that `html.parser` reads otherwise than a browser (`_PageReader`, which
+  reads the page token by token with the tokenizer BeautifulSoup uses): an attribute written
+  twice in one tag; an element left open, closed out of order, or written self-closed when it
+  is not a void element; a second `html`, `head` or `body` start tag; a marked section such as
+  `<![CDATA[...]]>`, a processing instruction, a second doctype or one after the first element;
+  a comment the parser ends elsewhere than a browser (`<!-->` and `<!--->` on Python 3.10.20,
+  `--!>` on older releases), or a comment, markup or an end tag inside an element a browser
+  reads as text (on releases without the 2025 fixes); a script holding both `<!--` and
+  `<script`; an `svg`, `math`, `noscript`, `template` or `frameset` element. In the card, also
+  any comment, a named character reference without its semicolon or with a name HTML does not
+  have, and a character in an attribute value that Python counts as a space and HTML does not
+  (a no-break space, for one).
 
 The fingerprint (section 2.2) covers the nine strings but neither the heading nor the nesting,
 so both are checked here. Words the fingerprint would not cover must never be accepted unseen,
@@ -187,8 +203,29 @@ accept (section 2.3). A page that ends before its closing `</html>` tag raises `
 instead: it arrived incomplete, which is not a change of the agreement.
 
 The markup is checked because it can change what a browser shows without changing a word: the
-numbers, hidden or struck-through words, generated text. The page's scripts and the style sheet
-files it links to are neither run nor fetched, so what they change in a browser is not covered.
+numbers, hidden or struck-through words, generated text. The page is read with `html.parser`
+through BeautifulSoup, not with a browser's parser (html5lib, which follows the browsers' rules,
+is not a dependency). BeautifulSoup repairs faulty markup by rules of its own and keeps the last
+value of an attribute written twice where a browser keeps the first, and `html.parser` does not
+know a browser's rules for script data, for SVG and MathML, or, before the 2025 fixes, for
+`<title>`, `<textarea>` and some comments. Where the two can disagree the page is refused, not
+read. This was checked offline, not on the live site: the made-up pages in `tests/test_senate.py`
+that are refused for this reason were accepted, with the fingerprint of section 2.2, before the
+check existed (under Python 3.10.20, 3.13.18 or an emulated older parser), and headless Chromium
+with every request blocked showed the card otherwise: struck through, hidden, in white or in
+italics, with a word or a text box added, a word written otherwise, an item moved, or not at
+all. A processing instruction and a space in a class name that a browser does not split at
+change nothing visible by themselves; they are refused because the two parsers read them
+differently.
+
+Not covered, because the words and markup outside the card are not compared and nothing is run
+or fetched:
+
+- what the page shows outside the card. A second card next to it with other terms, or an
+  element placed over the card, is not noticed. This is an accepted risk;
+- the style sheet files the page links to, and so what a `class` on an element around the card
+  does: a class the site's style sheet hides would hide the card;
+- the page's scripts, including a refresh or a script that sends the browser to another page.
 
 ### 2.2 Canonical text and its hash
 

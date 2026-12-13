@@ -69,20 +69,56 @@ sign is the only character outside ASCII). The heading "Get Access", the list nu
 `[checkbox]` marker are not part of it. insiderdesk checks the heading and the card's markup
 separately: it accepts only a card headed exactly "Get Access" whose list has the shape shown,
 two items with the four sub-items nested in the first, and whose markup is element for element
-the markup of 2026-12-13. The numbers come from that markup, not from the nesting alone. Any
-other heading or list shape counts as a change (point 4 below), even when the nine strings, and
-so the fingerprint, are the same. So does any other element or attribute in the card: a
-numbering attribute (a list's `start`, `type` or `reversed`, an item's `value`), a script, a
-style sheet, an image, a hidden or struck-through passage. A style sheet written into the page
-itself counts too, wherever it is: the page of 2026-12-13 has none, and one could add text to
-the card, renumber it or hide part of it. What insiderdesk cannot see is what the page's scripts,
-or the style sheet files the page links to, do once the page runs in a browser: text or
-numbering they add or change there is not in the page as served, so neither the fingerprint
-nor these checks cover it.
+the markup of 2026-12-13, the card's own `<div class="card-body">` included. The numbers come
+from that markup, not from the nesting alone. Any other heading or list shape counts as a change
+(point 4 below), even when the nine strings, and so the fingerprint, are the same. So does any
+other element or attribute in the card or on the card itself: a numbering attribute (a list's
+`start`, `type` or `reversed`, an item's `value`), a `style`, `hidden` or `dir` attribute, a
+script, a style sheet, an image, a comment, a hidden or struck-through passage.
 
-The code that computes it is `agreement_fingerprint` in `src/insiderdesk/sources/senate.py`. You
-can check the value without insiderdesk: save the text block above, from "You must agree" to its
-last line, as `agreement.txt` and run
+Outside the card, insiderdesk checks what can change how the card itself is shown:
+
+- The elements around the card must be `div`, `main`, `body` and `html` elements with no
+  attribute other than `class`, `id` and `lang`, as on 2026-12-13. An `<s>` or `<font>` element
+  around the card, or a `style`, `hidden` or `dir` attribute on one of the elements around it,
+  counts as a change.
+- The page may hold no style sheet of its own: no `<style>` element with anything in it, and no
+  stylesheet link to a `data:` address (read the way a browser reads an address, so a tab or a
+  line break inside `data:` does not hide one). The page of 2026-12-13 has none, and one could
+  add text to the card, renumber it or hide part of it.
+- insiderdesk reads the page with Python's `html.parser`, which reads some markup otherwise than
+  a browser does. Where the two could disagree, the card read here and the card a browser shows
+  could differ, so a page with such markup anywhere counts as a change: an attribute written
+  twice in one tag (a browser keeps the first value, the parser the last); an element left open,
+  closed out of order, or written as `<em/>` when it is not an empty element like `<br>`; a
+  second `<html>`, `<head>` or `<body>` tag; a marked section such as `<![CDATA[...]]>`; a
+  processing instruction (`<?...?>`); a second doctype, or one after the first element; a comment
+  that a browser ends at another place (`<!-->`, `<!--->`, `--!>`); a script that holds both
+  `<!--` and `<script`; an `<svg>`, `<math>`, `<noscript>`, `<template>` or `<frameset>` element;
+  with a Python release older than the 2025 fixes to `html.parser`, markup, a comment or an end
+  tag inside an element a browser reads as text, such as `<title>`. In the card, so does any
+  comment, a character reference without its semicolon or with a name HTML does not know (a
+  browser shows `&semi` as written, not as ";"), and a character in an attribute that Python
+  counts as a space and a browser does not (a no-break space, for one). Both pages captured on
+  2026-12-13 hold none of these. The differences were checked with `html.parser` as Python
+  3.10.20 and 3.13.18 ship it and in headless Chromium, with every request blocked.
+
+What insiderdesk cannot see:
+
+- Anything the page shows outside the card. A second card next to it with other terms, or an
+  element placed over the card, is not noticed: the words and markup outside the card are not
+  compared. This is an accepted risk.
+- What the style sheet files the page links to do, and so what a `class` on the elements around
+  the card does: a class that the site's style sheet hides would hide the card.
+- What the page's scripts do once the page runs in a browser, including a refresh or a script
+  that sends the browser to another page.
+
+Text or numbering added or changed in these ways is not in the card as it was served, so neither
+the fingerprint nor these checks cover it.
+
+The code that computes the fingerprint is `agreement_fingerprint` in
+`src/insiderdesk/sources/senate.py`. You can check the value without insiderdesk: save the text
+block above, from "You must agree" to its last line, as `agreement.txt` and run
 
 ```python
 import hashlib
@@ -120,8 +156,9 @@ fingerprint above. From then on insiderdesk acts for you:
    recorded, and the Senate feed switches itself off. This covers a text with another fingerprint
    and also an agreement card whose layout is not the one above, which this version does not
    read (for example a paragraph added outside the parts the fingerprint covers, another
-   heading, list items added, removed or moved to another level, or markup that changes what
-   the card shows without changing its words). For a new text,
+   heading, list items added, removed or moved to another level, markup that changes what the
+   card shows without changing its words, or markup that the parser insiderdesk uses reads
+   otherwise than a browser, as listed under "The fingerprint"). For a new text,
    `insiderdesk senate-agreement` shows it with its fingerprint, and the feed stays off until you
    have read it and set `SENATE_EFD_AGREEMENT_SHA256` to that fingerprint. For a new layout, the
    command says what no longer matches and prints the card's text as plain text (without the

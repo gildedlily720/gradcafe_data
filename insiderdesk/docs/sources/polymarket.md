@@ -407,8 +407,14 @@ Limits of the method, to state in the README:
   WHALE TRACKER uses the second (with `sort_direction=DESC` sent). An empty `data` array is a
   wallet without a trade. A newest row its parser cannot read, such as a row with a field the
   format of 2026-12-13 does not have, decides nothing: the row is recorded once as unreadable, a
-  wallet already on the list stays on it, and a first build does not track the wallet and says
-  why (run note, bots panel, `insiderdesk doctor`).
+  wallet already on the list stays on it, whatever an older cached answer says, and a first build
+  does not track the wallet and says why (run note, bots panel, `insiderdesk doctor`). A probe
+  that gets no readable answer at all (an HTTP error) decides nothing either, but it keeps a
+  wallet on the list only while the wallet's last answer is cached, a week: a wallet whose probes
+  always fail then leaves the list. The bots panel and the doctor raise the alarm for unreadable
+  newest rows only when they are a format change (`unknown_field`) or cost the list wallets (a
+  wallet kept undecided, or a candidate left out while the list is short); otherwise the build
+  summary names them.
 * Whether `month` means the calendar month or a rolling 30 days was not established.
 * The ratio divides dollars by shares. It is a ranking heuristic, not a margin. The threshold 0.02
   is the cut used for the statistics in this document, not a calibrated value. Store the ratio and
@@ -823,6 +829,19 @@ GET https://data-api.polymarket.com/v2/activity
   placeholder. A fill that the Data API serves more than 120 seconds after its block (a serving
   lag, section 6.8) is therefore still read while it is younger than the window; a fill served more
   than one window late is not read.
+* WHALE TRACKER takes block time from the Data API's clock, the `Date` header (less the `age` of a
+  cached copy, section 11.1), not from the machine's, which may run ahead: polls start, and rows
+  are live or history, by that clock. What the headers can move is bounded. An `age` is read only
+  as 1 to 6 ASCII digits of at most 3600 seconds, a `Date` only in the IMF-fixdate form (section
+  10.4); any other value is ignored. The machine's clock is set back by at most an hour for the
+  `Date`, and by no more than `ALERT_MAX_AGE_HOURS` less the window when that is set, so that no
+  fill older than that age is ever live because of a header. Once an answer holds a row dated
+  more than 30 seconds after its `Date`, and not after the machine's clock, the run goes by the
+  machine's clock: no row is served before its block, so that `Date` is behind block time (wallets
+  polled earlier in the run went by the `Date`, within the bounds above). No warm poll starts
+  further back than one window and the 120-second overlap, whatever the headers said, except to
+  re-read a deferred row. The run note and `insiderdesk doctor` say when the clocks differ, when
+  the difference is more than polls follow, and when a `Date` was behind block time.
 * Keep `type=TRADE` without `side=BUY`: the rare SELL rows are needed for netting (section 6.6).
 * An empty result looks like `{"data":[],"pagination":{"limit":500,"offset":0,"has_more":false,"next_cursor":null}}`.
 
@@ -1640,9 +1659,15 @@ crypto slugs is an epoch second.
 A row is served after its block is made: in the 26 Data API answers of `exchanges.json` that carry
 rows with a `timestamp` and a `Date` header (575 rows), the newest row was 2 s or more older than
 the `Date`. The client reads a row whose `timestamp` is more than 300 s after the `Date` of the
-answer that served it as unreadable (`bad_timestamp`, `FUTURE_SLACK_SECONDS`); before, a row of year
-9999 was read, and the whale bot raised at every later run (S13). An answer without a readable
-`Date` (never seen) leaves block times unbounded.
+answer that served it (for a poll of several pages, the last readable `Date` of its pages) as
+unreadable (`bad_timestamp`, `FUTURE_SLACK_SECONDS`); before, a row of year 9999 was read, and the
+whale bot raised at every later run (S13). An answer without a readable `Date` (never seen) leaves
+block times unbounded in the client; WHALE TRACKER then reads a polled row dated more than an hour
+and 300 s after this machine's clock as unreadable (`bad_timestamp`). The client reads a `Date` only
+in the IMF-fixdate form shown above, as all 319 answers of the recon log carried it, and treats any
+other value as absent. An unreadable row keeps its `timestamp` only when that is a block time (an
+integer above 0 that is a date); WHALE TRACKER records a row served with a timestamp of 0 or below
+like any other undated row.
 ## 11. Caching, conditional requests, compression, rate limits, bot defences
 
 ### 11.1 Caching and conditional requests
@@ -1662,7 +1687,8 @@ answer that served it as unreadable (`bad_timestamp`, `FUTURE_SLACK_SECONDS`); b
 
 How to read the cache state on the Data API and on Gamma: `x-cache: Miss from cloudfront` or
 `Hit from cloudfront`, plus `age` (seconds) on a hit. On the Data API `cf-cache-status` is always
-`DYNAMIC` and says nothing.
+`DYNAMIC` and says nothing. WHALE TRACKER reads `age` only as 1 to 6 ASCII digits of at most 3600
+seconds (the Data API hits above were 3 to 291 seconds old) and ignores any other value (section 6.2).
 
 | Fact | Evidence |
 |---|---|

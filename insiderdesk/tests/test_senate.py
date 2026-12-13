@@ -719,6 +719,8 @@ def test_the_flat_fingerprint_would_miss_a_re_nested_list_so_the_layout_is_check
 
 EXTRA_TERMS = "You also agree to use the reports for commercial purposes only with written consent."
 BEFORE_FORM = r"(<hr>\s*<form )"
+ADDED_STYLE = '.card__list > li:last-child::after {content: " ADDED TERM"}'
+DATA_STYLE = "data:text/css,.card__list%3Eli:last-child::after%7Bcontent:%22 ADDED TERM%22%7D"
 
 
 @pytest.mark.parametrize(
@@ -769,6 +771,18 @@ BEFORE_FORM = r"(<hr>\s*<form )"
         ),
         (r'<i class="fa fa-search mr-sm-1"', '<i class="fa fa-ban mr-sm-1"'),
         (r'(<input type="hidden")', r'<input type="hidden" name="csrfmiddlewaretoken" value="y">\1'),
+        # an attribute written twice: a browser keeps the first value, html.parser the last
+        (r'<input type="hidden"', f'<input type="text" value="{EXTRA_TERMS}" type="hidden"'),
+        (r'<input type="checkbox"', f'<input type="text" value="{EXTRA_TERMS}" type="checkbox"'),
+        (r'<ol class="card__list">', '<ol class="d-none" class="card__list">'),
+        (r"</head>", f'<link rel="stylesheet" rel="icon" href="{DATA_STYLE}"></head>'),
+        (r"</head>", f'<link rel="stylesheet" href="{DATA_STYLE}" href="/static/css/main.css"></head>'),
+        # markup html.parser ends elsewhere than a browser: Python 3.10 reads <!--> on to the next -->,
+        # and a browser ends <![CDATA[ at the first > outside SVG and MathML
+        (r"(</ol>\s*<hr>)", rf"\1<!--><p>{EXTRA_TERMS}</p><!---->"),
+        (r"</head>", f"<![CDATA[><style>{ADDED_STYLE}</style><!--]]>--></head>"),
+        # an attribute of the card itself
+        (r'<div class="card-body">', '<div class="card-body" style="text-decoration:line-through">'),
     ],
 )
 def test_markup_that_can_change_what_the_card_shows_is_a_change_of_layout(pattern, replacement):
@@ -779,6 +793,101 @@ def test_markup_that_can_change_what_the_card_shows_is_a_change_of_layout(patter
     with pytest.raises(AgreementChanged) as caught:
         parse_agreement(page)
     assert caught.value.page_text and "x" * 64 not in str(caught.value)
+
+
+TAB_IN_SCHEME = DATA_STYLE.replace("data:", "da&#9;ta:")
+NEWLINE_IN_SCHEME = DATA_STYLE.replace("data:", "da\nta:")
+FOOTER = r'(<footer id="footer")'
+
+
+@pytest.mark.parametrize(
+    ("pattern", "replacement"),
+    [
+        # formatting left open before the card, or around it: a browser carries it into the card
+        (r"<li>phone (\(202\) 224-0322 )</li>", r"<li><s>phone \1</li>"),
+        (r"<li>phone (\(202\) 224-0322 )</li>", r'<li><font color="#ffffff">phone \1</li>'),
+        (r'(<div class="card card__info">)', r"<s></s><s>\1"),
+        # in the card: an element written self-closed or left open, which a browser leaves open
+        (r"<em>(You must agree.*?)</em>", r"<em/>\1"),
+        (r"<em>(You must agree.*?)</em>", r"<em>\1"),
+        (r'(<i class="fa fa-search mr-sm-1" aria-hidden="true" title="search icon")></i>', r"\1/>"),
+        (r"(other purpose\.</li>\s*)</ol>", r"\1"),  # a browser makes item 2 sub-item 5
+        # text a browser reads as markup, or markup it reads as text
+        (
+            r"</body>",
+            f'<script src="/x.js"/><textarea></script><style>{ADDED_STYLE}</style><script></textarea></body>',
+        ),
+        (
+            r"</head>",
+            f"<script><!--<script>a</script><textarea>--></script><style>{ADDED_STYLE}</style><script>"
+            "</textarea><script></script></head>",
+        ),
+        (r"</body>", f"<svg><title><style>{ADDED_STYLE}</style></title></svg></body>"),
+        (r"</head>", f"<noscript><!--</noscript><style>{ADDED_STYLE}</style><!-- --></noscript></head>"),
+        (r"</head>", f"<!--><style>{ADDED_STYLE}</style><!----></head>"),  # Python 3.10: on to the next -->
+        (r"</head>", f"<!---><style>{ADDED_STYLE}</style><!----></head>"),
+        (r"</head>", "<?xml-stylesheet href='x'?></head>"),
+        # markup that replaces the card or merges attributes into the elements around it
+        (
+            r'(<div class="card card__info">)',
+            rf'\1<template shadowrootmode="open"><p>{EXTRA_TERMS}</p></template>',
+        ),
+        (r"</head>", '</head><frameset><frame src="/search/home/terms/"></frameset>'),
+        (FOOTER, r'<body style="text-decoration:line-through">\1'),
+        (FOOTER, r'<html style="text-decoration:line-through">\1'),
+        (
+            r'<div class="card card__info">',
+            '<div class="card card__info" style="text-decoration:line-through">',
+        ),
+        (r'<div class="card card__info">', '<div class="card card__info" hidden>'),
+        # an address a browser reads as data:, and words or class names it reads otherwise
+        (r"</head>", f'<link rel="stylesheet" href="{TAB_IN_SCHEME}"></head>'),
+        (r"</head>", f'<link rel="stylesheet" href="{NEWLINE_IN_SCHEME}"></head>'),
+        (r"(dissemination to the general public);", r"\1&semi"),  # a browser shows "&semi", not ";"
+        (r'<ol class="card__list">', '<ol class="card__list&nbsp;">'),  # a browser has no class card__list
+    ],
+)
+def test_markup_html_parser_reads_otherwise_than_a_browser_is_a_change_of_layout(pattern, replacement):
+    """Made up: the card keeps its words and BeautifulSoup reads the same card as on the captured
+    page, while a browser reads the page otherwise. In headless Chromium with every request blocked
+    most of these pages show the card struck through, in white or in italics, with a word added or
+    written otherwise, with item 2 as sub-item 5, or not at all. The processing instruction and the
+    no-break space in a class name change nothing visible by themselves; they are refused because
+    html.parser and a browser read them differently (as a comment; as another class name)."""
+    page = edited("home_agreement.html", pattern, replacement)
+    with pytest.raises(AgreementChanged, match="layout") as caught:
+        parse_agreement(page)
+    assert caught.value.page_text and "x" * 64 not in str(caught.value)
+
+
+def test_markup_an_older_html_parser_reads_otherwise_is_a_change_of_layout_too(monkeypatch):
+    """Made up, and read the way html.parser of Python releases without the 2025 fixes reads pages
+    (requires-python allows them): <title> and <noembed> as markup, and only "-->" ending a comment.
+    A browser applies the style sheet of each page below, which such a parser files under a title
+    or a comment."""
+    import html.parser
+
+    monkeypatch.setattr(html.parser.HTMLParser, "CDATA_CONTENT_ELEMENTS", ("script", "style"))
+    monkeypatch.setattr(html.parser.HTMLParser, "RCDATA_CONTENT_ELEMENTS", ())
+    monkeypatch.setattr(html.parser, "commentclose", re.compile(r"--\s*>"))
+    page = raw("home_agreement.html").decode("utf-8")
+    assert parse_agreement(page).sha256 == ACCEPTED_SHA256
+    for extra in (
+        f"<title><!--</title><style>{ADDED_STYLE}</style><!-- --></title>",
+        f"<noembed><!--</noembed><style>{ADDED_STYLE}</style><!-- --></noembed>",
+        f"<!-- a --!><style>{ADDED_STYLE}</style><!-- b -->",
+    ):
+        with pytest.raises(AgreementChanged, match="layout"):
+            parse_agreement(page.replace("</head>", extra + "</head>", 1))
+
+
+def test_markup_html_parser_and_a_browser_read_alike_is_not_a_change():
+    """A reference written out in full in the card, and markup commented out outside it, read the
+    same in a browser and here."""
+    page = edited("home_agreement.html", r"(dissemination to the general public);", r"\1&semi;")
+    assert parse_agreement(page).sha256 == ACCEPTED_SHA256
+    page = edited("home_agreement.html", r"</head>", "<!-- <p>an old note</p> --></head>")
+    assert parse_agreement(page).sha256 == ACCEPTED_SHA256
 
 
 def test_scripts_and_style_sheet_files_outside_the_card_are_not_a_change():

@@ -152,6 +152,12 @@ MAX_BOARD_AMOUNT = Decimal("1000000000000")  # a leaderboard profit or volume of
 # (that Date) by more than this is unreadable (bad_timestamp). Before, a row of year 9999 was read,
 # and the whale bot raised at every later run (S13).
 FUTURE_SLACK_SECONDS = 300
+# The Data API's clock is read from its headers (TIME-3), and only from well-formed ones (R3W-03): a
+# ``Date`` in the IMF-fixdate form of HTTP, and an ``Age`` of 1 to 6 ASCII digits and at most an hour
+# (the 11 cache hits of the recon log were 3 to 291 s old). Any other value is ignored.
+MAX_CACHE_AGE_SECONDS = 3600
+_AGE_TEXT = re.compile(r"[0-9]{1,6}")
+_HTTP_DATE = re.compile(r"[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT")
 
 SORT_BY = ("PNL", "VOLUME")  # spec 3.1
 ACTIVITY_TYPES = frozenset(
@@ -439,8 +445,9 @@ class BoardUnreadable:
     """A leaderboard row the parser does not understand: its position in the page (0-based) and the
     reason, one of ``not_an_object``, ``bad_rank`` (no positive integer ``rank``), ``bad_address``
     (``user_id`` is not a wallet address) and ``bad_numbers`` (``pnl`` not a number, or ``volume``
-    not a non-negative number, or either a trillion or more). No value of the row is kept: rows
-    carry profile fields."""
+    not a non-negative number, or either a trillion or more, or a ``volume`` above 0 but below
+    0.000001, one base unit: no trade moves less, and profit divided by it can be too large for a
+    float). No value of the row is kept: rows carry profile fields."""
 
     position: int
     reason: str
@@ -468,6 +475,8 @@ def _board_row(row: Any, position: int) -> BoardRow | BoardUnreadable:
     if not isinstance(address, str) or not _WALLET.fullmatch(address):
         return BoardUnreadable(position, "bad_address")
     if pnl is None or volume is None or volume < 0 or max(abs(pnl), volume) >= MAX_BOARD_AMOUNT:
+        return BoardUnreadable(position, "bad_numbers")
+    if 0 < volume < MIN_FILL_AMOUNT:  # below one base unit: pnl / volume could overflow a float
         return BoardUnreadable(position, "bad_numbers")
     return BoardRow(rank=rank, address=address.lower(), pnl=pnl, volume=volume)
 
@@ -612,7 +621,8 @@ class Unreadable:
     ``bad_price``, ``bad_usdc_size``, ``bad_outcome_index``, ``outcome_index_conflict``,
     ``combo_signs_disagree`` and ``bad_text``. ``bad_timestamp`` also covers a block time more than
     ``FUTURE_SLACK_SECONDS`` after the Data API's clock. ``wallet``, ``tx_hash`` and ``timestamp``
-    are filled only when the served value is well formed.
+    are filled only when the served value is well formed: ``timestamp`` only for an integer above 0
+    that is a date (a served 0 or -5 leaves it ``None``).
     """
 
     key: str
@@ -784,6 +794,7 @@ def _unreadable(row: Any, reason: str, detail: str, ordinal_of: dict[str, int]) 
     ordinal_of[digest] = ordinal + 1
     fields = row if isinstance(row, dict) else {}
     row_type, wallet, tx = fields.get("type"), fields.get("proxy_wallet"), fields.get("transaction_hash")
+    stamp = _int(fields.get("timestamp"))  # a block time only when it is one: above 0 and a valid date
     return Unreadable(
         key=f"unreadable:{digest}:{ordinal}",
         reason=reason,
@@ -791,7 +802,7 @@ def _unreadable(row: Any, reason: str, detail: str, ordinal_of: dict[str, int]) 
         row_type=row_type[:40] if isinstance(row_type, str) else "",
         wallet=wallet.lower() if isinstance(wallet, str) and _WALLET.fullmatch(wallet) else "",
         tx_hash=tx.lower() if isinstance(tx, str) and _TX_HASH.fullmatch(tx) else "",
-        timestamp=_int(fields.get("timestamp")),
+        timestamp=stamp if stamp is not None and stamp > 0 and _utc_from_epoch(stamp) else None,
     )
 
 
@@ -1548,11 +1559,16 @@ async def status(http: Http) -> dict[str, Any]:
 def answer_time(resp: Response) -> int | None:
     """The Data API's clock as it answered, in epoch seconds: the ``Date`` header, which on
     data-api.polymarket.com carries the current time also on a CDN cache hit
-    (tests/fixtures/polymarket/MANIFEST.md). ``None`` without a readable ``Date``. The bot compares
-    its own clock with this one (TIME-3)."""
+    (tests/fixtures/polymarket/MANIFEST.md). ``None`` without a ``Date`` in the one form HTTP
+    prescribes (``Sun, 13 Dec 2026 04:58:01 GMT``, as all 319 answers of the recon log carried it):
+    no other text is parsed. The bot compares its own clock with this one (TIME-3), and bounds what
+    the comparison can move (bots/whales.py, ``MAX_LEAD_SECONDS``)."""
+    text = resp.headers.get("date", "").strip()
+    if not _HTTP_DATE.fullmatch(text):
+        return None
     try:
-        moment = parsedate_to_datetime(resp.headers.get("date", ""))
-    except (TypeError, ValueError, IndexError):
+        moment = parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError, OverflowError):
         return None
     if moment is None or moment.tzinfo is None:
         return None
@@ -1562,12 +1578,15 @@ def answer_time(resp: Response) -> int | None:
 def served_time(resp: Response) -> int | None:
     """When a Data API answer was made, on the Data API's clock: :func:`answer_time` less the
     ``Age`` of a cached copy (its rows are ``age`` seconds older than the ``Date``). The bot anchors
-    its polls on this moment, not on the machine's clock (TIME-3)."""
+    its polls on this moment, not on the machine's clock (TIME-3). An ``Age`` is read only as 1 to 6
+    ASCII digits of at most ``MAX_CACHE_AGE_SECONDS``; any other value is ignored (R3W-04: ``²`` or
+    5,000 digits made ``int()`` raise, and ``10**10`` sent the next polls back to 1970)."""
     answered = answer_time(resp)
     if answered is None:
         return None
     age = resp.headers.get("age", "").strip()
-    return answered - (int(age) if age.isdigit() else 0)
+    seconds = int(age) if _AGE_TEXT.fullmatch(age) else 0
+    return answered - (seconds if seconds <= MAX_CACHE_AGE_SECONDS else 0)
 
 
 def _plain(text: str, limit: int = 200) -> str:
