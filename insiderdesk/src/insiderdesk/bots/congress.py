@@ -20,7 +20,7 @@ What is copied, what is computed, what is looked up and what is judged
   (:data:`FUND_TYPES`, :data:`FUND_WORDS`); when a report counts as "seen to appear"
   (:meth:`CongressRadar._first_sight`); how long and how often a filer the roster cannot place is
   asked about again (:data:`UNMATCHED_GRACE`, :meth:`CongressRadar._hold`); that requests for
-  reference data are spent only on rows that would otherwise be kept
+  reference data are spent only on rows that reach the minimum amount
   (:meth:`CongressRadar._issuer`); that an amendment's repeat of a row is recognised whichever of
   the two reports was read first (:meth:`CongressRadar._repeats_stored_row`); that committee seats
   and leadership count only for a legislator in office on the filing date.
@@ -1013,9 +1013,9 @@ class CongressRadar(Bot):
         name always; the issuer's SEC industry code when the reference data has it (for a row
         that is not a stock or option: only when it is already on file); the price data's
         instrument type when a price was fetched. Requests for reference data are spent only on
-        rows that would otherwise be kept (see :meth:`_issuer`), so a fund that nothing in the
-        report gives away, and whose amount is below the minimum, is recorded as below the
-        minimum.
+        rows that reach the minimum amount: the rows to keep and the amendment repeats (see
+        :meth:`_issuer`). So a fund that nothing in the report gives away, and whose amount is
+        below the minimum, is recorded as below the minimum.
         """
         verdict = _Verdict()
         stamp = case.stamp
@@ -1060,10 +1060,7 @@ class CongressRadar(Bot):
             return verdict.kill("ptr_no_ticker")
 
         below = row.amount_max is not None and row.amount_max < self.settings.congress_min_usd
-        repeated_in = None if below else self._repeats_stored_row(case, row, ticker)
-        verdict.issuer = issuer = await self._issuer(
-            run, ticker, spend=not below and repeated_in is None, live=live
-        )
+        verdict.issuer = issuer = await self._issuer(run, ticker, spend=not below, live=live)
         # 5 again, now with reference data
         if issuer.sic == FUND_SIC:
             verdict.fund_why = _fund_sic_why(ticker, issuer)
@@ -1073,6 +1070,7 @@ class CongressRadar(Bot):
             verdict.committee_match = self._committee_match(case, issuer)
             return verdict.kill("ptr_below_min_amount")
         # 8. an amendment's row and a row on file from another report say the same thing
+        repeated_in = self._repeats_stored_row(case, row, ticker)
         if repeated_in is not None:
             verdict.duplicate_of = repeated_in
             verdict.committee_match = self._committee_match(case, issuer)
@@ -1286,10 +1284,13 @@ class CongressRadar(Bot):
         """Reference data for ``ticker``, asked for at most once per pass.
 
         What costs nothing is always used: the store's entities (with the default resolver).
-        A lookup that may reach the network is made only with ``spend`` - for a row that would
-        otherwise be kept - and at most :data:`RESOLVER_BUDGET` times per pass, of which rows of
-        history may use all but :data:`LIVE_RESERVE`. Spending on kept rows only is a judgement:
-        for any other row the answer could only change which reason it is killed for.
+        A lookup that may reach the network is made only with ``spend`` - for a stock or option
+        row whose range reaches the minimum (a row to keep, or an amendment's repeat of a stored
+        row) - and at most :data:`RESOLVER_BUDGET` times per pass, of which rows of history may
+        use all but :data:`LIVE_RESERVE`. Leaving out the rows below the minimum is a judgement:
+        they are most rows of most reports, and for them the answer could only change which
+        reason they are killed for. Amendment repeats are rare, and with the answer rule 5 (a
+        fund by its industry code) still comes before rule 8, as the rules are ordered.
         """
         held = run.issuers.get(ticker)
         if held is not None and (held.final or not spend):
