@@ -8,6 +8,7 @@ request shapes to the real site. The fixtures were captured on 2026-12-13
 
 from __future__ import annotations
 
+import asyncio
 import collections
 import html as html_lib
 import inspect
@@ -1435,6 +1436,52 @@ def test_a_refusal_stops_the_feed_at_once_and_propagates(
         "request": "the member search",
     }
     assert store.kv_get("house:pause") == state["pause"]
+
+
+class _SlowPage(httpx.AsyncByteStream):
+    """A refusal's page that never ends (a byte every 50 ms), or that breaks off after its first words."""
+
+    def __init__(self, breaks_off: bool = False) -> None:
+        self.breaks_off = breaks_off
+
+    async def __aiter__(self):
+        if self.breaks_off:
+            yield b"Access Denied"
+            raise httpx.ReadError("connection reset")
+        while True:
+            await asyncio.sleep(0.05)
+            yield b"x"
+
+
+@pytest.mark.parametrize("page", ["slow", "broken", "undecodable"])
+def test_a_refusal_whose_page_trickles_or_breaks_off_still_pauses_the_feed(
+    site: FakeSite, settings: Settings, store: Store, page: str
+):
+    """R4H-02: the refusals are in the ``ok_statuses`` this client gives the HTTP layer (it keeps its
+    own pause), and their page was read like an answer: one that trickled past the deadline gave
+    DeadlineExceeded, one that broke off, or came in a coding the HTTP layer does not read, gave
+    another error of status 0; none of them a pause, and the next pass asked again at once."""
+    stream = {
+        "slow": _SlowPage,
+        "broken": lambda: _SlowPage(breaks_off=True),
+        "undecodable": lambda: httpx.ByteStream(b"\x8b\x02\x80refused\x03"),
+    }[page]
+    headers = {"Content-Encoding": "br"} if page == "undecodable" else {}
+    site.canned["POST search 2026"] = lambda: httpx.Response(403, headers=headers, stream=stream())
+
+    async def scenario(client: HouseClerk, http: Http):
+        http.deadline = 0.5
+        with pytest.raises(HostBlocked) as first:
+            await client.discover(SINCE)
+        with pytest.raises(HostBlocked) as second:  # asked again at once: nothing is sent
+            await client.discover(SINCE)
+        return first.value, second.value
+
+    first, second = drive(settings, store, scenario)
+    assert site.log == ["POST search 2026"]
+    assert (first.status, first.retry_in, second.status) == (403, 15 * 60.0, 0)
+    pause = store.kv_get("house:pause")
+    assert (pause["status"], pause["minutes"], pause["request"]) == (403, 15, "the member search")
 
 
 def test_the_pause_doubles_up_to_a_day_survives_a_restart_and_a_success_clears_it(

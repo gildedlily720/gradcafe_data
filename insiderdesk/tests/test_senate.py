@@ -1559,6 +1559,39 @@ def test_every_other_4xx_is_a_refusal_as_well(site: FakeSite, opted_in: Settings
     assert blocked == 0
 
 
+class _Trickle(httpx.AsyncByteStream):
+    """A page that never ends: a byte every 50 ms."""
+
+    async def __aiter__(self):
+        while True:
+            await asyncio.sleep(0.05)
+            yield b"x"
+
+
+def test_a_refusal_whose_page_trickles_still_stops_the_feed(site: FakeSite, opted_in: Settings, store: Store):
+    """R4H-02: every 4xx is in the ``ok_statuses`` this client gives the HTTP layer (it classifies them
+    itself), and the page of one was read like an answer: one that trickled past the deadline gave
+    DeadlineExceeded, no pause was recorded, and the next poll sent the search again."""
+    headers = [("Content-Type", "text/html"), ("X-Request-ID", REQUEST_ID), ("Retry-After", "1")]
+
+    async def scenario(client: SenateEFD, http: Http):
+        await client.discover(SINCE)
+        site.log.clear()
+        site.canned[SEARCH] = lambda: httpx.Response(429, headers=headers, stream=_Trickle())
+        http.deadline = 0.5
+        with pytest.raises(SenateRefused) as caught:
+            await client.discover(SINCE)
+        with pytest.raises(SenateRefused):  # the next poll
+            await client.discover(SINCE)
+        assert site.log == [SEARCH]  # one request: not retried, and nothing is sent during the pause
+        return caught.value
+
+    error = drive(opted_in, store, scenario)
+    assert (error.status, error.request_id) == (429, REQUEST_ID)
+    pause = store.kv_get(senate.KV_PAUSED)
+    assert (pause["status"], pause["until"]) == (429, "2026-12-14T05:00:00Z")
+
+
 REPORT_VIEW = "GET /search/view/ptr/5ecc9b5c-07c1-4ec1-bd4a-2db759eff299/"
 
 

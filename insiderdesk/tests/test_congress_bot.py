@@ -10,6 +10,7 @@ through ``Context.now``. Names, tickers and report ids are invented.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import sys
@@ -33,7 +34,7 @@ from insiderdesk.bots.congress import CongressRadar, RosterUnavailable
 from insiderdesk.bots.convergence import Convergence
 from insiderdesk.briefing import build_brief, plain
 from insiderdesk.config import Settings
-from insiderdesk.http import ConfigurationError, HostBlocked, Http, HTTPError
+from insiderdesk.http import ConfigurationError, DeadlineExceeded, HostBlocked, Http, HTTPError
 from insiderdesk.models import (
     BOT_CONGRESS,
     DIR_BUY,
@@ -82,7 +83,7 @@ from insiderdesk.sources.ptr import (
     ReportRef,
 )
 from insiderdesk.store import SIG_KILLED, SIG_NEW, SIG_PASSED, SIG_SUPPRESSED, Store
-from insiderdesk.timeutil import parse_date, parse_iso
+from insiderdesk.timeutil import iso, parse_date, parse_iso
 
 # --- the invented world ------------------------------------------------------------------------------
 NOW = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)  # a Thursday, 10:00 in Washington
@@ -2882,10 +2883,14 @@ def test_reference_data_that_cannot_answer_in_this_process_means_unknown_and_nev
     "failure, stops_asking",
     [
         (LookupFailed("the ticker file carries no ticker"), False),
-        (HTTPError(500, "https://data.example.test/submissions", "oops"), False),
+        (HTTPError(404, "https://data.example.test/submissions", "gone"), False),
+        # R4H-05: no usable answer (a 5xx, or none within the deadline) stops the lookups of the pass
+        # like a refusal: a server that trickles would hold each of them for the whole deadline.
+        (HTTPError(500, "https://data.example.test/submissions", "oops"), True),
+        (DeadlineExceeded("https://data.example.test/submissions", 120.0), True),
         (HostBlocked(403, "https://data.example.test/submissions", 600.0, "blocked"), True),
     ],
-    ids=["EdgarError", "HTTPError", "HostBlocked"],
+    ids=["EdgarError", "HTTPError404", "HTTPError500", "DeadlineExceeded", "HostBlocked"],
 )
 def test_a_live_report_waits_while_the_reference_data_fails_for_now_and_is_judged_when_it_answers(
     settings: Settings,
@@ -2936,6 +2941,91 @@ def test_a_live_report_waits_while_the_reference_data_fails_for_now_and_is_judge
     assert first["details"]["committee_match"] == ARMED_MATCH
     assert second["details"]["sector"] == "financials"
     assert "reference data" not in answered.note
+
+
+class _Trickle(httpx.AsyncByteStream):
+    """A body that never ends: a byte every 50 ms."""
+
+    async def __aiter__(self):
+        while True:
+            await asyncio.sleep(0.05)
+            yield b"x"
+
+
+class TricklingSec(httpx.AsyncBaseTransport):
+    """SEC as a server that trickles on ``hosts`` (a byte every 50 ms: no answer ever arrives whole)
+    and has nothing on its other hosts (404, at once). Counts what it is asked."""
+
+    def __init__(self, *hosts: str) -> None:
+        self.hosts = hosts
+        self.asked: list[str] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.asked.append(f"{request.url.host}{request.url.path}")
+        if request.url.host in self.hosts:
+            return httpx.Response(200, headers={"Content-Type": "application/json"}, stream=_Trickle())
+        return httpx.Response(404, content=b"<Error><Code>NoSuchKey</Code></Error>")
+
+
+TICKER_FILE = "www.sec.gov/files/company_tickers.json"
+PROFILE = "data.sec.gov/submissions/CIK{cik}.json"
+
+
+def desk_over(settings: Settings, store: Store, sec: TricklingSec) -> Desk:
+    """A desk whose reference data is the real EDGAR client, asking ``sec`` within half a second."""
+    d = desk(settings, store, own_resolver=False)
+    d.bot.http = d.http = Http(settings, store, sleep=no_sleep, retries=0, transport=sec, deadline=0.5)
+    d.house.add(report(ref("20039001"), [row(str(n), ticker=t) for n, t in enumerate(ISSUERS, 1)]))
+    return d
+
+
+def test_a_reference_server_that_trickles_costs_one_deadline_a_pass_not_one_a_ticker(
+    settings: Settings, store: Store
+) -> None:
+    """R4H-05: a lookup that got no answer within the HTTP deadline stopped only its own ticker, so
+    with SEC trickling every ticker of a pass cost a whole deadline (two minutes; 40 lookups a pass)."""
+    sec = TricklingSec("www.sec.gov")
+    d = desk_over(settings, store, sec)
+    held = d.go()
+    assert sec.asked == [TICKER_FILE]  # the first lookup; the other tickers wait with it
+    assert d.filing("20039001")["payload"]["waiting_for"] == "reference"
+    assert f"reference data: {len(ISSUERS)} tickers unknown for now (DeadlineExceeded: " in held.note
+
+    d.later()
+    assert sec.asked == [TICKER_FILE]  # for five minutes after no answer the file is not asked for
+    assert d.filing("20039001")["payload"]["waiting_for"] == "reference"
+
+    store.kv_set("sec:tickers:unanswered_at", iso(datetime.now(timezone.utc) - timedelta(minutes=6)))
+    d.later(hours=1)  # past the bot's own wait before a report that failed twice is read again
+    assert sec.asked == [TICKER_FILE] * 2  # asked again, once
+    assert d.filing("20039001")["payload"]["waiting_for"] == "reference"
+
+
+def test_a_ticker_file_that_trickles_is_asked_for_once_while_the_stored_rows_are_served(
+    settings: Settings, store: Store
+) -> None:
+    """R4H-05: with the tickers in the store a failed refresh of SEC's ticker file is logged and the
+    stored row served, so the bot never heard of it, and the file was asked for again, a whole HTTP
+    deadline each time, for every ticker looked up."""
+    store.put_entities([{"ticker": t, "cik": i["cik"], "name": i["name"]} for t, i in ISSUERS.items()])
+    sec = TricklingSec("www.sec.gov")
+    d = desk_over(settings, store, sec)
+    d.go()
+    assert sec.asked.count(TICKER_FILE) == 1
+    assert sorted(sec.asked[1:]) == sorted(PROFILE.format(cik=i["cik"]) for i in ISSUERS.values())
+    assert d.filing("20039001")["disposition"] == KEPT  # judged without the industry, which EDGAR lacks
+
+
+def test_profiles_that_trickle_stop_the_lookups_of_the_pass(settings: Settings, store: Store) -> None:
+    """R4H-05: the same with the ticker file fresh and data.sec.gov trickling: each ticker's profile
+    request cost a whole HTTP deadline."""
+    store.put_entities([{"ticker": t, "cik": i["cik"], "name": i["name"]} for t, i in ISSUERS.items()])
+    store.kv_set("sec:tickers:loaded_at", iso(datetime.now(timezone.utc)))
+    sec = TricklingSec("data.sec.gov")
+    d = desk_over(settings, store, sec)
+    d.go()
+    assert sec.asked == [PROFILE.format(cik=ISSUERS["ACME"]["cik"])]
+    assert d.filing("20039001")["payload"]["waiting_for"] == "reference"
 
 
 def test_one_failed_lookup_no_longer_costs_the_committee_match_of_a_live_trade(

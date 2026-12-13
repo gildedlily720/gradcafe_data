@@ -53,7 +53,7 @@ from xml.etree.ElementTree import Element, ParseError
 
 from defusedxml import ElementTree as SafeET
 
-from ..http import Http, HTTPError, Response
+from ..http import HostBlocked, Http, HTTPError, Response
 from ..sectors import sector_for_sic
 from ..store import Store
 from ..timeutil import eastern_to_utc_iso, iso, parse_date, parse_iso, utcnow
@@ -97,6 +97,11 @@ EFTS_MAX_WINDOW = 10_000  # verified: offset + page size above this answers an e
 
 ISSUER_KEY = "sec:issuer:{cik}"
 TICKERS_LOADED_KEY = "sec:tickers:loaded_at"
+# When the ticker file last got no answer at all (status 0: no complete answer within the deadline,
+# or no connection); cleared by the next load. For TICKERS_RETRY_AFTER after that it is not asked for
+# again, so a host that trickles costs one HTTP deadline rather than one per ticker looked up.
+TICKERS_UNANSWERED_KEY = "sec:tickers:unanswered_at"
+TICKERS_RETRY_AFTER = timedelta(minutes=5)
 
 # Identifiers are ASCII digits: ``\d`` would also take Arabic-Indic or full-width digits, which
 # ``int()`` accepts and EDGAR never uses.
@@ -999,12 +1004,29 @@ async def load_ticker_map(http: Http, store: Store, *, max_age_hours: float = 24
     blanked (``sic``, ``sic_description``, ``sector`` and ``exchange`` become empty strings, the only
     reset the store's upsert allows), so facts about the previous holder of a reused ticker cannot
     survive; :func:`lookup_ticker` refills them from the new registrant.
+
+    A request that got no answer at all (status 0, a cool-down aside) is remembered under
+    ``sec:tickers:unanswered_at``: for :data:`TICKERS_RETRY_AFTER` the file is not asked for again
+    and :class:`EdgarError` is raised at once instead.
     """
     loaded = store.kv_get(TICKERS_LOADED_KEY)
     loaded_at = parse_iso(loaded) if isinstance(loaded, str) else None
     if loaded_at is not None and utcnow() - loaded_at < timedelta(hours=max_age_hours):
         return 0
-    resp = await _get(http, TICKERS_URL)
+    unanswered = store.kv_get(TICKERS_UNANSWERED_KEY)
+    unanswered_at = parse_iso(unanswered) if isinstance(unanswered, str) else None
+    if unanswered_at is not None and timedelta(0) <= utcnow() - unanswered_at < TICKERS_RETRY_AFTER:
+        raise EdgarError(
+            f"SEC's ticker file got no answer at {unanswered}; it is not asked for again until "
+            f"{iso(unanswered_at + TICKERS_RETRY_AFTER)}",
+            url=TICKERS_URL,
+        )
+    try:
+        resp = await _get(http, TICKERS_URL)
+    except HTTPError as exc:
+        if exc.status == 0 and not isinstance(exc, HostBlocked):
+            store.kv_set(TICKERS_UNANSWERED_KEY, iso(utcnow()))
+        raise
     try:
         rows = _ticker_rows(_json(resp))
     except EdgarError as exc:
@@ -1015,6 +1037,7 @@ async def load_ticker_map(http: Http, store: Store, *, max_age_hours: float = 24
             row.update(sic="", sic_description="", sector="", exchange="")
     store.put_entities(rows)
     store.kv_set(TICKERS_LOADED_KEY, iso(utcnow()))
+    store.kv_delete(TICKERS_UNANSWERED_KEY)
     return len(rows)
 
 

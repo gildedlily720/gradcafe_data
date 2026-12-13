@@ -1168,3 +1168,144 @@ def test_a_followed_redirect_hands_its_connection_back_to_the_pool(settings: Set
 
     assert guarded(go(), 10.0) == (b"ok", b"ok")
     assert len(connections) == 1
+
+
+# --- an answer whose status line has decided is read for seconds, not for the whole deadline ----------
+def test_a_refusal_whose_page_takes_the_whole_deadline_still_pauses_the_host_after_it(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+):
+    """R4H-01: the cool-down began at the status line and the page was read after it, so a page that
+    trickled for the whole deadline used up a cool-down no longer than that (two minutes each by
+    default): the caller heard of the refusal once it was over, and the next call asked again."""
+    from insiderdesk import http as http_module
+
+    monkeypatch.setattr(http_module, "DEFAULT_COOLDOWN", 1.0)  # as long as the deadline below
+    server = Server(lambda: (403, {}, Stream(forever(b"x"), every=0.05)))
+    http = Http(settings, sleep=no_sleep, transport=server, retries=3, deadline=1.0)
+
+    async def go():
+        try:
+            with pytest.raises(HostBlocked) as first:
+                await http.get("https://data-api.polymarket.com/v2/activity")
+            blocked = http.blocked_for("data-api.polymarket.com")
+            with pytest.raises(HostBlocked) as second:
+                await http.get("https://data-api.polymarket.com/v2/activity")
+            return first.value, blocked, second.value
+        finally:
+            await http.aclose()
+
+    first, blocked, second = guarded(go())
+    assert first.status == 403 and first.retry_in == 1.0 and 0.5 < blocked <= 1.0
+    assert second.status == 0 and server.requests == 1  # the second call sent nothing
+
+
+def test_a_refusal_whose_page_trickles_is_reported_in_seconds_not_at_the_deadline(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+):
+    """R4H-01: the page was read for as long as the request's deadline allowed (two minutes by
+    default), holding the caller all that time for an outcome its status line had decided."""
+    from insiderdesk import http as http_module
+
+    monkeypatch.setattr(http_module, "ERROR_PAGE_SECONDS", 0.3)
+    server = Server(lambda: (403, {}, Stream(forever(b"x"), every=0.05)))
+    http = Http(settings, sleep=no_sleep, transport=server)  # the default deadline
+
+    async def go():
+        try:
+            with pytest.raises(HostBlocked) as err:
+                await http.get("https://data-api.polymarket.com/v2/activity")
+            return err.value, http.blocked_for("data-api.polymarket.com")
+        finally:
+            await http.aclose()
+
+    started = time.monotonic()
+    err, blocked = guarded(go())
+    assert time.monotonic() - started < 2.0
+    assert err.status == 403 and err.retry_in == 120.0 and 119.0 < blocked <= 120.0
+    assert set(err.body) <= {"x"}  # the start of the page, as far as it came
+
+
+@pytest.mark.parametrize("page", ["slow", "broken", "undecodable", "long"])
+def test_an_error_status_the_caller_takes_comes_back_with_the_start_of_its_page(
+    settings: Settings, page: str
+):
+    """R4H-02: a 4xx listed in ``ok_statuses`` (the House and Senate clients list their refusals there
+    and keep their own pause) had its page read like an answer, for the whole deadline: one that
+    trickled gave DeadlineExceeded, one that broke off was retried and one in a coding this client
+    does not read was refused, so the caller never saw the status it decides on."""
+    from insiderdesk.http import ERROR_BODY_BYTES
+
+    def answer():
+        if page == "slow":
+            return 403, {}, Stream(forever(b"x"), every=0.05)
+        if page == "broken":
+            return 403, {}, _Broken()
+        if page == "undecodable":
+            return 403, {"Content-Encoding": "br"}, Stream([b"\x8b\x02\x80refused\x03"])
+        return 403, {}, Stream(forever(b"<p>refused</p>", pieces=10_000))  # 140 KB
+
+    server = Server(answer)
+    http = Http(settings, sleep=no_sleep, transport=server, retries=3, deadline=0.5)
+
+    async def go():
+        try:
+            return await http.post("https://disclosures-clerk.house.gov/search", ok_statuses=(403, 407, 429))
+        finally:
+            await http.aclose()
+
+    resp = guarded(go())
+    assert resp.status == 403 and server.requests == 1
+    assert http.blocked_for("disclosures-clerk.house.gov") == 0  # the caller keeps the pause
+    if page == "slow":
+        assert set(resp.content) <= set(b"x")
+    else:
+        expected = {"broken": b"<p>Request Rate Threshold Exceeded", "undecodable": b""}
+        assert resp.content == expected.get(page, (b"<p>refused</p>" * 10_000)[:ERROR_BODY_BYTES])
+
+
+def test_a_redirect_whose_body_trickles_is_still_followed(settings: Settings):
+    """R4H-03: since R3H-08 the body of a redirect is read before the next hop, and it was read for as
+    long as the deadline allowed, so a 3xx whose body trickled (or had no length and stayed open) left
+    nothing of the deadline for the hop it pointed to: DeadlineExceeded instead of the answer."""
+    answers = iter(
+        [(302, {"Location": "/new"}, Stream(forever(b"x"), every=0.05)), (200, {}, Stream([b"ok"]))]
+    )
+    server = Server(lambda: next(answers))
+    http = Http(settings, sleep=no_sleep, transport=server, deadline=1.0)
+
+    async def go():
+        try:
+            return await http.get("https://gamma-api.polymarket.com/old")
+        finally:
+            await http.aclose()
+
+    resp = guarded(go())
+    assert (resp.status, resp.content, resp.url) == (200, b"ok", "https://gamma-api.polymarket.com/new")
+    assert server.requests == 2
+
+
+@pytest.mark.parametrize(
+    ("asked", "waited"), [("9" * 400, 120.0), ("-" + "9" * 400, 0.0)], ids=["huge", "huge-negative"]
+)
+def test_discord_rate_limit_waits_the_capped_time_for_a_huge_integer(
+    settings: Settings, asked: str, waited: float
+):
+    """R4H-04: math.isfinite() turns an integer into a float first, which a 400-digit one cannot be,
+    so a 429 whose body held '"retry_after": 999...' raised OverflowError out of send()."""
+    from insiderdesk.sources import discord
+
+    body = b'{"retry_after": ' + asked.encode() + b"}"
+    answers = iter([(429, {"Content-Type": "application/json"}, Stream([body])),
+                    (200, {"Content-Type": "application/json"}, Stream([b'{"id": "1"}']))])  # fmt: skip
+    server = Server(lambda: next(answers))
+    slept: list[float] = []
+
+    async def record(seconds: float) -> None:
+        slept.append(seconds)
+
+    async def go():
+        async with Http(settings, sleep=record, transport=server) as http:
+            return await discord.send(http, "https://discord.com/api/webhooks/1/abc", "a brief")
+
+    assert guarded(go()) == {"id": "1"} and server.requests == 2
+    assert waited in slept  # beside the pacing, which never sleeps for 0 s or for two minutes

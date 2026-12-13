@@ -2085,10 +2085,12 @@ class CongressRadar(Bot):
         """What the reference data says about ``ticker`` (see :meth:`_issuer`). An answer is
         remembered for :data:`ANSWER_MAX_AGE` and costs nothing in later passes. A failure means
         "unknown for now", never a failed report: a missing module or SEC contact for the rest of
-        the process, a refusal for the rest of the pass, anything else for this ticker in this
-        pass. Only an HTTP failure or the EDGAR client's own error is marked as worth asking again
-        (``retry``, see :func:`_for_now`): a broken answer or a defect of the resolver is not cured
-        by asking again minutes later, so the rows are judged without the answer."""
+        the process; a refusal, or no usable answer (:func:`_no_answer`: a server that trickles
+        would hold every lookup for the whole HTTP deadline), for the rest of the pass; anything
+        else for this ticker in this pass. Only an HTTP failure or the EDGAR client's own error is
+        marked as worth asking again (``retry``, see :func:`_for_now`): a broken answer or a defect
+        of the resolver is not cured by asking again minutes later, so the rows are judged without
+        the answer."""
         stored: dict[str, Any] | None = None
         if self._resolver is None:
             stored = self.store.get_entity(ticker)
@@ -2135,7 +2137,7 @@ class CongressRadar(Bot):
                 )
             lasting = isinstance(exc, (ImportError, ConfigurationError))
             retry = not lasting and _for_now(exc)
-            if lasting or isinstance(exc, HostBlocked):
+            if lasting or isinstance(exc, HostBlocked) or _no_answer(exc):
                 run.reference_down, run.reference_retry = why, retry  # nothing else gets through
             return _unresolved(known, why, final=True, retry=retry)
         issuer = _issuer_of(ticker, row)

@@ -22,7 +22,9 @@ Every network call a bot makes goes through :class:`Http`, which guarantees:
   to the end and raises :class:`BodyTooLarge`. Only one gzip or deflate layer is inflated, here and
   never by httpx; a body in any other coding, two layers included, is not decoded and raises
   :class:`UnsupportedEncoding`. A caller with a larger legitimate download passes a higher
-  ``max_bytes`` (or ``deadline``) for that request.
+  ``max_bytes`` (or ``deadline``) for that request. An answer whose status line has decided
+  already gets less time: the start of an error page five seconds at most (``ERROR_PAGE_SECONDS``),
+  the body of a redirect being followed a second at most (``REDIRECT_DRAIN_SECONDS``).
 * **Backing off.** 5xx and transport errors are retried with jittered exponential backoff and
   ``Retry-After``. A refusal (403 or 429) puts the host in a cool-down at once, from its status
   line and before its page is read, instead of being asked again: SEC, for one, blocks an address
@@ -30,7 +32,9 @@ Every network call a bot makes goes through :class:`Http`, which guarantees:
   is the exception: its hosts are never paused, as a 429 there is a webhook's documented rate
   limit. A request that may be retried waits out its ``Retry-After``; a webhook POST is never
   repeated by this layer (``sources/discord.py`` waits the ``Retry-After``, two minutes at most,
-  and posts again, up to three POSTs in all; a longer wait is left to BRIEF's own retry).
+  and posts again, up to three POSTs in all; a longer wait is left to BRIEF's own retry). Once
+  the start of a refusal's page has been read, its cool-down starts again, so that it counts
+  from when the caller hears of the refusal.
 * **No tracking cookies from data APIs.** Polymarket's hosts (behind Cloudflare, which sets
   ``__cf_bm``) never get a cookie stored or sent back; the Senate eFD session cookies are kept.
 
@@ -112,6 +116,13 @@ DEFAULT_DEADLINE = 120.0
 DEFAULT_MAX_BYTES = 32 * 1024 * 1024
 # Of an error page only the start is quoted, so only that much is read.
 ERROR_BODY_BYTES = 64 * 1024
+# Seconds that start may take to arrive. The status line has decided already, so a page that trickles
+# holds neither the caller nor a refusal's cool-down for the rest of the deadline.
+ERROR_PAGE_SECONDS = 5.0
+# Seconds the body of a redirect being followed may take to drain before the next hop, and never more
+# than half of what is left of the deadline; a slower one is closed unread (its connection is not
+# reused) and the next hop gets the rest.
+REDIRECT_DRAIN_SECONDS = 1.0
 
 # Redirects are followed by Http.request itself, hop by hop, within one site (same_site).
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
@@ -418,7 +429,8 @@ class _Budget:
     def left(self) -> float:
         return self.seconds - self.spent
 
-    async def run(self, step: Awaitable[T]) -> T:
+    async def run(self, step: Awaitable[T], cap: float | None = None) -> T:
+        """Await ``step`` within what is left, or within ``cap`` seconds when that is less."""
         left = self.left()
         if left <= 0:
             if asyncio.iscoroutine(step):
@@ -426,7 +438,7 @@ class _Budget:
             raise DeadlineExceeded(self.url, self.seconds)
         started = time.monotonic()
         try:
-            return await asyncio.wait_for(step, timeout=left)
+            return await asyncio.wait_for(step, timeout=left if cap is None else min(left, cap))
         except asyncio.TimeoutError:
             raise DeadlineExceeded(self.url, self.seconds) from None
         finally:
@@ -521,15 +533,15 @@ async def _read(
     return b"".join(chunks)
 
 
-async def _start_of(resp: httpx.Response, budget: _Budget, url: str) -> bytes:
+async def _start_of(resp: httpx.Response, budget: _Budget, url: str, seconds: float) -> bytes:
     """The first :data:`ERROR_BODY_BYTES` of an answer whose status line has already decided what
-    happens (an error page, a redirect being followed), as far as it arrives within the budget. A
-    page that is slow, cut off, broken or encoded in a way this client does not read gives what came
-    before that, or nothing: it never changes the outcome. Reading it lets the connection be used
-    again."""
+    happens (an error page, a redirect being followed), as far as it arrives within ``seconds`` and
+    the budget. A page that is slow, cut off, broken or encoded in a way this client does not read
+    gives what came before that, or nothing: it never changes the outcome. Reading it lets the
+    connection be used again."""
     got: list[bytes] = []
     try:
-        await budget.run(_read(resp, ERROR_BODY_BYTES, url, cut=True, into=got))
+        await budget.run(_read(resp, ERROR_BODY_BYTES, url, cut=True, into=got), cap=seconds)
     except (HTTPError, httpx.TransportError, httpx.TimeoutException, httpx.DecodingError):
         pass
     return b"".join(got)
@@ -688,8 +700,13 @@ class Http:
         return max(0.0, until - time.time())
 
     def _block(self, host: str, at_least: float = 0.0) -> float:
+        """Pause ``host`` for its cool-down from now, or for ``at_least`` when that is longer; a pause
+        already running that ends later is kept. Returns the seconds until it may be asked again."""
         cooldown = max(_suffix_lookup(host, HOST_COOLDOWN, DEFAULT_COOLDOWN), at_least)
-        self._stats(host).blocked_until = time.time() + cooldown
+        now, stats = time.time(), self._stats(host)
+        if stats.blocked_until > now + cooldown:
+            return stats.blocked_until - now
+        stats.blocked_until = now + cooldown
         return cooldown
 
     # -- requests --------------------------------------------------------------------------------
@@ -729,6 +746,9 @@ class Http:
         decoded. None of them is retried; all are :class:`HTTPError` with status 0. An error status
         is decided by its status line: the start of its page is quoted when it arrives in time, and
         a page that does not (slow, cut off, unreadable) leaves the body empty, not the outcome.
+        "In time" is :data:`ERROR_PAGE_SECONDS` at most, and an error status listed in
+        ``ok_statuses`` is returned with that start (:data:`ERROR_BODY_BYTES` at most) as its
+        ``content``, so the caller always gets the status.
         """
         host = host_of(url)
         stats = self._stats(host)
@@ -791,7 +811,8 @@ class Http:
                             url,
                             f"a redirect to {redact_url(str(hop.url))} is not followed: {refusal}",
                         )
-                    await _start_of(resp, budget, url)  # read, so that the connection goes back to the pool
+                    # Read, so that the connection goes back to the pool; a slow body is left unread.
+                    await _start_of(resp, budget, url, min(REDIRECT_DRAIN_SECONDS, budget.left() / 2))
                     await resp.aclose()
                     hops += 1
                     await self._wait_turn(to_host)
@@ -825,21 +846,25 @@ class Http:
                     refused = status in (403, 429) and not host.endswith(DISCORD_DOMAINS)
                     if refused:  # decided by the status line: a slow or broken page cannot skip the pause
                         wanted = asked if status == 429 and asked is not None else 0.0
-                        cooldown = self._block(host, at_least=min(wanted, MAX_RETRY_AFTER_COOLDOWN))
+                        pause = min(wanted, MAX_RETRY_AFTER_COOLDOWN)
+                        cooldown = self._block(host, at_least=pause)
                         log.warning(
                             "%s refused the request (HTTP %s); pausing that host for %.0fs",
                             host,
                             status,
                             cooldown,
                         )
-                    head = await _start_of(resp, budget, url)
+                    head = await _start_of(resp, budget, url, ERROR_PAGE_SECONDS)
                     text = head.decode(resp.encoding or "utf-8", errors="replace")
                     body = clip(text, 500, also=_cookie_values(resp))
-                    if refused:
-                        raise HostBlocked(status, url, cooldown, body)
+                    if refused:  # started again: the pause counts from when the caller hears of the refusal
+                        raise HostBlocked(status, url, self._block(host, at_least=pause), body)
                     raise HTTPError(status, url, body)
 
-                content = await budget.run(_read(resp, limit, url))
+                if status >= 400:  # listed in ok_statuses: the status is the answer, the page only its start
+                    content = await _start_of(resp, budget, url, ERROR_PAGE_SECONDS)
+                else:
+                    content = await budget.run(_read(resp, limit, url))
             except (httpx.TransportError, httpx.TimeoutException) as exc:
                 stats.errors += 1
                 stats.last_status = 0

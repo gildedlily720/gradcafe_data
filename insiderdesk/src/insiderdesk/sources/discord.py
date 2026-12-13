@@ -62,8 +62,9 @@ def _rate_limit_wait(resp: Response) -> float:
     """Seconds Discord asked us to wait (``Retry-After``, or ``retry_after`` in the body), capped.
 
     Only a plain number counts: ASCII digits with an optional fraction in the header, a finite
-    number in the body. float() alone would take 'nan', which asyncio.sleep refuses on Python 3.13
-    and never wakes from on 3.10, and Unicode digits; anything else waits one second."""
+    number in the body (an integer is capped before it becomes a float, which a huge one cannot).
+    float() alone would take 'nan', which asyncio.sleep refuses on Python 3.13 and never wakes from
+    on 3.10, and Unicode digits; anything else waits one second."""
     asked: Any = resp.headers.get("Retry-After")
     if asked is None:
         try:
@@ -73,8 +74,10 @@ def _rate_limit_wait(resp: Response) -> float:
     seconds = 1.0
     if isinstance(asked, str) and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6})?", asked.strip()):
         seconds = float(asked)
-    elif isinstance(asked, (int, float)) and not isinstance(asked, bool) and math.isfinite(asked):
-        seconds = float(asked)
+    elif isinstance(asked, int) and not isinstance(asked, bool):
+        seconds = float(min(max(asked, 0), RATE_LIMIT_MAX_WAIT))  # compared exactly, whatever its size
+    elif isinstance(asked, float) and math.isfinite(asked):
+        seconds = asked
     return min(max(seconds, 0.0), RATE_LIMIT_MAX_WAIT)
 
 
