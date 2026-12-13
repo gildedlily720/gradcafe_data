@@ -327,3 +327,13 @@ def test_a_broken_number_reads_as_missing_and_never_stops_the_brief():
     whale = whale_signal(price=nan, price_now={"best_bid": inf, "best_ask": nan})
     text = build_brief(scored(whale)) + "\n" + build_brief(scored(insider))
     assert not re.search(r"\b(?:inf|nan)\b", text, re.IGNORECASE), text
+
+
+def test_share_prices_round_as_the_terminal_does():
+    """The terminal formats with Intl.NumberFormat, which rounds the shortest decimal form half away
+    from zero; a brief must print the same figure for the same price."""
+    from insiderdesk.briefing import share_price
+
+    cases = {1.005: "$1.01", 2.675: "$2.68", 1.125: "$1.13", 0.00125: "$0.0013", 0.45675: "$0.4568",
+             1234567.895: "$1,234,567.90", 0.99995: "$1.00", 0.0045: "$0.0045"}  # fmt: skip
+    assert {value: share_price(value) for value in cases} == cases

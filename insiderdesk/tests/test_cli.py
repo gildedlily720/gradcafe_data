@@ -661,3 +661,49 @@ def test_a_desk_that_was_killed_leaves_no_lock_behind(tmp_path):
         capture_output=True, text=True, env=_cli_env(tmp_path, db), cwd=tmp_path, timeout=60,
     )  # fmt: skip
     assert after.returncode == 0, after.stdout + after.stderr
+
+
+# --- a kept sample desk is never run for real ---------------------------------------------------------
+def test_a_desk_refuses_to_run_on_a_kept_sample_database(env, settings, capsys, monkeypatch):
+    """``insiderdesk demo --keep`` writes fictional records to a real file. A desk started on that
+    file would score them and post the briefs to the real channel; ``run`` and ``once`` refuse it
+    and send nothing, and the read-only terminal labels it as a sample."""
+    from datetime import datetime
+
+    from fastapi.testclient import TestClient
+
+    from insiderdesk import demo
+    from insiderdesk.store import KV_SAMPLE_DESK
+    from insiderdesk.web import create_app
+
+    store = Store(env)
+    demo.build(settings, store, now=datetime(2026, 12, 9, 15, 0))
+    assert store.kv_get(KV_SAMPLE_DESK) is not None
+    alerts = store.scalar("SELECT COUNT(*) FROM alerts")
+    store.close()
+    capsys.readouterr()
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.com/api/webhooks/1/not-a-real-token")
+    for argv in (["once", "--bots", "convergence,brief"], ["run", "--no-web", "--bots", "convergence,brief"]):
+        code, out = call(capsys, *argv)
+        assert code == 2, (argv, out)
+        assert "fictional sample desk" in out and "demo --keep" in out, out
+    reader = Store(env, readonly=True)
+    try:
+        assert reader.scalar("SELECT COUNT(*) FROM alerts") == alerts
+        assert reader.scalar("SELECT COUNT(*) FROM bot_runs WHERE started_at > ?", ("2026-12-10",)) == 0
+        body = (
+            TestClient(create_app(settings, reader), base_url="http://127.0.0.1").get("/api/overview").json()
+        )
+        assert body["demo"] is True
+    finally:
+        reader.close()
+
+
+def test_the_lag_line_says_how_many_amended_rows_were_left_out():
+    lag = {"median": 24, "n": 221, "limit_days": 45, "over_limit_pct": 2.7, "amended_left_out": 3}
+    assert cli._lag_text(lag) == "24d median, 2.7% over 45d (n=221; 3 amended rows left out)"
+    assert (
+        cli._lag_text({"median": 2, "n": 9, "amended_left_out": 1})
+        == "2d median (n=9; 1 amended row left out)"
+    )
+    assert cli._lag_text({"median": 2, "n": 9, "amended_left_out": 0}) == "2d median (n=9)"

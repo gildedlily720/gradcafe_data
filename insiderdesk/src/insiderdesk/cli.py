@@ -202,6 +202,17 @@ def _desk_busy(exc: Exception) -> int:
     return 2
 
 
+def _sample_desk(engine: Any, settings: Settings) -> bool:
+    """True, after saying why, when the database holds the fictional sample desk."""
+    from .store import KV_SAMPLE_DESK
+
+    if engine.store.kv_get(KV_SAMPLE_DESK) is None:
+        return False
+    out(f"{settings.db_path} holds the fictional sample desk written by `insiderdesk demo --keep`.")
+    out("A desk on it would score and brief made-up records. Point --db or INSIDERDESK_DB at another file.")
+    return True
+
+
 async def _run(settings: Settings, bot_names: list[str] | None, *, web: bool) -> int:
     from .engine import DeskBusy, DeskLock
 
@@ -235,6 +246,11 @@ async def _open_desk(settings: Settings, bot_names: list[str] | None, *, web: bo
         if sock is not None:
             sock.close()
         raise
+    if _sample_desk(engine, settings):
+        await engine.aclose()
+        if sock is not None:
+            sock.close()
+        return 2
     url = f"http://{settings.host}:{settings.port}/" if web else None
     _desk_banner(engine, settings, url)
 
@@ -319,6 +335,8 @@ async def _once(settings: Settings, bot_names: list[str] | None, *, strict: bool
         engine = Engine(settings, bot_names=bot_names)
         try:
             lock.acquire()  # a new database: its folder exists now
+            if _sample_desk(engine, settings):
+                return 2
             results = await engine.run_cycle()
             ledger = engine.ledger_state.get("last")
         finally:
@@ -592,7 +610,9 @@ def _lag_text(lag: dict[str, Any]) -> str:
     if not lag:
         return ""
     late = f", {lag['over_limit_pct']}% over {lag['limit_days']}d" if lag.get("limit_days") else ""
-    return f"{lag['median']}d median{late} (n={lag['n']:,})"
+    k = int(lag.get("amended_left_out") or 0)
+    amended = f"; {k:,} amended row{'' if k == 1 else 's'} left out" if k else ""
+    return f"{lag['median']}d median{late} (n={lag['n']:,}{amended})"
 
 
 def cmd_stats(args: argparse.Namespace) -> int:

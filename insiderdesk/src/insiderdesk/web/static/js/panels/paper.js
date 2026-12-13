@@ -125,6 +125,7 @@ function update(tr, p, today) {
   setText(status, STATUS[p.status] || DASH);
   let note = "";
   if (p.status === "skipped") note = isText(p.note) ? p.note : "no reason recorded";
+  else if (isText(p.note)) note = p.note; // why a pending row has no entry yet, or an open one no fresh mark
   else if (p.status === "pending") note = "waiting for the first close after the alert";
   setText(cells[2].lastChild, note);
   const px = p.venue === "polymarket" ? outcomePrice : price;

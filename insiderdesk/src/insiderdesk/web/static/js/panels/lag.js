@@ -54,8 +54,9 @@ export function render(overview) {
   );
   setText(
     byId("lag-foot"),
-    "Calendar days from the trade to its official filing, over every dated trade in the database (the window does not apply). " +
-      "A trade an amended report restates counts from the report it amends. " +
+    "Calendar days from the trade to its official filing, over the dated trades in the database (the window does not apply). " +
+      "A Senate amendment's trades count from the report it amends; House and Form 4 rows from amended reports, " +
+      "whose original date is not on file, and repeats of a trade already counted are left out. " +
       "Median: half were disclosed faster. p90: nine in ten were disclosed within that many days. " +
       "Polymarket fills have no disclosure lag: they are read from the market as they happen.",
   );

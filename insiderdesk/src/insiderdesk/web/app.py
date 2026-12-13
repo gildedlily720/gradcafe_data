@@ -41,7 +41,7 @@ from ..paper import BENCHMARK, position_view, summarize
 from ..scoring import load_rubric
 from ..scoring.rubric import RubricError
 from ..scoring.score import VETO_CODES
-from ..store import Store
+from ..store import KV_SAMPLE_DESK, Store
 from ..timeutil import iso, utcnow
 
 if TYPE_CHECKING:
@@ -542,6 +542,7 @@ def create_app(
     under a host name outside :func:`allowed_hosts` gets 400."""
     store = store or (engine.store if engine is not None else Store(settings.db_path, readonly=True))
     all_time = AllTimeStats(store)
+    demo = demo or store.kv_get(KV_SAMPLE_DESK) is not None  # a sample kept with demo --keep, served
     app = FastAPI(title="insiderdesk", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(_Headers, allowed=allowed_hosts(settings))
 

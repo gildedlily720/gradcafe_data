@@ -303,6 +303,10 @@ ALERT_PENDING = "pending"  # waiting for its first delivery attempt or a retry
 ALERT_DELIVERED = "delivered"  # sent; a sent brief cannot be recalled
 ALERT_WITHDRAWN = "withdrawn"  # its signal stopped being briefable before the brief went out
 ALERT_GIVEN_UP = "given_up"  # delivery failed until the brief was no longer worth sending
+
+# Set by ``insiderdesk demo`` in the database it fills: a desk refuses to run on it, so fictional
+# sample records kept with ``--keep`` are never scored, briefed or posted for real.
+KV_SAMPLE_DESK = "sample_desk"
 ALERT_STATUSES = (ALERT_PENDING, ALERT_DELIVERED, ALERT_WITHDRAWN, ALERT_GIVEN_UP)
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import re
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from .models import KIND_CONGRESS_TRADE, KIND_INSIDER_BUY, KIND_WHALE_CLUSTER, ptr_trade
@@ -70,11 +70,15 @@ def share_price(value: Any) -> str:
     if amount is None or 0 < abs(amount) < 1e-6:
         return "n/a"
     size = abs(amount)
-    if size >= 1 or size == 0:
-        return f"${amount:,.2f}"
-    places = 4 if size >= 0.01 else 1 - math.floor(math.log10(size))
-    whole, _, fraction = f"{amount:.{places}f}".rstrip("0").partition(".")
-    return f"${whole}.{fraction.ljust(2, '0')}"
+    places = 2 if size >= 1 or size == 0 else 4 if size >= 0.01 else 1 - math.floor(math.log10(size))
+    # Half away from zero on the number's shortest decimal form, as the terminal's Intl.NumberFormat
+    # rounds: $1.005 and $0.00125 read $1.01 and $0.0013 in a brief and on the page alike.
+    rounded = Decimal(repr(size)).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+    sign = "-" if amount < 0 and rounded else ""
+    if places == 2:
+        return f"${sign}{rounded:,.2f}"
+    whole, _, fraction = f"{rounded:.{places}f}".rstrip("0").partition(".")
+    return f"${sign}{whole}.{fraction.ljust(2, '0')}"
 
 
 def odds(value: Any, *, rounding: str | None = None) -> str:

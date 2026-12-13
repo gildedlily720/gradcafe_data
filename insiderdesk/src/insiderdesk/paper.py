@@ -428,6 +428,8 @@ class Ledger:
             else:
                 fields["benchmark_last"] = bench_bars[-1].close if bench_bars else None
             out["marked"] += 1
+        if p["status"] != PENDING and p.get("note"):
+            fields["note"] = ""  # priced again: the reason a lookup failed before no longer holds
         self.store.update_paper_position(p["id"], **fields)
 
     def _market_functions(self) -> tuple[TokenTop | None, Settlement | None]:

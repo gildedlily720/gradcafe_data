@@ -89,7 +89,7 @@ from .models import (
 from .paper import REFRESH_SECONDS, Ledger
 from .sectors import sector_label
 from .sources import prices
-from .store import Store
+from .store import KV_SAMPLE_DESK, Store
 from .timeutil import (
     EASTERN,
     UTC,
@@ -2048,6 +2048,7 @@ def build(settings: Settings, store: Store, *, now: datetime | None = None) -> d
         setattr(settings, name, getattr(defaults, name))
     moment = now or utcnow()
     moment = moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
+    store.kv_set(KV_SAMPLE_DESK, {"built_for": iso(moment.replace(microsecond=0))})  # before any record
     desk = Desk(settings, store, moment.replace(microsecond=0))
     with quiet(desk.console):
         asyncio.run(desk.run())

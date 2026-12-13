@@ -541,3 +541,22 @@ def test_a_withdrawn_alert_never_has_a_position(settings, store):
 def test_ledger_is_off_when_the_stake_is_zero(settings, store):
     settings.paper_stake_usd = 0
     assert ledger(settings, store, Clock("2026-12-09T15:00:00")).enabled() == (False, "PAPER_STAKE_USD is 0")
+
+
+def test_an_open_position_drops_the_note_of_a_failed_lookup_once_it_is_priced_again(settings, store):
+    """A lookup that failed leaves its reason on the row; the next lookup that works must take it
+    off, or the ledger keeps saying the price lookup fails while it shows a fresh price."""
+    clock = Clock("2026-12-07T15:00:00")
+    alert_for(store, insider_signal(), iso(clock.now))
+    series = {"ACME": [("2026-12-07", 100.0), ("2026-12-08", 110.0), ("2026-12-09", 120.0)],
+              "SPY": [("2026-12-07", 500.0), ("2026-12-08", 505.0), ("2026-12-09", 550.0)]}  # fmt: skip
+    clock.now = at("2026-12-08T21:30:00")
+    run(ledger(settings, store, clock, history=fake_history(series)).refresh())
+    clock.now = at("2026-12-09T21:30:00")
+    run(ledger(settings, store, clock, history=failing(fake_history(series), "ACME")).refresh())
+    (p,) = store.paper_positions()
+    assert p["status"] == OPEN and "price lookup failed for ACME" in p["note"]
+    clock.now = at("2026-12-10T21:30:00")
+    run(ledger(settings, store, clock, history=fake_history(series)).refresh())
+    (p,) = store.paper_positions()
+    assert (p["status"], p["note"]) == (OPEN, "")
