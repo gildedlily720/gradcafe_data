@@ -8,6 +8,7 @@ Washington time, and Form 4 timeliness is counted in *business* days.
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from zoneinfo import ZoneInfo
@@ -23,6 +24,21 @@ EDGAR_CLOSE_HOUR = 22
 NYSE_CLOSE = time(16, 0)
 NYSE_EARLY_CLOSE = time(13, 0)
 
+# ISO 8601 as servers write it, read the same on every Python: an extended (2026-12-13) or basic
+# (20261213) date; then optionally a time (HH, HH:MM, HH:MM:SS or HHMMSS, a fraction of any length after
+# "." or ",") and a zone (Z, +HH, +HHMM, +HH:MM, +HH:MM:SS). Python 3.10's fromisoformat reads only what
+# isoformat() writes, 3.11's also week dates and fractional minutes, which no source writes.
+_ISO_STAMP = re.compile(
+    r"(?P<year>[0-9]{4})(?P<dsep>-?)(?P<month>[0-9]{2})(?P=dsep)(?P<day>[0-9]{2})"
+    r"(?:[Tt ](?P<hour>[0-9]{2})"
+    r"(?:(?P<tsep>:?)(?P<minute>[0-9]{2})(?:(?P=tsep)(?P<second>[0-9]{2})(?:[.,](?P<fraction>[0-9]+))?)?)?"
+    r" ?(?P<zone>[Zz]|(?P<sign>[+-])(?P<zh>[0-9]{2})"
+    r"(?::?(?P<zm>[0-9]{2})(?::?(?P<zs>[0-9]{2})(?:\.(?P<zf>[0-9]+))?)?)?)?)?"
+)
+# The date a value starts with: extended (anything may follow) or basic (no digit may follow).
+_DATE_START = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})|([0-9]{4})([0-9]{2})([0-9]{2})(?![0-9])")
+_US_DATE = re.compile(r"([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})")
+
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
@@ -35,46 +51,78 @@ def iso(dt: datetime) -> str:
     return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _digits(text: str | None, width: int = 0) -> int:
+    """Digits as an int, ``None`` as 0; a fraction is cut (not rounded) to ``width`` digits."""
+    if not text:
+        return 0
+    return int(text[:width].ljust(width, "0")) if width else int(text)
+
+
 def parse_iso(value: str | None) -> datetime | None:
-    """Parse an ISO-8601 timestamp or date into an aware UTC datetime. Returns None when unparseable."""
+    """Parse an ISO-8601 timestamp or date into an aware UTC datetime. Returns None when unparseable.
+
+    The forms are those of ``_ISO_STAMP``, alike on every Python; a stamp without a zone is UTC."""
     if not value:
         return None
-    text = value.strip()
-    if not text:
+    match = _ISO_STAMP.fullmatch(value.strip())
+    if match is None:
         return None
-    if text.endswith(("Z", "z")):
-        text = text[:-1] + "+00:00"
+    part = match.group
+    zone = UTC
+    if part("sign"):
+        minutes, seconds = _digits(part("zm")), _digits(part("zs"))
+        if minutes > 59 or seconds > 59:
+            return None
+        offset = timedelta(
+            hours=_digits(part("zh")), minutes=minutes, seconds=seconds, microseconds=_digits(part("zf"), 6)
+        )
+        try:
+            zone = timezone(-offset if part("sign") == "-" else offset)
+        except ValueError:  # a day or more
+            return None
     try:
-        dt = datetime.fromisoformat(text)
-    except ValueError:
+        moment = datetime(
+            int(part("year")),
+            int(part("month")),
+            int(part("day")),
+            _digits(part("hour")),
+            _digits(part("minute")),
+            _digits(part("second")),
+            _digits(part("fraction"), 6),
+            tzinfo=zone,
+        )
+        return moment.astimezone(UTC)
+    except (ValueError, OverflowError):  # no such day or time; before year 1 or after 9999 in UTC
         return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return dt.astimezone(UTC)
 
 
 def parse_date(value: str | None) -> date | None:
-    """Parse ``YYYY-MM-DD`` (or a full ISO timestamp) into a date. Returns None when unparseable."""
+    """Parse ``YYYY-MM-DD`` or ``YYYYMMDD`` (or a full ISO timestamp, whose date is taken as written)
+    into a date, alike on every Python. Returns None when unparseable."""
     if not value:
         return None
-    text = value.strip()
+    match = _DATE_START.match(value.strip())
+    if match is None:
+        return None
+    year, month, day = (int(piece) for piece in match.groups() if piece is not None)
     try:
-        return date.fromisoformat(text[:10])
+        return date(year, month, day)
     except ValueError:
         return None
 
 
 def from_us_date(value: str | None) -> str | None:
-    """``MM/DD/YYYY`` (also ``M/D/YYYY`` and ``MM/DD/YY``) -> ``YYYY-MM-DD``; None when unparseable."""
+    """``MM/DD/YYYY`` (also ``M/D/YYYY``) -> ``YYYY-MM-DD``; None when unparseable.
+
+    Every source writes the year in full. A year of two, three or five digits is unread, not guessed
+    (``12/31/99`` is not 2099-12-31), so a row dated that way counts as unreadable."""
     if not value:
         return None
-    parts = value.strip().split("/")
-    if len(parts) != 3:
+    match = _US_DATE.fullmatch(value.strip())
+    if match is None:
         return None
+    month, day, year = (int(piece) for piece in match.groups())
     try:
-        month, day, year = (int(p) for p in parts)
-        if year < 100:
-            year += 2000
         return date(year, month, day).isoformat()
     except ValueError:
         return None

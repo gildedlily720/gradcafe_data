@@ -10,8 +10,18 @@ One pass
 1. **List.** The "latest filings" Atom feed is read page by page, newest first, until a page lists
    nothing that is not on file (or already waiting), or :data:`MAX_FEED_PAGES` pages were read.
    When its first page cannot be fetched or read, or is empty while EDGAR is open, EDGAR full-text
-   search (EFTS) lists yesterday's and today's filings (Eastern dates) instead, for this pass only.
-   The way that worked is kept under :data:`DISCOVERY_KEY`.
+   search (EFTS) lists today's filings and those of the business day before (Eastern dates) instead,
+   for this pass only. The way that worked, and when, is kept under :data:`DISCOVERY_KEY`.
+   **Catching up.** The filing days that a listing left out since the last one that worked are kept
+   under :data:`CATCHUP_KEY`: when the feed ends before a page of filings on file (at the page limit,
+   at a page it cannot read, or at its own end) and its oldest filing came after that listing, the
+   days from that listing to that filing; when the search starts after it, the days in between; when
+   the search cannot finish, the days it did not reach. EFTS lists them one day at a time, newest
+   first, at most :data:`MAX_CATCHUP_PAGES` pages a pass and only while fewer than
+   :data:`MAX_FILINGS_PER_RUN` listed filings wait to be read, so that the waiting list keeps up.
+   Days without EDGAR business cost no request. Days older than ``FORM4_CLUSTER_DAYS`` plus
+   :data:`CONTEXT_EXTRA_DAYS` are not listed: they can be part of no new cluster. The run note says
+   what was listed, what was not and what is left, and ``insiderdesk doctor`` names the days left.
 2. **Read.** At most :data:`MAX_FILINGS_PER_RUN` filings that are not on file: first those never
    tried (listed now, or waiting from an earlier pass), then the ERROR placeholders to read again,
    those the host failed least often first; each group newest first, with its originals before its
@@ -102,13 +112,23 @@ from ..sectors import sector_for_sic
 from ..sources import edgar
 from ..sources.edgar import EdgarError, FeedEntry, Submission
 from ..sources.form4_xml import Form4Doc, parse_form4
-from ..timeutil import EASTERN, edgar_is_open, iso, next_edgar_open, parse_date, parse_iso, to_eastern
+from ..timeutil import (
+    EASTERN,
+    edgar_is_open,
+    is_business_day,
+    iso,
+    next_edgar_open,
+    parse_date,
+    parse_iso,
+    to_eastern,
+)
 from .base import Bot, Check
 from .convergence import DATE_PRECISION_SLACK_HOURS
 
 FEED_PAGE_SIZE = 100  # entries asked for per feed page; the feed lists a filing once per filer
 MAX_FEED_PAGES = 20  # feed pages read in one pass at most
 MAX_SEARCH_PAGES = 20  # EFTS pages (100 filings each) read in one pass at most, when the feed is down
+MAX_CATCHUP_PAGES = 20  # EFTS pages read in one pass at most to list the days kept under CATCHUP_KEY
 MAX_FILINGS_PER_RUN = 400  # filings read in one pass; the rest wait for the next pass
 MAX_CONTEXT_PER_ISSUER = 60  # filings of one issuer's list read in one pass, news first
 CONTEXT_EXTRA_DAYS = 5  # context reaches this many days further back than the cluster window
@@ -131,6 +151,7 @@ ATTEMPTS_KEY = "form4:attempts"  # {accession: failures that counted}, for ERROR
 NETWORK_ATTEMPTS_KEY = "form4:network_attempts"  # {accession: host failures}, for ERROR placeholders only
 WAITING_KEY = "form4:waiting"  # [FeedEntry as a dict, ...]: listed, not read yet, newest first
 CONTEXT_KEY = "form4:context"  # {issuer CIK: UTC ISO}: issuers whose filings are due until that time
+CATCHUP_KEY = "form4:catchup"  # {"since", "until": Eastern dates, "offset"}: filing days still to list
 PATH_ATOM = "atom"
 PATH_EFTS = "efts"
 
@@ -165,6 +186,19 @@ def _short(text: str) -> str:
 
 def _plural(n: int, noun: str) -> str:
     return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def _days(first: date, last: date) -> str:
+    """``2026-12-08``, or ``2026-12-08 to 2026-12-10``."""
+    return first.isoformat() if first == last else f"{first.isoformat()} to {last.isoformat()}"
+
+
+def _business_day_before(day: date) -> date:
+    """The last day before ``day`` on which EDGAR accepts filings: a weekday that is no federal holiday."""
+    day -= timedelta(days=1)
+    while not is_business_day(day):
+        day -= timedelta(days=1)
+    return day
 
 
 def _host_failure(exc: BaseException) -> bool:
@@ -294,6 +328,8 @@ class _Run:
     network_attempts: dict[str, int]  # as loaded; updated in place
     waiting: dict[str, FeedEntry]  # remembered from earlier passes, by accession
     context_due: dict[str, str]  # as loaded; updated in place
+    since: datetime | None = None  # the last listing that worked, before this pass
+    catchup: tuple[date, date, int] | None = None  # (first, last, offset): see CATCHUP_KEY
     selected: bool = False  # the filings to read were drawn up, so the waiting list may be rewritten
     queue: list[FeedEntry] = field(default_factory=list)  # over the per-pass limit
     pending: dict[str, FeedEntry] = field(default_factory=dict)  # drawn up for this pass, not read yet
@@ -386,9 +422,20 @@ class Form4Watch(Bot):
         }
 
     async def doctor(self) -> list[Check]:
-        """The contact (declared or not, never its value), EDGAR's hours, and, only with a declared
-        contact, one request: a feed page of :data:`DOCTOR_FEED_COUNT` entries. Never raises."""
+        """The contact (declared or not, never its value), EDGAR's hours, the filing days still to be
+        caught up (only while there are some), and, only with a declared contact, one request: a feed
+        page of :data:`DOCTOR_FEED_COUNT` entries. Never raises."""
         checks = [self._contact_check(), self._hours_check()]
+        gap = self._catchup()
+        if gap is not None:
+            checks.append(
+                Check(
+                    "Form 4 catch-up",
+                    None,
+                    f"filings of {_days(gap[0], gap[1])} are still to be listed through EDGAR full-text search "
+                    "(days a listing left out); the coming passes list them, and the run note says how far",
+                )
+            )
         if self.settings.sec_contact_declared:
             checks.append(await self._feed_check())
         return checks
@@ -468,6 +515,8 @@ class Form4Watch(Bot):
             network_attempts=self._counts(NETWORK_ATTEMPTS_KEY),
             waiting=self._waiting(),
             context_due=self._context_due(),
+            since=self._last_listing(),
+            catchup=self._catchup(),
         )
         loaded = (dict(run.attempts), dict(run.network_attempts), dict(run.context_due))
         try:
@@ -495,20 +544,24 @@ class Form4Watch(Bot):
         except (HostBlocked, ConfigurationError):
             raise
         except (EdgarError, HTTPError) as exc:
-            return await self._search(
+            listed = await self._search(
                 run, f"the latest-filings feed could not be read ({_short(self._error_text(exc))})"
             )
-        if not first and edgar_is_open(run.now):
-            return await self._search(run, "the latest-filings feed listed nothing while EDGAR is open")
-        listed = await self._follow(run, first)
-        self._worked(run, PATH_ATOM)
-        return listed
+        else:
+            if not first and edgar_is_open(run.now):
+                listed = await self._search(run, "the latest-filings feed listed nothing while EDGAR is open")
+            else:
+                listed = await self._follow(run, first)
+                self._worked(run, PATH_ATOM)
+        return await self._catch_up(run, listed)
 
     async def _follow(self, run: _Run, page: list[FeedEntry]) -> list[FeedEntry]:
         """Page back through the feed until a page lists nothing that is neither on file (ERROR
-        placeholders included) nor waiting, or :data:`MAX_FEED_PAGES` pages were read."""
+        placeholders included) nor waiting, or :data:`MAX_FEED_PAGES` pages were read. A feed that
+        ends short of such a page leaves the days it did not reach to the catch-up."""
         listed: dict[str, FeedEntry] = {}
         pages = 1
+        cut: str | None = None  # why the feed was not followed back to filings on file
         while True:
             for entry in page:
                 listed[entry.accession] = _merge(listed.get(entry.accession), entry)
@@ -516,10 +569,7 @@ class Form4Watch(Bot):
             if all(e.accession in stored or e.accession in run.waiting for e in page):
                 break  # an empty page included
             if pages >= MAX_FEED_PAGES:
-                run.notes.append(
-                    f"the feed was followed for {MAX_FEED_PAGES} pages without reaching filings on file; "
-                    "older filings may be missed"
-                )
+                cut = f"the feed was followed for {MAX_FEED_PAGES} pages without reaching filings on file"
                 break
             try:
                 page = await edgar.current_feed(self.http, start=pages * FEED_PAGE_SIZE, count=FEED_PAGE_SIZE)
@@ -527,26 +577,46 @@ class Form4Watch(Bot):
                 raise
             except (EdgarError, HTTPError) as exc:
                 text = _short(self._error_text(exc))
-                run.notes.append(
-                    f"feed page {pages + 1} could not be read ({text}); older filings may be missed"
-                )
+                cut = f"feed page {pages + 1} could not be read ({text})"
                 self.log.warning("feed page %d could not be read: %s", pages + 1, text)
                 break
             pages += 1
+        if listed and (cut or not page):
+            self._feed_gap(run, list(listed.values()), cut)
         self.log.info("feed: %s read, %s listed", _plural(pages, "page"), _plural(len(listed), "filing"))
         return list(listed.values())
 
+    def _feed_gap(self, run: _Run, entries: list[FeedEntry], cut: str | None) -> None:
+        """The feed ended before a page of filings on file: at the page limit or at a page it could
+        not read (``cut`` says which), or at its own end. Unless its oldest filing was accepted no
+        later than the last listing that worked, the days from that listing to that filing are left
+        to the catch-up. The first pass has no such listing: older filings may be missed."""
+        reach = parse_iso(min(_recency(entry) for entry in entries))
+        if run.since is None or (reach is not None and reach <= run.since):
+            if cut:
+                run.notes.append(f"{cut}; older filings may be missed")
+            return
+        first = to_eastern(run.since).date()
+        last = to_eastern(reach or run.now).date()
+        self._add_gap(run, first, last)
+        run.notes.append(
+            f"{cut or 'the feed ended before reaching filings on file'}; filings of {_days(first, last)} "
+            "are listed through EDGAR full-text search instead"
+        )
+
     async def _search(self, run: _Run, why: str) -> list[FeedEntry]:
-        """Yesterday's and today's filings (Eastern dates) from EFTS, for this pass only."""
+        """Today's filings and those of the business day before (Eastern dates) from EFTS, for this
+        pass only. The days it leaves out since the last listing that worked, and the days it could
+        not finish, are left to the catch-up."""
         self.log.warning("%s; listing through EDGAR full-text search instead", why)
         today = to_eastern(run.now).date()
+        start = _business_day_before(today)
         listed: dict[str, FeedEntry] = {}
         offset = total = 0
+        finished = False
         for number in range(1, MAX_SEARCH_PAGES + 1):
             try:
-                page, total = await edgar.search_form4(
-                    self.http, today - timedelta(days=1), today, offset=offset
-                )
+                page, total = await edgar.search_form4(self.http, start, today, offset=offset)
             except (HostBlocked, ConfigurationError):
                 raise
             except (EdgarError, HTTPError) as exc:
@@ -559,7 +629,8 @@ class Form4Watch(Bot):
             for entry in page:
                 listed.setdefault(entry.accession, entry)
             offset += edgar.EFTS_PAGE_SIZE
-            if not page or offset >= total or offset + edgar.EFTS_PAGE_SIZE > edgar.EFTS_MAX_WINDOW:
+            finished = not page or offset >= total
+            if finished or offset + edgar.EFTS_PAGE_SIZE > edgar.EFTS_MAX_WINDOW:
                 break
         else:
             run.notes.append(
@@ -567,7 +638,96 @@ class Form4Watch(Bot):
             )
         run.notes.append(f"{why}: listed through EDGAR full-text search instead")
         self._worked(run, PATH_EFTS)
+        if run.since is not None:
+            self._add_gap(run, to_eastern(run.since).date(), start - timedelta(days=1))
+        if not finished:
+            days = [day for day in (parse_date(entry.filed_date) for entry in listed.values()) if day]
+            self._add_gap(run, start, min(days, default=today))
         return list(listed.values())
+
+    def _add_gap(self, run: _Run, first: date, last: date) -> None:
+        """Leave the filing days ``first`` to ``last`` to the catch-up, together with those already left.
+        The newest day keeps how far it was listed unless a newer day comes before it."""
+        if last < first:
+            return
+        offset = 0
+        if run.catchup is not None:
+            since, until, listed = run.catchup
+            first = min(first, since)
+            if last <= until:
+                last, offset = until, listed
+        run.catchup = (first, last, offset)
+
+    async def _catch_up(self, run: _Run, listed: list[FeedEntry]) -> list[FeedEntry]:
+        """List the filing days kept under :data:`CATCHUP_KEY` through EFTS, one day at a time, newest
+        first (step 1 of the module docstring), and return them with ``listed``. A failed request
+        leaves the days for the next pass, and so does the end of this pass's pages or a backlog of
+        :data:`MAX_FILINGS_PER_RUN` filings waiting to be read."""
+        if run.catchup is None:
+            return listed
+        self._keep_catchup(run.catchup)  # now: a pass that dies before its end leaves the days to the next
+        found = {entry.accession: entry for entry in listed}
+        since, until, offset = run.catchup
+        today = to_eastern(run.now).date()
+        horizon = today - timedelta(days=int(self.settings.form4_cluster_days) + CONTEXT_EXTRA_DAYS)
+        if since < horizon:
+            run.notes.append(
+                f"filings of {_days(since, min(until, horizon - timedelta(days=1)))} were not listed: older "
+                f"than the {(today - horizon).days} days kept for clusters"
+            )
+            since = horizon
+        done: list[date] = []
+        why = ""
+        pages = 0
+        while until >= since:
+            if not is_business_day(until):
+                until, offset = until - timedelta(days=1), 0
+                continue
+            if pages >= MAX_CATCHUP_PAGES:
+                break
+            if self._backlog(run, found) >= MAX_FILINGS_PER_RUN:
+                why = ", once the filings already listed are read"
+                break
+            try:
+                page, total = await edgar.search_form4(self.http, until, until, offset=offset)
+            except (HostBlocked, ConfigurationError):
+                raise
+            except (EdgarError, HTTPError) as exc:
+                why = f"; EDGAR full-text search could not list {until} ({_short(self._error_text(exc))})"
+                break
+            pages += 1
+            for entry in page:
+                found.setdefault(entry.accession, entry)
+            offset += edgar.EFTS_PAGE_SIZE
+            if not page or offset >= total or offset + edgar.EFTS_PAGE_SIZE > edgar.EFTS_MAX_WINDOW:
+                if page and offset < total:
+                    run.notes.append(
+                        f"EDGAR full-text search lists {total} filings for {until}; only the first {offset} "
+                        "can be read"
+                    )
+                done.append(until)
+                until, offset = until - timedelta(days=1), 0
+        run.catchup = (since, until, offset) if until >= since else None
+        parts = (
+            [f"caught up filings of {_days(min(done), max(done))} through EDGAR full-text search"]
+            if done
+            else []
+        )
+        if run.catchup is not None:
+            parts.append(
+                f"filings of {_days(since, until)} still to be listed through EDGAR full-text search{why}"
+            )
+        if parts:
+            run.notes.append("; ".join(parts))
+        self.log.info(
+            "catch-up: %s read, %s listed", _plural(pages, "search page"), _plural(len(done), "day")
+        )
+        return list(found.values())
+
+    def _backlog(self, run: _Run, found: dict[str, FeedEntry]) -> int:
+        """Filings listed in this pass or waiting from earlier ones that are not on file yet."""
+        ids = list(dict.fromkeys([*found, *run.waiting]))
+        return len(ids) - len(self.store.known_filing_ids(SRC_FORM4, ids, include_errors=True))
 
     def _worked(self, run: _Run, path: str) -> None:
         self.store.kv_set(DISCOVERY_KEY, {"path": path, "at": iso(run.now)})
@@ -1005,6 +1165,34 @@ class Form4Watch(Bot):
             return {}
         return {str(cik): until for cik, until in raw.items() if isinstance(until, str) and parse_iso(until)}
 
+    def _last_listing(self) -> datetime | None:
+        """When a listing last worked (:data:`DISCOVERY_KEY`); None before the first pass."""
+        state = self.store.kv_get(DISCOVERY_KEY)
+        at = state.get("at") if isinstance(state, dict) else None
+        return parse_iso(at) if isinstance(at, str) else None
+
+    def _catchup(self) -> tuple[date, date, int] | None:
+        """The filing days still to be listed (:data:`CATCHUP_KEY`): ``(first, last, offset)``, the
+        offset being how far ``last`` was listed already; None when there are none."""
+        record = self.store.kv_get(CATCHUP_KEY)
+        if not isinstance(record, dict):
+            return None
+        first, last = parse_date(str(record.get("since"))), parse_date(str(record.get("until")))
+        if first is None or last is None or last < first:
+            return None
+        offset = record.get("offset")
+        usable = isinstance(offset, int) and 0 <= offset <= edgar.EFTS_MAX_WINDOW - edgar.EFTS_PAGE_SIZE
+        return first, last, offset if usable else 0
+
+    def _keep_catchup(self, gap: tuple[date, date, int] | None) -> None:
+        if gap is None:
+            self.store.kv_delete(CATCHUP_KEY)
+            return
+        first, last, offset = gap
+        self.store.kv_set(
+            CATCHUP_KEY, {"since": first.isoformat(), "until": last.isoformat(), "offset": offset}
+        )
+
     def _waiting(self) -> dict[str, FeedEntry]:
         raw = self.store.kv_get(WAITING_KEY, [])
         entries = (_entry_from(item) for item in (raw if isinstance(raw, list) else []))
@@ -1027,8 +1215,9 @@ class Form4Watch(Bot):
         context_due: dict[str, str],
     ) -> None:
         """Write back what the next pass needs, where it changed from what was loaded: failure counts,
-        pruned to the filings that are still placeholders, the issuers still due, and the filings not
-        read in this pass. Runs even when the pass is cut short."""
+        pruned to the filings that are still placeholders, the issuers still due, the filing days still
+        to be listed (against the record as stored, which the catch-up writes before it lists), and the
+        filings not read in this pass. Runs even when the pass is cut short."""
         placeholders = self._on_error([*run.attempts, *run.network_attempts])
         for key, counts, loaded in (
             (ATTEMPTS_KEY, run.attempts, attempts),
@@ -1039,6 +1228,8 @@ class Form4Watch(Bot):
                 self.store.kv_set(key, kept)
         if run.context_due != context_due:
             self.store.kv_set(CONTEXT_KEY, run.context_due)
+        if run.catchup != self._catchup():
+            self._keep_catchup(run.catchup)
         if not run.selected:
             return  # nothing was drawn up: the stored waiting list stands
         left = [*run.pending.values(), *run.queue]

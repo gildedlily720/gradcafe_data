@@ -19,10 +19,78 @@ def test_iso_roundtrip_and_naive_is_utc():
 def test_us_date_parsing():
     assert tu.from_us_date("12/02/2026") == "2026-12-02"
     assert tu.from_us_date("1/5/2026") == "2026-01-05"
-    assert tu.from_us_date("01/05/26") == "2026-01-05"
+    assert tu.from_us_date(" 12/02/2026 ") == "2026-12-02"
     assert tu.from_us_date("13/40/2026") is None
     assert tu.from_us_date("2026-12-02") is None
     assert tu.from_us_date(None) is None
+
+
+def test_a_us_date_without_a_four_digit_year_is_not_read():
+    """Every source writes the year in full (docs/sources). A year cut to two or three digits, or
+    padded to five, is unread rather than turned into 2099, 0202 or 2026: a row with such a date is
+    then unreadable instead of being judged on a day that was never written."""
+    for text in ("12/31/99", "01/05/26", "1/1/0", "12/03/202", "12/03/02026", "12/3/20260", "١٢/٠٣/٢٠٢٦"):
+        assert tu.from_us_date(text) is None, text
+    assert tu.from_us_date("12/03/2026") == "2026-12-03"
+
+
+# Timestamps as servers write them, and what parse_iso must make of them on every supported Python.
+# Python 3.10's datetime.fromisoformat reads only what isoformat() writes (fractions of exactly 3 or 6
+# digits, offsets as +HH:MM); 3.11 reads much more. No source writes the forms only 3.11 reads today.
+SERVED_STAMPS = [
+    ("2026-12-13T10:00:00Z", "2026-12-13T10:00:00+00:00"),
+    ("2026-12-13t10:00:00z", "2026-12-13T10:00:00+00:00"),
+    ("2026-12-13 10:00:00", "2026-12-13T10:00:00+00:00"),  # no zone: UTC
+    ("2026-12-11T16:31:39-05:00", "2026-12-11T21:31:39+00:00"),  # the Atom feed's <updated>
+    ("2026-12-11T21:31:39.000Z", "2026-12-11T21:31:39+00:00"),  # data.sec.gov acceptanceDateTime
+    ("2026-12-13T10:00:00.12Z", "2026-12-13T10:00:00.120000+00:00"),
+    ("2026-12-13T10:00:00.5Z", "2026-12-13T10:00:00.500000+00:00"),
+    ("2026-12-13T10:00:00.93058Z", "2026-12-13T10:00:00.930580+00:00"),
+    ("2026-12-13T10:00:00.123456789Z", "2026-12-13T10:00:00.123456+00:00"),  # cut, not rounded
+    ("2026-12-13T10:00:00,5Z", "2026-12-13T10:00:00.500000+00:00"),
+    ("2026-12-13T10:00:00+0000", "2026-12-13T10:00:00+00:00"),
+    ("2026-12-05 22:19:46.856426+00", "2026-12-05T22:19:46.856426+00:00"),
+    ("2026-12-13T10:00:00-0500", "2026-12-13T15:00:00+00:00"),
+    ("2026-12-13T10:00:00+05:30:15", "2026-12-13T04:29:45+00:00"),
+    ("20261213T100000Z", "2026-12-13T10:00:00+00:00"),
+    ("20261213T1000-0500", "2026-12-13T15:00:00+00:00"),
+    ("2026-12-13T10Z", "2026-12-13T10:00:00+00:00"),
+    ("2026-12-13", "2026-12-13T00:00:00+00:00"),
+    ("20261213", "2026-12-13T00:00:00+00:00"),
+    (" 2026-12-13T10:00:00Z\n", "2026-12-13T10:00:00+00:00"),
+]
+UNREAD_STAMPS = [
+    "2026-02-30",
+    "2026-12-13T24:00:00Z",
+    "2026-12-13T10:00:60Z",
+    "2026-12-13T10:00:00+24:00",
+    "2026-12-13T10:00:00.Z",  # Python 3.10 reads these two, 3.11 does not
+    "2026-12-13T10:00:00ZZ",
+    "2026-W50-7",  # a week date: 3.11 reads it, 3.10 does not
+    "2026-1213",
+    "2026-12-13T10:0000",
+    "2026-12",
+    "0001-01-01T00:00:00+01:00",  # before the first moment a datetime can hold in UTC
+    "13/12/2026",
+]
+
+
+def test_parse_iso_reads_the_same_served_formats_on_every_python():
+    for text, expected in SERVED_STAMPS:
+        parsed = tu.parse_iso(text)
+        assert parsed is not None and parsed.isoformat() == expected, text
+        assert parsed.tzinfo is UTC, text
+    for text in UNREAD_STAMPS:
+        assert tu.parse_iso(text) is None, text
+
+
+def test_parse_date_reads_the_same_dates_on_every_python():
+    assert tu.parse_date("2026-12-13") == date(2026, 12, 13)
+    assert tu.parse_date("2026-12-13T23:30:00-05:00") == date(2026, 12, 13)  # the date as written
+    assert tu.parse_date("20261213") == date(2026, 12, 13)
+    assert tu.parse_date("20261213T100000Z") == date(2026, 12, 13)
+    for text in ("2026-W50-7", "2026-02-30", "202612131", "2026-12", "٢٠٢٦-١٢-١٣", "", None):
+        assert tu.parse_date(text) is None, text
 
 
 def test_eastern_conversion_honours_daylight_saving():

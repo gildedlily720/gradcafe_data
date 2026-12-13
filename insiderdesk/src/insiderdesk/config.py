@@ -59,7 +59,10 @@ ENV_VARS: dict[str, tuple[str, str]] = {
         "Keep only open-market purchases (code P) totalling at least this many dollars.",
     ),
     "FORM4_POLL_SECONDS": ("300", "How often to pull the EDGAR current-filings feed while EDGAR is open."),
-    "FORM4_CLUSTER_DAYS": ("14", "Look-back window for counting distinct insiders buying the same issuer."),
+    "FORM4_CLUSTER_DAYS": (
+        "14",
+        "Days either side of a purchase for counting distinct insiders buying the same issuer.",
+    ),
     # --- bot 2: CONGRESS RADAR --------------------------------------------------------------
     "HOUSE_POLL_SECONDS": ("600", "How often to re-check the House Clerk disclosure index."),
     "SENATE_POLL_SECONDS": ("900", "How often to re-check the Senate eFD search."),

@@ -95,7 +95,9 @@ Check the setup, then open the desk:
 ```
 
 The terminal is at <http://127.0.0.1:8765/>. Stop the desk with Ctrl-C; it resumes where it left
-off, because everything is in one SQLite file (`var/insiderdesk.db`).
+off, because everything is in one SQLite file (`var/insiderdesk.db`). After a longer stop, the Form 4
+filings that the latest-filings feed no longer reaches are listed through EDGAR full-text search,
+back to `FORM4_CLUSTER_DAYS` plus five days (19 by default); the run note names any older days left out.
 
 On first start each bot loads recent history as **context** (so clusters can be recognised) and
 marks it as such: history is shown in the tape but is never counted in the funnel and never
@@ -258,7 +260,7 @@ All settings are environment variables, read from the real environment first and
 |---|---|---|
 | `FORM4_MIN_USD` | `250000` | Keep only open-market purchases (code P) totalling at least this many dollars. |
 | `FORM4_POLL_SECONDS` | `300` | How often to pull the EDGAR current-filings feed while EDGAR is open. |
-| `FORM4_CLUSTER_DAYS` | `14` | Look-back window for counting distinct insiders buying the same issuer. |
+| `FORM4_CLUSTER_DAYS` | `14` | Days either side of a purchase for counting distinct insiders buying the same issuer. |
 
 **Bot 2 - CONGRESS RADAR**
 

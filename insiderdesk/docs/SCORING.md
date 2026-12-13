@@ -31,7 +31,9 @@ cannot drift from the code.
    same issuer, other members trading the same ticker, a congressional purchase next to an insider
    purchase. It reads stored records only; it never guesses. Only records a source bot kept count
    as evidence, with one exception: the insider cluster also counts open-market purchases killed
-   only for being under `FORM4_MIN_USD`.
+   only for being under `FORM4_MIN_USD`. A ticker is matched in every spelling of its share class
+   (`BRK.B`, `BRK/B` and `BRK-B` are one): a Form 4 keeps the symbol as its filer typed it, a
+   congressional report as it was printed.
 3. **The rubric turns that evidence into points.** The total is clamped to 0-100.
 4. **CONVERGENCE decides the signal's fate**, in this order:
    - it cannot be scored (a malformed record makes gathering the evidence or the arithmetic
@@ -69,7 +71,7 @@ cannot drift from the code.
 | conviction | 3 / 5 / 8 | the purchase raised the reported holding by 10% / 25% / 100%; a first reported position scores 8 |
 | timely | 5 | every purchase on the form was filed within the two business days Section 16 allows |
 | late | -10 | at least one purchase was filed later than that (each has its own deadline): the news is older than it looks |
-| congress overlap | 5 | a member of Congress disclosed buying the same ticker in the previous 45 days |
+| congress overlap | 5 | a member of Congress disclosed buying the same ticker, traded between 45 days before the insider's purchase and the day the Form 4 was filed (Washington time). A report disclosed later counts once it arrives, and the signal is scored again; a put sold is not a purchase and does not count |
 | congress committee overlap | 10 | ... and that member sits on a committee with jurisdiction over the issuer's sector (replaces the 5) |
 | entity owner | -15 | the buyer is a fund or company rather than a person |
 | footnote caution | -20 | footnotes mention an offering, placement or plan without saying this purchase was one |

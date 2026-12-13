@@ -7,6 +7,7 @@ from the scoring arithmetic keeps both testable.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
@@ -14,10 +15,46 @@ from typing import Any
 from ..config import Settings
 from ..models import DIR_BUY, KEPT, SRC_FORM4, SRC_HOUSE, SRC_SENATE, Filing
 from ..store import Store
-from ..timeutil import parse_date
+from ..timeutil import parse_date, parse_iso, to_eastern
 
 CONGRESS_OVERLAP_DAYS = 45  # how far back a congressional buy still corroborates an insider buy
 INSIDER_OVERLAP_DAYS = 30  # how close an insider buy must be to corroborate a congressional buy
+_SHARE_CLASS = re.compile(r"([A-Z0-9]+)[./-]([A-Z0-9]+)")
+
+
+def ticker_spellings(ticker: str) -> list[str]:
+    """A ticker in upper case, then the other spellings of its share class: ``BRK/B`` gives
+    ``["BRK/B", "BRK.B", "BRK-B"]``. A Form 4 keeps the symbol as its filer typed it and a PTR as the
+    report prints it, so the stores' tickers are compared through all three; a ticker without one
+    class separator has one spelling."""
+    value = ticker.strip().upper()
+    match = _SHARE_CLASS.fullmatch(value)
+    if match is None:
+        return [value]
+    base, share_class = match.groups()
+    return list(dict.fromkeys([value] + [f"{base}{sep}{share_class}" for sep in "./-"]))
+
+
+def _kept_rows(store: Store, ticker: str, **where: Any) -> list[dict[str, Any]]:
+    """``store.kept_rows`` over every spelling of ``ticker``, newest trade first as the store orders."""
+    rows = {r["id"]: r for t in ticker_spellings(ticker) for r in store.kept_rows(ticker=t, **where)}
+    return sorted(rows.values(), key=lambda r: (r.get("tx_date") or "", r["id"]), reverse=True)
+
+
+def _is_put(details: dict[str, Any] | None) -> bool:
+    return (details or {}).get("option_kind") == "put"
+
+
+def _filed_day(signal: dict[str, Any]) -> str | None:
+    """The day an insider buy's Form 4 was filed, in Washington, where congressional trades are dated:
+    an acceptance after 19:00 there is already the next day in UTC. A stamp that is only a date
+    (``published_precision`` ``"date"``) names that day as written."""
+    stamp = signal.get("published_at")
+    if (signal.get("details") or {}).get("published_precision") == "date":
+        day = parse_date(stamp)
+        return day.isoformat() if day else None
+    moment = parse_iso(stamp)
+    return to_eastern(moment).date().isoformat() if moment else None
 
 
 @dataclass
@@ -101,15 +138,17 @@ def insider_cluster(
     where = ["t.source = ?", "t.tx_code = 'P'", "t.direction = ?", "t.tx_date BETWEEN ? AND ?",
              "(t.disposition = ? OR t.kill_reason = 'f4_below_threshold')"]  # fmt: skip
     params: list[Any] = [SRC_FORM4, DIR_BUY, since, until, KEPT]
-    if issuer_cik and ticker:
-        where.append("(t.issuer_cik = ? OR t.ticker = ?)")
-        params += [issuer_cik, ticker.upper()]
+    spellings = ticker_spellings(ticker) if ticker else []
+    tickers = f"t.ticker IN ({','.join('?' * len(spellings))})"
+    if issuer_cik and spellings:
+        where.append(f"(t.issuer_cik = ? OR {tickers})")
+        params += [issuer_cik, *spellings]
     elif issuer_cik:
         where.append("t.issuer_cik = ?")
         params.append(issuer_cik)
     else:
-        where.append("t.ticker = ?")
-        params.append(ticker.upper())  # type: ignore[union-attr]
+        where.append(tickers)
+        params += spellings
     rows = store.query(
         "SELECT t.actor, t.actor_id, t.actor_role, t.tx_date, t.shares, t.price, t.value, f.url AS url "
         f"FROM transactions t JOIN filings f ON f.id = t.filing_id WHERE {' AND '.join(where)} "
@@ -166,8 +205,8 @@ def congress_rows(
 ) -> list[dict[str, Any]]:
     if not ticker or since is None:
         return []
-    return store.kept_rows(
-        source=[SRC_HOUSE, SRC_SENATE], ticker=ticker, direction=direction, since_date=since, until_date=until
+    return _kept_rows(
+        store, ticker, source=[SRC_HOUSE, SRC_SENATE], direction=direction, since_date=since, until_date=until
     )
 
 
@@ -219,8 +258,9 @@ def gather(
             own_actor_id=own_actor,
         )
         since, _ = _window(event, CONGRESS_OVERLAP_DAYS)
-        published = (signal.get("published_at") or "")[:10] or None
-        rows = congress_rows(store, ticker=ticker, direction=DIR_BUY, since=since, until=published or event)
+        until = _filed_day(signal) or event
+        rows = congress_rows(store, ticker=ticker, direction=DIR_BUY, since=since, until=until)
+        rows = [r for r in rows if not _is_put(r.get("details"))]  # a put sold is no purchase
         matched = any(
             ((r.get("details") or {}).get("committee_match") or {}).get("level") == "specific" for r in rows
         )
@@ -238,8 +278,8 @@ def gather(
         overlap: list[ClusterMember] = []
         if signal["direction"] == DIR_BUY and ticker:
             i_since, i_until = _window(event, INSIDER_OVERLAP_DAYS)
-            insiders = store.kept_rows(
-                source=SRC_FORM4, ticker=ticker, direction=DIR_BUY, since_date=i_since, until_date=i_until
+            insiders = _kept_rows(
+                store, ticker, source=SRC_FORM4, direction=DIR_BUY, since_date=i_since, until_date=i_until
             )
             by_actor: dict[str, ClusterMember] = {}
             for r in insiders:
@@ -267,32 +307,36 @@ def mark_overlap_rescore(store: Store, filing: Filing) -> int:
     :func:`gather` reads it, takes in one of the filing's kept purchases, so that CONVERGENCE scores
     them again. A Form 4 flags congressional buys traded within :data:`INSIDER_OVERLAP_DAYS` of one
     of its purchases; a PTR flags insider buys made at most :data:`CONGRESS_OVERLAP_DAYS` after one
-    of its purchases and published on or after it. The age rules stay CONVERGENCE's: a stale signal
-    is scored again but never briefed, and a briefed one keeps its one alert. Returns the number of
-    signals flagged."""
+    of its purchases and published on or after it (a put sold is no purchase and flags none). Every
+    spelling of a share class is flagged. The age rules stay CONVERGENCE's: a stale signal is scored
+    again but never briefed, and a briefed one keeps its one alert. Returns the number of signals
+    flagged."""
     from ..models import KIND_CONGRESS_TRADE, KIND_INSIDER_BUY  # local, as in gather
 
     bought: dict[str, list[date]] = {}
     for row in filing.transactions:
         day = parse_date(row.tx_date)
         if row.disposition == KEPT and row.direction == DIR_BUY and row.ticker and day is not None:
-            bought.setdefault(row.ticker.upper(), []).append(day)
+            if filing.source in (SRC_HOUSE, SRC_SENATE) and _is_put(row.details):
+                continue
+            bought.setdefault(min(ticker_spellings(row.ticker)), []).append(day)
     flagged = 0
     for ticker, days in bought.items():
         first, last = min(days), max(days)
-        if filing.source == SRC_FORM4:
-            flagged += store.mark_rescore(
-                KIND_CONGRESS_TRADE,
-                ticker,
-                direction=DIR_BUY,
-                event_since=(first - timedelta(days=INSIDER_OVERLAP_DAYS)).isoformat(),
-                event_until=(last + timedelta(days=INSIDER_OVERLAP_DAYS)).isoformat(),
-            )
-        elif filing.source in (SRC_HOUSE, SRC_SENATE):
-            flagged += store.mark_rescore(
-                KIND_INSIDER_BUY,
-                ticker,
-                since=first.isoformat(),
-                event_until=(last + timedelta(days=CONGRESS_OVERLAP_DAYS)).isoformat(),
-            )
+        for spelling in ticker_spellings(ticker):
+            if filing.source == SRC_FORM4:
+                flagged += store.mark_rescore(
+                    KIND_CONGRESS_TRADE,
+                    spelling,
+                    direction=DIR_BUY,
+                    event_since=(first - timedelta(days=INSIDER_OVERLAP_DAYS)).isoformat(),
+                    event_until=(last + timedelta(days=INSIDER_OVERLAP_DAYS)).isoformat(),
+                )
+            elif filing.source in (SRC_HOUSE, SRC_SENATE):
+                flagged += store.mark_rescore(
+                    KIND_INSIDER_BUY,
+                    spelling,
+                    since=first.isoformat(),
+                    event_until=(last + timedelta(days=CONGRESS_OVERLAP_DAYS)).isoformat(),
+                )
     return flagged

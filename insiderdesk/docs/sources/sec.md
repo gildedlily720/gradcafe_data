@@ -391,8 +391,9 @@ half of a day like that arrived within a single hour, that would be about 30 fil
 entries or more, per five minutes. At the default `FORM4_POLL_SECONDS` of 300, one page of 100
 would then be enough most of the time but not by a wide margin, so a poller should not assume
 it: when the oldest filing on a page has not been seen before, ask for the next page
-(`start=100`, ...) until one has. The daily reconciliation through EFTS (2.1) catches whatever
-is still missed, and is the way to catch up after an outage.
+(`start=100`, ...) until one has. EFTS (2.1) is the way to catch up by filing date on what the
+feed did not reach back to, after an outage for instance: FORM 4 WATCH does that (6.1). It runs no
+daily reconciliation of the days the feed did cover.
 
 ### 3.2 B. The complete submission text file
 
@@ -611,7 +612,7 @@ request cost of each step:
 | Follow new filings | `current_feed(http)` | 1, more when a page is not enough (3.1) | every `FORM4_POLL_SECONDS` while `timeutil.edgar_is_open()`, and once more after closing (1.2) |
 | Read a new filing | `fetch_submission(http, entry.ciks[0], entry.accession)` | 1 per filing | once per accession |
 | Classify the issuer | `issuer_profile(http, store, submission.issuer_cik)` | 1 per issuer per 30 days | when the header has no SIC code, or for the ticker and exchange |
-| Reconcile a day | `search_form4(http, day, day, offset=...)` | 1 per 100 filings (8 for the 717 of 2026-12-11) | after closing, or after an outage; fetch the submissions not yet seen |
+| Reconcile a day | `search_form4(http, day, day, offset=...)` | 1 per 100 filings (8 for the 717 of 2026-12-11) | after an outage (FORM 4 WATCH does, 6.1) or after closing (it does not); fetch the submissions not yet seen |
 | An issuer's history | `fetch_issuer` then `recent_form4s(payload, since)` | 1 | cluster evidence; mind section 3.5 |
 | Ticker to CIK | `lookup_ticker(http, store, ticker)` | 1 per day for the file, 1 per new ticker | for the other bots |
 
@@ -661,6 +662,17 @@ decisions that rest on this client's behaviour:
 - **Context is finished later.** An issuer stays due under `form4:context` for
   `FORM4_CLUSTER_DAYS` when its list failed or its filings were not all read (the limit, a refusal,
   three failures of the host). Later passes load it again. A 404 for the issuer ends this.
+- **Catching up.** When the feed is down, EFTS lists today's filings and those of the business day
+  before. The time of the last listing that worked is kept with the way that worked
+  (`form4:discovery`). The filing days a listing leaves out since then are kept under
+  `form4:catchup`: when the feed ends short of a page of filings on file (at its 20-page limit, at
+  a page it cannot read, or at its own end) and its oldest filing came after that time, and when
+  the search starts after it or cannot finish. EFTS lists those days one at a time, newest first, at
+  most 20 pages a pass and only while fewer than 400 listed filings wait to be read. Weekends and
+  federal holidays cost no request. Days older than `FORM4_CLUSTER_DAYS` plus five are not listed:
+  they can join no new cluster. The run note says what was caught up, what was not listed and what
+  is left, and `insiderdesk doctor` names the days left. A day is listed once, so a filing that EFTS
+  indexes only after its day was listed is still missed (2.1, cadence).
 - **Links.** The bot stores a listing's link only when it passes `checked_link`, and the built index
   address otherwise. This also covers listings remembered by an earlier version of the bot.
 - **The contact.** Every error text is cleaned with `redact_contact` before it is stored, logged,

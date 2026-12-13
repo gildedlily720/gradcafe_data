@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
 from factories import ISSUER_CIK, congress_signal, form4_filing, house_filing, insider_signal
 from insiderdesk.models import DIR_BUY, DIR_SELL, KILLED
+from insiderdesk.scoring import load_rubric, score_signal
 from insiderdesk.scoring.evidence import congress_members, gather, insider_cluster, mark_overlap_rescore
 
 
@@ -242,3 +245,121 @@ def test_gather_for_a_whale_cluster_needs_no_store_evidence(store, settings):
     signal_id, _ = store.upsert_signal(whale_signal())
     evidence = gather(store.get_signal(signal_id), store, settings)
     assert evidence.cluster == [] and evidence.overlap == []
+
+
+# --- dates, sides and spellings where the two sources meet -------------------------------------------
+def test_the_congress_overlap_of_an_insider_buy_ends_on_the_eastern_day_of_its_filing(store, settings):
+    """Accepted at 20:30 in Washington on 2026-12-10, which is 01:30 UTC on 2026-12-11: a member's
+    purchase traded on 2026-12-10 counts, one traded on 2026-12-11 came after the filing and does
+    not. A stamp that is only a date already names the Eastern day."""
+    store.save_filing(house_filing(tx_date="2026-12-10"))
+    store.save_filing(
+        house_filing(doc_id="20039010", member="Hon. Luis Ortega", bioguide="O000902", tx_date="2026-12-11")
+    )
+    evening, _ = store.upsert_signal(insider_signal(published_at="2026-12-11T01:30:00Z"))
+    assert overlap(store, settings, evening) == ["Hon. Dana Whitfield"]
+    dated, _ = store.upsert_signal(
+        insider_signal(
+            accession="0000999001-26-000030", published_at="2026-12-11T00:00:00Z", published_precision="date"
+        )
+    )
+    assert sorted(overlap(store, settings, dated)) == ["Hon. Dana Whitfield", "Hon. Luis Ortega"]
+
+
+def test_the_congress_overlap_goes_by_trade_date_not_by_when_the_member_disclosed_it(store, settings):
+    """docs/SCORING.md: traded between 45 days before the insider's purchase (2026-12-09) and the
+    day the Form 4 was filed. A trade 70 days back disclosed 25 days back does not count; a trade
+    made after the purchase but before the filing does, whenever the member discloses it."""
+    store.save_filing(house_filing(tx_date="2026-09-30", published_at="2026-11-14T00:00:00Z"))
+    signal_id, _ = store.upsert_signal(insider_signal())  # bought 2026-12-09, filed 2026-12-10
+    assert overlap(store, settings, signal_id) == []
+    store.save_filing(
+        house_filing(
+            doc_id="20039012",
+            member="Hon. Luis Ortega",
+            bioguide="O000902",
+            tx_date="2026-12-10",
+            published_at="2027-01-05T00:00:00Z",
+        )
+    )
+    assert overlap(store, settings, signal_id) == ["Hon. Luis Ortega"]
+
+
+def test_the_insider_cluster_counts_purchases_on_both_sides_of_the_event(store):
+    """FORM4_CLUSTER_DAYS is a window either side of the purchase, not a look-back: a co-buyer 14 days
+    later counts toward the earlier signal's cluster once it is on file, 15 days later does not."""
+    store.save_filing(form4_filing())  # 2026-12-09
+    store.save_filing(form4_filing(accession="0000999001-26-000040", owner="Okafor James", owner_cik="0001700002",
+                                   tx_date="2026-12-23", shares=4_000))  # fmt: skip
+    store.save_filing(form4_filing(accession="0000999001-26-000041", owner="Lindqvist Mara",
+                                   owner_cik="0001700003", tx_date="2026-12-24", shares=4_000))  # fmt: skip
+    assert [m.name for m in cluster(store)] == ["Vance Eleanor R.", "Okafor James"]
+
+
+def put_sold(doc_id: str = "20039011"):
+    """A member's report of a put sold on ACME: the buy side of the stock, as CONGRESS RADAR files it."""
+    put = house_filing(doc_id=doc_id, member="Hon. Luis Ortega", bioguide="O000902", tx_code="sale_full")
+    row = put.transactions[0]
+    row.direction, row.asset_type = DIR_BUY, "OP"
+    row.details["option_kind"] = "put"
+    return put
+
+
+def test_a_put_sold_is_no_member_buying_for_an_insider_buy(store, settings):
+    """The rubric says the member "also disclosed buying" the ticker. A put sold takes the buy side of
+    the stock, and a congressional cluster says so in words, but it is not a purchase: it adds no
+    overlap to an insider buy, and its report flags none for re-scoring."""
+    put = put_sold()
+    store.save_filing(put)
+    signal_id, _ = store.upsert_signal(insider_signal())
+    assert overlap(store, settings, signal_id) == []
+    assert mark_overlap_rescore(store, put) == 0
+    signal = store.get_signal(signal_id)
+    reasons = [
+        c.reason for c in score_signal(signal, gather(signal, store, settings), load_rubric()).components
+    ]
+    assert not any("disclosed buying" in reason for reason in reasons)
+
+    store.save_filing(house_filing())  # a purchase still counts
+    assert overlap(store, settings, signal_id) == ["Hon. Dana Whitfield"]
+
+
+@pytest.mark.parametrize(
+    "insider, member",
+    [("BRK/B", "BRK.B"), ("BRK-B", "BRK.B"), ("BRK.B", "BRK/B"), ("BF-B", "BF.B")],
+)
+def test_share_classes_meet_across_sources_whatever_separator_each_one_prints(
+    store, settings, insider: str, member: str
+):
+    """A Form 4 keeps the symbol as its filer typed it and a PTR as the report prints it; overlap,
+    clusters and re-scoring compare the share class, and the stored tickers stay as written."""
+    report = house_filing(ticker=member)
+    store.save_filing(report)
+    store.save_filing(house_filing(doc_id="20039013", member="Hon. Luis Ortega", bioguide="O000902",
+                                   ticker=insider, tx_date="2026-12-05"))  # fmt: skip
+    insider_id, _ = store.upsert_signal(insider_signal(ticker=insider))
+    assert sorted(overlap(store, settings, insider_id)) == ["Hon. Dana Whitfield", "Hon. Luis Ortega"]
+    assert mark_overlap_rescore(store, report) == 1
+
+    form4 = form4_filing(accession="0000999001-26-000050", ticker=insider, tx_date="2026-11-25")
+    store.save_filing(form4)
+    congress_id, _ = store.upsert_signal(congress_signal(ticker=member))
+    evidence = gather(store.get_signal(congress_id), store, settings)
+    assert [m.name for m in evidence.overlap] == ["Vance Eleanor R."]
+    assert {m.name for m in evidence.cluster} == {"Hon. Dana Whitfield", "Hon. Luis Ortega"}
+    assert mark_overlap_rescore(store, form4) == 1
+    assert store.get_signal(congress_id)["rescore"] == 1
+
+    other = form4_filing(accession="0000999001-26-000051", owner="Okafor James", owner_cik="0001700002",
+                         ticker=member, issuer_cik="0000999002", tx_date="2026-12-01", shares=4_000)  # fmt: skip
+    store.save_filing(other)  # the same class typed the other way, filed under another CIK
+    assert [m.name for m in cluster(store, ticker=insider)] == ["Vance Eleanor R.", "Okafor James"]
+    assert {r["ticker"] for r in store.kept_rows(direction=DIR_BUY)} == {insider, member}
+
+
+def test_tickers_that_only_look_alike_stay_apart(store, settings):
+    store.save_filing(house_filing(ticker="BRK.A"))
+    store.save_filing(house_filing(doc_id="20039014", member="Hon. Luis Ortega", bioguide="O000902",
+                                   ticker="BRKB"))  # fmt: skip
+    signal_id, _ = store.upsert_signal(insider_signal(ticker="BRK.B"))
+    assert overlap(store, settings, signal_id) == []
