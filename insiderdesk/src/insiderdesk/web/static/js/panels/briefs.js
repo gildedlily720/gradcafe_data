@@ -8,6 +8,17 @@ const LIMIT = 200;
 const state = { items: [], seen: new Set(), primed: false, ctx: null };
 
 /** A delivery error in words; the stored text stays one hover (or one detail view) away. */
+/** Why a brief has not gone out: still being tried, or given up or withdrawn and never sent. */
+export function undelivered(item) {
+  const tries = isNum(item.attempts) ? `${int(item.attempts)} ${item.attempts === 1 ? "attempt" : "attempts"}` : "";
+  const reason = isText(item.status_reason) ? item.status_reason.replace(/^withdrawn before it was sent:\s*/i, "") : "";
+  if (item.status === "withdrawn") return `Withdrawn before it was sent${reason ? `: ${reason}` : ""}`;
+  if (item.status === "given_up") {
+    return `Given up${tries ? ` after ${tries}` : ""}, never sent: ${reason || deliveryError(item.delivery_error)}`;
+  }
+  return `Not delivered yet${tries ? ` after ${tries}` : ""}: ${deliveryError(item.delivery_error)}`;
+}
+
 export function deliveryError(raw) {
   if (!isText(raw)) return "no error was recorded";
   const http = /\b(?:HTTP|status)\D{0,3}([45]\d\d)\b/i.exec(raw);
@@ -128,13 +139,12 @@ function update(li, item, ctx) {
   setText(agoEl, ago(item.created_at, ctx.nowMs()));
   const lines = Array.isArray(item.lines) ? item.lines.map((line) => (typeof line === "string" ? line : "")) : [];
   setText(li.querySelector(".brief-lines"), lines.join("\n"));
-  const tries = isNum(item.attempts) ? `${int(item.attempts)} ${item.attempts === 1 ? "attempt" : "attempts"}` : "";
   const deliveryText = li.querySelector(".delivery-text");
   setText(
     deliveryText,
     delivered
       ? `Delivered to ${isText(item.channel) ? item.channel : "its channel"} ${etStamp(item.delivered_at)}`
-      : `Not delivered${tries ? ` after ${tries}` : ""}: ${deliveryError(item.delivery_error)}`,
+      : undelivered(item),
   );
   setAttr(deliveryText, "title", !delivered && isText(item.delivery_error) ? `recorded error: ${item.delivery_error}` : null);
   const button = li.querySelector("button.open-signal");

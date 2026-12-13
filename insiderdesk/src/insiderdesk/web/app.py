@@ -422,6 +422,9 @@ def _alert_view(a: dict[str, Any]) -> dict[str, Any]:
         "channel": a["channel"],
         "delivery_error": a["delivery_error"],
         "attempts": a["attempts"],
+        # pending (still being tried), delivered, withdrawn or given_up (never sent), and why
+        "status": a.get("status"),
+        "status_reason": a.get("status_reason"),
         "official_url": a.get("official_url"),
     }
 

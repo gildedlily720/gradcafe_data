@@ -24,7 +24,7 @@ import {
   shortAddress,
   usd,
 } from "../format.js";
-import { deliveryError } from "./briefs.js";
+import { undelivered } from "./briefs.js";
 import { SOURCE_NAMES } from "./funnel.js";
 import { FATES, candidateName, sizeOf } from "./signals.js";
 
@@ -253,7 +253,11 @@ function verdict(sig, ctx) {
       lines.push(`Scored ${score(sig.score)}, at or above the threshold of ${score(t)}.`);
     }
     if (alert) {
-      lines.push(`A brief went out ${etStamp(alert.created_at)}${delivery(alert)}`);
+      lines.push(
+        isText(alert.delivered_at)
+          ? `A brief went out ${etStamp(alert.created_at)}, delivered to ${text(alert.channel, "its channel")} ${etStamp(alert.delivered_at)}.`
+          : `A brief was written ${etStamp(alert.created_at)}. ${undelivered(alert)}.`,
+      );
       if (isNum(alert.score) && has && Math.round(alert.score) !== s) {
         lines.push(`It was briefed at a score of ${score(alert.score)}; scored again later, it now stands at ${score(sig.score)}.`);
       }
@@ -302,12 +306,6 @@ function verdict(sig, ctx) {
       ...lines.map((line) => h("p", { class: "dt-why" }, line)),
     ),
   );
-}
-
-function delivery(alert) {
-  if (isText(alert.delivered_at)) return `, delivered to ${text(alert.channel, "its channel")} ${etStamp(alert.delivered_at)}.`;
-  const tries = isNum(alert.attempts) ? `${int(alert.attempts)} ${alert.attempts === 1 ? "attempt" : "attempts"}` : "attempts";
-  return `, but it has not been delivered (${tries}): ${deliveryError(alert.delivery_error)}.`;
 }
 
 function killedBecause(sig, ctx, s, t) {
@@ -809,7 +807,7 @@ function brief(sig) {
       `Written ${etStamp(alert.created_at)} at score ${score(alert.score)}. `,
       delivered
         ? `Delivered to ${text(alert.channel, "its channel")} ${etStamp(alert.delivered_at)}${tries ? ` (${tries})` : ""}.`
-        : `Not delivered${tries ? ` after ${tries}` : ""}: ${deliveryError(alert.delivery_error)}.`,
+        : `${undelivered(alert)}.`,
     ),
     !delivered && isText(alert.delivery_error) ? h("p", { class: "dt-code" }, `Recorded error: ${alert.delivery_error}`) : null,
   );

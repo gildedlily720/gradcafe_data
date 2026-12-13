@@ -744,6 +744,17 @@ def cmd_signals(args: argparse.Namespace) -> int:
     return 0
 
 
+def _undelivered(a: dict[str, Any]) -> str:
+    """Why a brief has not gone out: still being tried, or given up or withdrawn and never sent."""
+    tries = f"{a['attempts']} attempt{'' if a['attempts'] == 1 else 's'}"
+    reason = re.sub(r"(?i)^withdrawn before it was sent:\s*", "", a.get("status_reason") or "")
+    if a.get("status") == "withdrawn":
+        return "withdrawn before it was sent" + (f": {flat(reason)}" if reason else "")
+    if a.get("status") == "given_up":
+        return f"given up after {tries}, never sent: {flat(reason or a['delivery_error']) or 'no reason recorded'}"
+    return f"NOT delivered yet ({tries}): {flat(a['delivery_error']) or 'waiting'}"
+
+
 def cmd_alerts(args: argparse.Namespace) -> int:
     from .web.app import alerts
 
@@ -763,9 +774,7 @@ def cmd_alerts(args: argparse.Namespace) -> int:
         if a["delivered_at"]:
             delivery = f"sent via {flat(a['channel'])} at {flat(a['delivered_at'])}"
         else:
-            delivery = (
-                f"NOT delivered yet ({a['attempts']} attempts): {flat(a['delivery_error']) or 'waiting'}"
-            )
+            delivery = _undelivered(a)
         out(f"#{a['id']} · signal {a['signal_id']} · created {flat(a['created_at'])} · {delivery}")
         for line in a["lines"]:
             out(f"  {flat(line)}")

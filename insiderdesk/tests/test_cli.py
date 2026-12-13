@@ -707,3 +707,29 @@ def test_the_lag_line_says_how_many_amended_rows_were_left_out():
         == "2d median (n=9; 1 amended row left out)"
     )
     assert cli._lag_text({"median": 2, "n": 9, "amended_left_out": 0}) == "2d median (n=9)"
+
+
+def test_alerts_say_which_briefs_will_never_be_sent(env, capsys):
+    """A brief still being tried, one given up and one withdrawn are three different states: only
+    the first may still go out, and the listing must not call the other two "not delivered yet"."""
+    from factories import insider_signal
+
+    store = Store(env)
+    ids = []
+    for n in range(3):
+        s = insider_signal(accession=f"0000999001-26-00002{n}", owner_cik=f"000170000{n + 1}")
+        sid, _ = store.upsert_signal(s)
+        ids.append(store.create_alert(sid, kind=s.kind, subject=s.subject, score=90.0, brief="line")[0])
+    store.mark_alert_failed(ids[0], "HTTP 503")
+    store.mark_alert_failed(ids[1], "HTTP 503")
+    assert store.give_up_alert(ids[1], "no longer news; last error HTTP 503")
+    assert store.withdraw_alert(
+        ids[2], "withdrawn before it was sent: vetoed: the chain contradicts the fills"
+    )
+    store.close()
+    out = call(capsys, "alerts")[1]
+    assert out.count("NOT delivered yet") == 1 and "NOT delivered yet (1 attempt): HTTP 503" in out, out
+    assert "given up after 1 attempt, never sent: no longer news; last error HTTP 503" in out, out
+    assert "withdrawn before it was sent: vetoed: the chain contradicts the fills" in out, out
+    items = json.loads(call(capsys, "alerts", "--json")[1])["items"]
+    assert sorted(i["status"] for i in items) == ["given_up", "pending", "withdrawn"]
