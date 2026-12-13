@@ -17,12 +17,13 @@
 //   1. every panel renders rows on the sample desk; no text reads NaN, undefined or null; no panel
 //      note is up; the masthead names the desk's mode from the API (Live only with an engine), the
 //      SAMPLE DATA banner follows the API's demo flag; meters are green only for passed and briefed
-//      signals; whale volume is in shares; tape dates stay on one line;
+//      signals; whale volume is in shares; no tape name or description is cut short;
 //   2. the funnel, the signal and brief counts and the tape count equal what the API's own records
 //      give for the window on screen (signal statuses counted from /api/signals, briefs from
-//      /api/alerts, records from /api/overview), before and after the window is switched;
+//      /api/alerts, records from /api/overview), before and after the window is switched; a source
+//      whose six listed kill reasons do not account for every death says "or more";
 //   3. the keyboard: the tape shows 50 rows at a time, and the skip links reach the signals in four
-//      key presses;
+//      key presses; dates in the tape stay on one line inside their column;
 //   4. Enter on a signal opens its detail with every rubric component (and the sample tag on the
 //      sample desk), Escape closes it and the focus returns to the row's button; the address
 //      (#signal-<id>) reopens it after a reload; a re-scored stale signal is told from its own times;
@@ -34,16 +35,19 @@
 //      times) render as plain text and never become elements, handlers or links; direction
 //      overrides are taken out; long unbroken text wraps, so the page never scrolls sideways; one
 //      absurd disclosure lag cannot stretch the lag axis;
-//   8. Trusted Types: assigning a string to any HTML sink throws, however it is spelled;
-//   9. while the desk cannot be reached on the first load, every panel says so, the filters stay
+//   8. with every API value blanked, nothing reads null, NaN or undefined; with every number below
+//      zero, no hyphen stands in for the minus sign (U+2212); format.js gives the documented forms
+//      ($1,250,000, 2026-12-11 12:00 EST, an em dash for a missing value);
+//   9. Trusted Types: assigning a string to any HTML sink throws, however it is spelled;
+//  10. while the desk cannot be reached on the first load, every panel says so, the filters stay
 //      disabled, and the page fills in on its own once the desk answers;
-//  10. on a phone (390 x 844): no sideways scroll even with a long run error, inner scrollers hand
+//  11. on a phone (390 x 844): no sideways scroll even with a long run error, inner scrollers hand
 //      the swipe to the page and stay under half the screen, the detail keeps its score axis;
-//  11. when the API stops answering, the page turns stale, then offline, keeps what it showed, and
+//  12. when the API stops answering, the page turns stale, then offline, keeps what it showed, and
 //      goes back to live on its own once the API answers again.
 // Throughout, any console error, page error, Content-Security-Policy violation or request to
 // another origin fails the run. The one exception is the browser's own "Failed to load resource"
-// line for the API calls that checks 6, 9 and 11 refuse on purpose.
+// line for the API calls that checks 6, 10 and 12 refuse on purpose.
 
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -57,6 +61,7 @@ const SIGNALS_LIMIT = 500;
 const ALERTS_LIMIT = 200;
 const TAPE_LIMIT = 500;
 const TAPE_PAGE = 50;
+const REASONS_LISTED = 6; // kill reasons the overview lists per source, at most
 // A word with no break opportunity: outside text can carry one (a URL, a hash, a wallet address).
 const UNBROKEN = "W".repeat(320);
 const HOSTILE = `<img src=x onerror="window.__owned=1"><script>window.__owned=2</script>"'><svg onload="window.__owned=3"> ${UNBROKEN}`;
@@ -202,9 +207,7 @@ const windowLabel = (key) => `label:has(> input[name="window"][value="${key}"])`
 
 async function chooseWindow(page, key) {
   if ((await checkedWindow(page)) === key) return;
-  const answered = page.waitForResponse((r) => r.url().includes(`/api/overview?window=${key}`));
-  await page.click(windowLabel(key));
-  await answered;
+  await Promise.all([page.waitForResponse((r) => r.url().includes(`/api/overview?window=${key}`)), page.click(windowLabel(key))]);
 }
 
 // --- 1. every panel renders rows -----------------------------------------------------------------
@@ -214,10 +217,12 @@ async function panelsHaveRows(page) {
     const count = (selector) => document.querySelectorAll(selector).length;
     const shown = (id) => !document.getElementById(id).hidden;
     const text = (id) => document.getElementById(id).textContent;
-    const lines = (el) => {
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      return range.getClientRects().length;
+    // The text a screen reader gets: every text node outside aria-hidden parts.
+    const spoken = (el) => {
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const parts = [];
+      while (walk.nextNode()) if (!walk.currentNode.parentElement.closest('[aria-hidden="true"]')) parts.push(walk.currentNode.data);
+      return parts.join("");
     };
     return {
       rows: {
@@ -244,12 +249,11 @@ async function panelsHaveRows(page) {
       tones: [...document.querySelectorAll("#sig-body tr")].map((tr) => [tr.dataset.fate, tr.querySelector(".meter").dataset.tone]),
       totals: [...document.querySelectorAll("#botlist .bot-totals")]
         .filter((el) => el.querySelectorAll(".tot").length > 1)
-        .map((el) => el.textContent),
+        .map(spoken),
       botText: text("botlist"),
       lagText: text("laglist"),
-      wrappedDates: [...document.querySelectorAll("#tape-body .t-date")].filter((el) => el.textContent && lines(el) > 1).length,
-      clipped: [...document.querySelectorAll("#tape-body .c-verdict, #src-body .r-more")]
-        .filter((el) => el.scrollWidth > el.clientWidth + 1)
+      clipped: [...document.querySelectorAll("#tape-body :is(.c-verdict, .who, .what-main, .what-sub), #src-body .r-more")]
+        .filter((el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)
         .map((el) => el.textContent.trim()),
       volumeHead: document.querySelector(".whale-table thead th:last-child").textContent,
       volumeDollars: [...document.querySelectorAll("#whale-body tr td:last-child")].filter((td) => td.textContent.includes("$")).length,
@@ -279,7 +283,6 @@ async function panelsHaveRows(page) {
   assert(!runTogether.length, `bot totals with nothing between them: ${runTogether.join(" | ")}`);
   assert(!/\[[a-z0-9_]+=\d+/i.test(seen.botText), "a bot note shows the raw kill-code tally");
   assert(!/\b0s at the median/.test(seen.lagText), "the lag panel says 0s at the median");
-  assert(seen.wrappedDates === 0, `${seen.wrappedDates} tape date(s) break over two lines`);
   assert(!seen.clipped.length, `text running out of its cell: ${seen.clipped.join(", ")}`);
   assert(seen.volumeHead.includes("shares"), `the whale volume column is headed "${seen.volumeHead}"`);
   assert(seen.volumeDollars === 0, `${seen.volumeDollars} whale volume(s) shown in dollars`);
@@ -367,8 +370,21 @@ async function expectedDesk(windowKey) {
   for (const src of overview.sources || []) {
     const cells = [src.scanned, src.kept, src.killed, src.unparsed, src.errors].map(count);
     want[`${src.key} row`] = [...cells, pct(src.noise_killed_pct)].join(" ");
+    want[`${src.key} more`] = moreReasons(src);
   }
   return want;
+}
+
+/** The line under a source's first two kill reasons. The overview lists at most six reasons per
+ * source, so the rest can be counted only when the listed ones account for every death. */
+function moreReasons(src) {
+  const reasons = Array.isArray(src.reasons) ? src.reasons : [];
+  if (reasons.length <= 2) return "";
+  const rest = reasons.length - 2;
+  const listed = reasons.reduce((sum, r) => sum + n(r.n), 0);
+  const exact = reasons.length < REASONS_LISTED || listed >= n(src.killed) + n(src.unparsed);
+  const words = exact ? `${count(rest)} more ${rest === 1 ? "reason" : "reasons"}` : `${count(rest)} or more reasons`;
+  return `and ${words} in Why things die`;
 }
 
 function deskOnScreen(page) {
@@ -382,6 +398,8 @@ function deskOnScreen(page) {
     got["tape count"] = text("tape-count");
     for (const tr of document.querySelectorAll("#src-body tr")) {
       got[`${tr.dataset.key} row`] = [...tr.querySelectorAll("td.num")].map((td) => td.textContent.trim()).join(" ");
+      const more = tr.querySelector(".r-more");
+      got[`${tr.dataset.key} more`] = more ? more.textContent.trim() : "";
     }
     return got;
   });
@@ -441,9 +459,38 @@ async function keyboardPastTape(page) {
   await page.evaluate(() => window.history.replaceState(null, "", window.location.pathname));
 }
 
+/** Rows from before today carry their date under the time: on one line, inside the column. */
+async function tapeDatesStayWhole(page) {
+  const dated = () => page.locator("#tape-body .t-date:not(:empty)").count();
+  while ((await dated()) === 0 && (await page.locator("#tape-more").isVisible())) await page.click("#tape-more");
+  const seen = await page.evaluate(() => {
+    const lines = (el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getClientRects().length;
+    };
+    const dates = [...document.querySelectorAll("#tape-body .t-date")].filter((el) => el.textContent);
+    return {
+      dated: dates.length,
+      broken: dates.filter((el) => lines(el) > 1).map((el) => el.textContent),
+      spilled: dates.filter((el) => el.closest("td").scrollWidth > el.closest("td").clientWidth + 1).map((el) => el.textContent),
+    };
+  });
+  assert(seen.dated > 0, "no tape row from before today, so dates could not be checked");
+  assert(!seen.broken.length, `${seen.broken.length} of ${seen.dated} dates break over two lines (${seen.broken[0]})`);
+  assert(!seen.spilled.length, `${seen.spilled.length} of ${seen.dated} dates run out of their column (${seen.spilled[0]})`);
+}
+
 // --- 4. the detail opens with Enter and closes with Escape ---------------------------------------
 const detailOpen = (page) => page.waitForSelector("#detail[open] .dt-verdict", { timeout: 10000 });
 const detailClosed = (page) => page.waitForFunction(() => !document.getElementById("detail").open, null, { timeout: 5000 });
+
+/** Close the detail if a failed check left it open: it is modal, and would block the next check. */
+async function closeDetail(page) {
+  if (!(await page.evaluate(() => document.getElementById("detail").open))) return;
+  await page.keyboard.press("Escape");
+  await detailClosed(page);
+}
 
 async function detailByKeyboard(page) {
   const demo = (await api("/api/overview?window=session")).demo === true;
@@ -551,10 +598,10 @@ async function slowWindowAnswerIsDropped(page) {
   };
   await page.route(isSlow, hold);
   try {
-    const slowAnswered = page.waitForResponse((r) => isSlow(new URL(r.url())), { timeout: 15000 });
-    await page.click(windowLabel(slow));
-    await page.click(windowLabel(chosen));
-    await slowAnswered;
+    await Promise.all([
+      page.waitForResponse((r) => isSlow(new URL(r.url())), { timeout: 15000 }),
+      page.click(windowLabel(slow)).then(() => page.click(windowLabel(chosen))),
+    ]);
     await page.waitForTimeout(300);
     const checked = await checkedWindow(page);
     assert(checked === chosen, `${chosen} was chosen last, but ${checked} is checked after the slow ${slow} answer`);
@@ -579,9 +626,10 @@ async function slowTapeAnswerIsDropped(page) {
   await page.route(isSlow, hold);
   try {
     await page.waitForRequest((r) => isSlow(new URL(r.url())), { timeout: 15000 });
-    const slowAnswered = page.waitForResponse((r) => isSlow(new URL(r.url())), { timeout: 15000 });
-    await page.selectOption("#tape-source", "senate_ptr");
-    await slowAnswered;
+    await Promise.all([
+      page.waitForResponse((r) => isSlow(new URL(r.url())), { timeout: 15000 }),
+      page.selectOption("#tape-source", "senate_ptr"),
+    ]);
     await page.waitForTimeout(300);
     const seen = await page.evaluate(() => ({
       source: document.getElementById("tape-source").value,
@@ -619,9 +667,7 @@ async function slowSignalsAnswerIsDropped(page) {
   await page.route(isSlow, hold);
   try {
     await page.waitForRequest((r) => isSlow(new URL(r.url())), { timeout: 15000 });
-    const slowAnswered = page.waitForResponse((r) => isSlow(new URL(r.url())), { timeout: 15000 });
-    await page.check("#sig-history");
-    await slowAnswered;
+    await Promise.all([page.waitForResponse((r) => isSlow(new URL(r.url())), { timeout: 15000 }), page.check("#sig-history")]);
     await page.waitForTimeout(300);
     const seen = await page.evaluate(() => ({
       history: document.getElementById("sig-history").checked,
@@ -812,7 +858,110 @@ async function hostileStringsStayText(browser) {
   }
 }
 
-// --- 8. Trusted Types --------------------------------------------------------------------------
+// --- 8. odd values: a dash for what is missing, a true minus sign for what is below zero ---------
+const MINUS = "−";
+const isIdKey = (key) => key === "id" || key.endsWith("_id");
+const RAW_VALUE = /\b(?:null|undefined|NaN|Infinity)\b|Invalid Date|\[object/;
+const HYPHEN_SIGN = /\$-|-\$|(?:^|[\s(/])-\d/; // $-5.95, -$5.95, score -89
+
+/** An answer with every value but its ids set to null, as a store with gaps could send it. */
+function blank(value, key = "") {
+  if (Array.isArray(value)) return value.map((v) => blank(v, key));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, blank(v, k)]));
+  return isIdKey(key) ? value : null;
+}
+
+/** An answer with every number but its ids below zero: a loss, a refund, a misread row. */
+function negate(value, key = "") {
+  if (Array.isArray(value)) return value.map((v) => negate(v, key));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, negate(v, k)]));
+  return typeof value === "number" && !isIdKey(key) ? -Math.abs(value) - 1.5 : value;
+}
+
+/** Every piece of text on the page (each text node, title and aria-label), with every API answer
+ * rewritten and the first signal's detail open. The briefs (shown exactly as they were sent) and
+ * the raw record (as stored) are left out. */
+async function rewrittenDeskText(browser, label, rewrite) {
+  const { context, page } = await newPage(browser, label);
+  await page.route(
+    (url) => url.origin === BASE && url.pathname.startsWith("/api/") && url.pathname !== "/api/state",
+    async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: rewrite(await response.json()) });
+    },
+  );
+  try {
+    await openDesk(page);
+    await page.locator("#sig-body tr button.open").first().focus();
+    await page.keyboard.press("Enter");
+    await detailOpen(page);
+    return await page.evaluate(() => {
+      const stored = (el) => Boolean(el.closest(".brief-lines, .raw, script"));
+      const out = [];
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!stored(node.parentElement) && node.data.trim()) out.push(node.data.trim());
+      }
+      for (const el of document.querySelectorAll("[title], [aria-label]")) {
+        if (!stored(el)) out.push(...["title", "aria-label"].map((name) => el.getAttribute(name) || "").filter(Boolean));
+      }
+      return out;
+    });
+  } finally {
+    await context.close();
+  }
+}
+
+/** The first text that matches, cut to the neighbourhood of the match. */
+function firstMatch(texts, pattern) {
+  for (const text of texts) {
+    const match = text.match(pattern);
+    if (match) return text.slice(Math.max(0, match.index - 40), match.index + 30);
+  }
+  return null;
+}
+
+async function oddValuesReadHonestly(browser) {
+  const blanked = await rewrittenDeskText(browser, "missing values", blank);
+  const raw = firstMatch(blanked, RAW_VALUE);
+  assert(!raw, `a missing value leaks into the page: "${raw}"`);
+  const negated = await rewrittenDeskText(browser, "negative values", negate);
+  const hyphen = firstMatch(negated, HYPHEN_SIGN);
+  assert(!hyphen, `a hyphen stands in for a minus sign: "${hyphen}"`);
+  assert(negated.some((text) => text.includes(`${MINUS}$`)), "no negative amount on the page carries a true minus sign");
+
+  const { context, page } = await newPage(browser, "formats");
+  try {
+    await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+    const formats = await page.evaluate(async () => {
+      const f = await import("/static/js/format.js");
+      const noon = "2026-12-11T17:00:00Z";
+      return [
+        ["usd(1250000)", f.usd(1250000), "$1,250,000"],
+        ["usd(-101.5)", f.usd(-101.5), "−$101.50"],
+        ["usdSigned(-3.2)", f.usdSigned(-3.2), "−$3.20"],
+        ["price(-5.95)", f.price(-5.95), "−$5.95"],
+        ["score(-89)", f.score(-89), "−89"],
+        ["int(-91.5)", f.int(-91.5), "−91"],
+        ["int(-0.3)", f.int(-0.3), "0"],
+        ["pct(-0.01)", f.pct(-0.01), "0.0%"],
+        ["outcomePrice(-2.133)", f.outcomePrice(-2.133), "−2.133"],
+        ["range(1000001, 5000000)", f.range(1000001, 5000000), "$1,000,001–$5,000,000"],
+        ["int(null)", f.int(null), "—"],
+        ["score(undefined)", f.score(undefined), "—"],
+        ["price(NaN)", f.price(NaN), "—"],
+        ["etStamp(noon)", f.etStamp(noon), "2026-12-11 12:00 EST"],
+        ["eventDate(2026-12-11)", f.eventDate("2026-12-11"), "2026-12-11"],
+        ["etStamp(garbage)", f.etStamp("not a time"), "—"],
+      ].filter(([, got, want]) => got !== want);
+    });
+    assert(!formats.length, `format.js: ${formats.map(([call, got, want]) => `${call} gave "${got}", not "${want}"`).join("; ")}`);
+  } finally {
+    await context.close();
+  }
+}
+
+// --- 9. Trusted Types ----------------------------------------------------------------------------
 async function htmlSinksThrow(browser) {
   const { context, page } = await newPage(browser, "trusted types", { watch: false });
   try {
@@ -858,7 +1007,7 @@ async function htmlSinksThrow(browser) {
   }
 }
 
-// --- 9. the first load while the desk cannot be reached ------------------------------------------
+// --- 10. the first load while the desk cannot be reached -----------------------------------------
 async function waitingBeforeFirstAnswer(browser) {
   const { context, page } = await newPage(browser, "first load offline");
   const blocked = (url) => url.origin === BASE && url.pathname.startsWith("/api/");
@@ -902,7 +1051,7 @@ async function waitingBeforeFirstAnswer(browser) {
   }
 }
 
-// --- 10. a phone ---------------------------------------------------------------------------------
+// --- 11. a phone ---------------------------------------------------------------------------------
 async function phoneFitsAndScrolls(browser) {
   const { context, page } = await newPage(browser, "phone", { viewport: PHONE });
   await page.route(
@@ -964,7 +1113,7 @@ async function phoneFitsAndScrolls(browser) {
   }
 }
 
-// --- 11. an outage: stale, then offline, then live again on its own ------------------------------
+// --- 12. an outage: stale, then offline, then live again on its own ------------------------------
 async function recoversAfterOutage(page) {
   const before = await page.locator("#tape-body tr").count();
   const blocked = (url) => url.origin === BASE && url.pathname.startsWith("/api/");
@@ -992,31 +1141,28 @@ async function recoversAfterOutage(page) {
   assert(after.rows > 0, "the tape is empty after the desk came back");
 }
 
-// --- run ------------------------------------------------------------------------------------------
+// --- run -----------------------------------------------------------------------------------------
 console.log(`insiderdesk terminal, end to end, against ${BASE}`);
 const { chromium } = loadPlaywright();
 const browser = await chromium.launch();
 try {
   const { context, page } = await newPage(browser, "sample desk");
+  const onDesk = (name, run) => check(name, () => closeDetail(page).then(() => run(page)));
   if (await check("the terminal loads and goes live", () => openDesk(page))) {
-    await check("every panel renders rows; nothing reads NaN, undefined or null; the mode is named", () => panelsHaveRows(page));
-    await check("the funnel and the panel counts equal the API's records, before and after switching the window", () =>
-      deskEqualsRecords(page),
-    );
-    await check("the tape pages by 50 and the skip links reach the signals", () => keyboardPastTape(page));
-    await check("Enter opens a signal's detail, Escape closes it and focus returns; a reload keeps it", () => detailByKeyboard(page));
-    await check("a re-scored stale signal is told from its own times", () => staleRescoreToldFromTimes(page));
-    await check("a slow answer for an earlier window never paints over the window chosen last", () =>
-      slowWindowAnswerIsDropped(page),
-    );
-    await check("a slow tape answer never paints over the source chosen since", () => slowTapeAnswerIsDropped(page));
-    await check("a slow signals answer never paints over the history setting chosen since", () =>
-      slowSignalsAnswerIsDropped(page),
-    );
-    await check("a refused view says so and is asked for again on the next poll", () => refusedViewIsRetried(page));
+    await onDesk("every panel renders rows; nothing reads NaN, undefined or null; the mode is named", panelsHaveRows);
+    await onDesk("the funnel and the panel counts equal the API's records, before and after switching the window", deskEqualsRecords);
+    await onDesk("the tape pages by 50 and the skip links reach the signals", keyboardPastTape);
+    await onDesk("tape dates stay on one line inside their column", tapeDatesStayWhole);
+    await onDesk("Enter opens a signal's detail, Escape closes it and focus returns; a reload keeps it", detailByKeyboard);
+    await onDesk("a re-scored stale signal is told from its own times", staleRescoreToldFromTimes);
+    await onDesk("a slow answer for an earlier window never paints over the window chosen last", slowWindowAnswerIsDropped);
+    await onDesk("a slow tape answer never paints over the source chosen since", slowTapeAnswerIsDropped);
+    await onDesk("a slow signals answer never paints over the history setting chosen since", slowSignalsAnswerIsDropped);
+    await onDesk("a refused view says so and is asked for again on the next poll", refusedViewIsRetried);
     await check("hostile API strings render as text, never as markup, handlers or links, and never widen the page", () =>
       hostileStringsStayText(browser),
     );
+    await check("a missing value reads as a dash and a negative one keeps a true minus sign", () => oddValuesReadHonestly(browser));
     await check("every HTML sink throws under the page's Trusted Types policy", () => htmlSinksThrow(browser));
     await check("before the first answer every panel says it is waiting and the filters stay off", () =>
       waitingBeforeFirstAnswer(browser),
@@ -1024,7 +1170,7 @@ try {
     await check("on a phone the page never scrolls sideways and the scrollers let the page move", () =>
       phoneFitsAndScrolls(browser),
     );
-    await check("an API outage shows stale, then offline, and the page recovers on its own", () => recoversAfterOutage(page));
+    await onDesk("an API outage shows stale, then offline, and the page recovers on its own", recoversAfterOutage);
   }
   await context.close();
 } finally {

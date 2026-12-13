@@ -213,7 +213,7 @@ function update(tr, item, today) {
 
   const who = cells[2].firstChild;
   setText(who, isText(item.actor) ? shortAddress(item.actor) : DASH);
-  setAttr(cells[2], "title", isText(item.actor) ? item.actor : null);
+  setAttr(cells[2], "title", isText(item.actor) && shortAddress(item.actor) !== item.actor ? item.actor : null);
   const extra = [];
   if (isNum(item.actor_rank)) extra.push(`#${int(item.actor_rank)}`);
   if (item.is_backfill === true) extra.push("history");
@@ -223,7 +223,6 @@ function update(tr, item, today) {
   const [main, sub] = what(item);
   setText(cells[3].firstChild, main);
   setText(cells[3].lastChild, sub);
-  setAttr(cells[3], "title", [main, sub].filter((v) => isText(v) && v !== DASH).join(" · ") || null);
 
   const verdict = cells[4].firstChild;
   verdict.className = `verdict v-${item.disposition in VERDICTS ? item.disposition : "unknown"}`;

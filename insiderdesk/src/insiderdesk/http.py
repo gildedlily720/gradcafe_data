@@ -4,8 +4,12 @@ Every network call a bot makes goes through :class:`Http`, which guarantees:
 
 * **Identity by host.** sec.gov hosts get ``SEC_USER_AGENT`` (the contact declaration SEC's
   fair-access policy asks every automated client for); every other host gets a generic client
-  name. The contact address is never sent anywhere else, and no sec.gov host is contacted at all
-  until it is set.
+  name. The header is set on every request that leaves, from that request's own host, a redirect
+  hop included. The contact address is never sent anywhere else, never quoted in an error message,
+  and no sec.gov host is contacted at all until it is set.
+* **Redirects stay on one site.** A redirect is followed only to the same host (or from one
+  sec.gov host to another), never from https to http, never so that a POST turns into a GET, and
+  at most five times; anything else is an error naming where it pointed.
 * **Pacing.** Requests to one host are spaced by a per-host minimum interval (SEC allows 10
   requests/second; the default here stays well under it).
 * **Conditional requests.** ``conditional=True`` replays stored ``ETag`` / ``Last-Modified``
@@ -33,6 +37,7 @@ import http.cookiejar
 import json
 import logging
 import random
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -82,9 +87,15 @@ DEFAULT_COOLDOWN = 120.0
 
 SEC_SUFFIX = "sec.gov"
 
+# Redirects are followed by Http.request itself, hop by hop, within one site (same_site).
+REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+MAX_REDIRECTS = 5
+DISCORD_DOMAINS = ("discord.com", "discordapp.com")
+
 
 class HTTPError(RuntimeError):
-    """A request failed. ``str(exc)`` is safe to log or store; ``url`` and ``body`` are the raw values."""
+    """A request failed. ``str(exc)`` is safe to log or store. ``url`` is the raw address; ``body``
+    is the start of the server's answer as :class:`Http` received it, remembered secrets blanked."""
 
     def __init__(self, status: int, url: str, body: str = ""):
         if host_of(url) in _SECRET_HOSTS:
@@ -92,7 +103,7 @@ class HTTPError(RuntimeError):
             # message, whatever its length, so nothing it said is quoted.
             shown = "the text of a custom endpoint is not shown"
         else:
-            shown = repr(scrub(body[:200]))
+            shown = repr(clip(body, 200))
         super().__init__(f"HTTP {status} for {redact_url(url)}: {shown}")
         self.status = status
         self.url = url
@@ -124,6 +135,23 @@ def _suffix_lookup(host: str, table: dict[str, float], default: float) -> float:
 
 def is_sec_host(host: str) -> bool:
     return host == SEC_SUFFIX or host.endswith("." + SEC_SUFFIX)
+
+
+def _within(host: str, domain: str) -> bool:
+    return host == domain or host.endswith("." + domain)
+
+
+def same_site(source: str, target: str) -> bool:
+    """Whether a redirect from host ``source`` to host ``target`` stays on one site: the same host,
+    two sec.gov hosts (one identity and one request budget), or two Discord hosts (discordapp.com is
+    Discord's former name). Anywhere else a followed redirect would take the request, its body and
+    its pacing to a host nobody chose."""
+    source, target = source.lower(), target.lower()
+    if source == target or (is_sec_host(source) and is_sec_host(target)):
+        return True
+    return any(_within(source, d) for d in DISCORD_DOMAINS) and any(
+        _within(target, d) for d in DISCORD_DOMAINS
+    )
 
 
 # Query parameters whose value is a credential on one API or another. Never logged.
@@ -178,6 +206,18 @@ def remember_secret_url(url: str, *, whole: bool = False) -> None:
                 _SECRET_TEXT.add(text)
 
 
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def remember_secret_text(text: str) -> None:
+    """Never let ``text``, nor an e-mail address inside it, through :func:`scrub`, whatever their
+    length. Used for the operator's SEC contact declaration, which a server could echo back."""
+    text = text.strip()
+    if text:
+        _SECRET_TEXT.add(text)
+        _SECRET_TEXT.update(_EMAIL.findall(text))
+
+
 def hide_urls_of(url: str) -> None:
     """Treat every address on the host of ``url`` as a credential: logs and errors name only the host,
     and an error from that host never quotes its body (:class:`HTTPError`)."""
@@ -194,6 +234,12 @@ def scrub(text: str) -> str:
         if secret in text:
             text = text.replace(secret, "<redacted>")
     return text
+
+
+def clip(text: str, limit: int) -> str:
+    """``text`` scrubbed, then cut to ``limit`` characters. Cutting first could leave the head of a
+    secret that :func:`scrub` no longer recognises."""
+    return scrub(text[: limit + 1024])[:limit]
 
 
 def _redact_query(query: str) -> str:
@@ -285,7 +331,7 @@ class Response:
         try:
             return json.loads(self.content)
         except ValueError as exc:
-            raise HTTPError(self.status, self.url, "invalid JSON: " + self.text[:200]) from exc
+            raise HTTPError(self.status, self.url, "invalid JSON: " + clip(self.text, 200)) from exc
 
 
 class Http:
@@ -307,10 +353,11 @@ class Http:
         self._sleep = sleep
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(timeout, connect=15.0),
-            follow_redirects=True,
+            follow_redirects=False,  # request() follows redirects itself, within one site
             transport=transport,
             limits=httpx.Limits(max_connections=24, max_keepalive_connections=12),
             headers={"Accept-Encoding": "gzip, deflate"},
+            event_hooks={"request": [self._identify]},
         )
         # Data APIs get no cookie stored or sent back (Cloudflare's __cf_bm would otherwise link
         # every request of a run); other hosts keep the standard policy.
@@ -326,6 +373,8 @@ class Http:
             remember_secret_url(settings.discord_webhook_url)
         if settings.polygon_rpc_mode == "custom":
             hide_urls_of(settings.polygon_rpc_url)
+        if settings.sec_contact_declared:
+            remember_secret_text(settings.sec_user_agent)
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -337,6 +386,11 @@ class Http:
         await self.aclose()
 
     # -- identity --------------------------------------------------------------------------------
+    async def _identify(self, request: httpx.Request) -> None:
+        """Set the User-Agent of every request that leaves, a redirect hop included, from its own
+        host (raises ConfigurationError for a sec.gov host without a contact)."""
+        request.headers["User-Agent"] = self.user_agent_for(str(request.url))
+
     def user_agent_for(self, url: str) -> str:
         """The User-Agent for ``url``. Raises ConfigurationError for any sec.gov host without a contact."""
         host = host_of(url)
@@ -408,6 +462,10 @@ class Http:
         :class:`HostBlocked` when the host refused us or is cooling down, and
         :class:`ConfigurationError` when the request cannot be identified correctly.
         ``conditional=True`` (GET only) returns ``not_modified=True`` with an empty body on 304.
+        Redirects are followed within one site (:func:`same_site`), never from https to http and
+        never when the method would change (a POST answered with 301, 302 or 303); such a redirect,
+        or a sixth one, raises :class:`HTTPError`. ``follow_redirects=False`` returns the redirect
+        itself.
         """
         host = host_of(url)
         stats = self._stats(host)
@@ -436,9 +494,6 @@ class Http:
             self.total_requests += 1
             stats.last_at = time.time()
             try:
-                kwargs: dict[str, Any] = {}
-                if follow_redirects is not None:
-                    kwargs["follow_redirects"] = follow_redirects
                 resp = await self._client.request(
                     method,
                     url,
@@ -447,8 +502,32 @@ class Http:
                     data=data,
                     json=json_body,
                     cookies=cookies,
-                    **kwargs,
                 )
+                hops = 0
+                while follow_redirects is not False and resp.next_request is not None:
+                    hop = resp.next_request
+                    to_host = (hop.url.host or "").lower()
+                    refusal = ""
+                    if not same_site(host, to_host):
+                        refusal = f"it leaves {host}"
+                    elif resp.url.scheme == "https" and hop.url.scheme != "https":
+                        refusal = "it drops https"
+                    elif hop.method != method.upper():
+                        refusal = f"it would turn the {method.upper()} into a {hop.method}"
+                    elif hops == MAX_REDIRECTS:
+                        refusal = f"it is redirect number {MAX_REDIRECTS + 1}"
+                    if refusal:
+                        stats.errors += 1
+                        raise HTTPError(
+                            resp.status_code,
+                            url,
+                            f"a redirect to {redact_url(str(hop.url))} is not followed: {refusal}",
+                        )
+                    hops += 1
+                    await self._wait_turn(to_host)
+                    stats.requests += 1
+                    self.total_requests += 1
+                    resp = await self._client.send(hop)
             except (httpx.TransportError, httpx.TimeoutException) as exc:
                 stats.errors += 1
                 stats.last_status = 0
@@ -478,7 +557,7 @@ class Http:
 
             if status >= 400 and status not in ok_statuses:
                 stats.errors += 1
-                body = resp.text[:500]
+                body = clip(resp.text, 500)
                 if status in (403, 429) and not host.endswith(("discord.com", "discordapp.com")):
                     asked = float(retry_after) if status == 429 and retry_after.isdigit() else 0.0
                     cooldown = self._block(host, at_least=min(asked, MAX_RETRY_AFTER_COOLDOWN))

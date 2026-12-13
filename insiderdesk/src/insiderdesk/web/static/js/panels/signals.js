@@ -176,7 +176,7 @@ function renderAxis(threshold) {
   axis.dataset.threshold = String(threshold);
   setText(byId("sig-key"), `Each bar is a score out of 100, shaded by its fate; the upright line marks the threshold of ${int(threshold)}.`);
   const tick = (value, cls) => {
-    const el = h("span", { class: `ax ${cls}` }, String(Math.round(value)));
+    const el = h("span", { class: `ax ${cls}` }, int(value));
     el.style.left = `${value}%`;
     return el;
   };

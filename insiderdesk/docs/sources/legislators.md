@@ -20,8 +20,8 @@ disclosure indexes; documents are referred to by number only.
 |---|---|
 | Data source layout, caching and conditional requests | verified on 2026-12-13 (section 1) |
 | Matching of every House PTR index row and every Senate search reference in the fixtures | 1,027 House rows and 156 Senate references, no unknown, no ambiguous, every non-exact match checked by hand (section 5) |
-| Committee map | 63 entries (54 specific, 9 broad) and 25 committees left unmapped with a reason; every line cites the official text it rests on (section 6) |
-| `load_roster` | conditional GETs, one stored snapshot, fallback with one warning, no mixed snapshot (section 3) |
+| Committee map | 62 entries (53 specific, 9 broad) and 26 codes left unmapped with a reason (25 committees and one subcommittee); every line cites the official text it rests on, and a sector is limited to SIC codes wherever the text covers only part of it (section 6) |
+| `load_roster` | conditional GETs whose validators must be the ones stored with the snapshot, one stored snapshot, fallback with one warning, no mixed snapshot even after a refresh cut short by an error, a shutdown or a kill; a few unreadable legislator records are left out and named instead of failing the refresh (section 3) |
 | The 120th Congress (2027-01-03) | handled from the data and the date; tested at 2027-01-02, 2027-01-04 and 2027-02-15 (section 4) |
 
 44 requests were made for this work, all on 2026-12-13 between 06:01 and 06:27 UTC, no faster than
@@ -75,7 +75,7 @@ Every answer carried `Content-Type: application/json; charset=utf-8`, `Cache-Con
 Term dates are calendar days. Consecutive terms touch: a House term ends on 2027-01-03 and the next
 one starts on 2027-01-03. `Roster.in_office` counts the first and the last day of a term, so on a
 hand-over day both the outgoing and the incoming legislator are in office. The data set itself shows
-this: Kevin Hern's House term (OK-1) ends on 2026-11-30 and his Senate term starts on 2026-11-30, the
+this: Kevin Hern's House term (OK-1) ends on 2026-11-30 and Hern's Senate term starts on 2026-11-30, the
 day Alan Armstrong's Senate term ends. Days are compared in Washington time (`to_eastern`).
 
 ### 1.4 How current the data was on 2026-12-13
@@ -136,7 +136,7 @@ Store layout (all JSON):
 | Key or table | Content |
 |---|---|
 | kv `legislators:snapshot` (`KV_SNAPSHOT`) | `v` (format version 1), `id` (sha256 of the content below), `fetched_at` (when this content was first downloaded), `membership_seen` (when the committee file's content was first seen), `files` (per file: sha256, bytes, ETag, Last-Modified), `current`, `departed`, `committees`, `membership` |
-| kv `legislators:meta` (`KV_META`) | `snapshot` and `published` (the snapshot id), `fetched_at`, `checked_at` (the last download or 304), `source`, `congress`, `has_committees`, `files`, `counts` (members, house, senate, departed, with_committees) |
+| kv `legislators:meta` (`KV_META`) | `snapshot` and `published` (the snapshot id), `fetched_at`, `checked_at` (the last download or 304), `source`, `congress`, `has_committees`, `files`, `counts` (members, house, senate, departed, with_committees), `skipped` (one message per legislator record left out because it cannot be read, as in `describe()["skipped"]`; empty on 2026-12-13) |
 | table `members` | one row per legislator of the current file, for the terminal: bioguide, name, chamber, state, district, party, committee codes, and `details` (first, last, role, leadership, seats with code, name, title, side, rank). The roster is always rebuilt from the kv snapshot, never from this table. |
 
 `Roster.as_of` is `checked_at`, the last time the source confirmed the content, so an old `as_of`
@@ -147,28 +147,49 @@ means that refreshes are failing; `describe()["fetched_at"]` is when the content
 1. A stored snapshot whose `checked_at` is less than `max_age_hours` old is used as it is: no request.
 2. Otherwise the four files are asked for in order with conditional GETs (`Http.get(...,
    conditional=True, follow_redirects=False)`); `Http` sends the ETag and Last-Modified it stored
-   for the URL and records the new ones on a 200.
-   * With no snapshot stored, the validators of the four URLs are forgotten first, so that a
-     validator left by a lost or unreadable snapshot cannot turn the download into a 304 for
-     content that is not stored. A 304 in that state is refused (`LegislatorsError`).
+   for the URL and records the new ones as soon as a file comes back in full, before the module
+   has stored anything.
+   * Before each request the validators `Http` keeps for the URL are compared with the ETag and
+     Last-Modified the stored snapshot recorded with that file's content (`_same_validators`).
+     When they differ, or no snapshot is stored, or the file was sent with neither, the URL's
+     validators are forgotten and the file is asked for without them. Validators recorded by a
+     refresh that stopped before writing its snapshot (an error, a task cancelled at shutdown, a
+     killed process) therefore never earn a 304 for content that was not stored; the file is
+     downloaded again. A 304 to a request sent without validators is refused (`LegislatorsError`).
    * A 304 reuses the stored part of the snapshot for that file.
    * Redirects are followed by hand: at most `MAX_REDIRECTS` (2) hops, `https` only, and only to
      `unitedstates.github.io` and `raw.githubusercontent.com` (`ALLOWED_HOSTS`). Any other
      Location is refused with the host named in the error.
 3. The new snapshot is built and the roster it describes is constructed before anything is
-   written. A file that is not JSON, not of the expected type, or a current file with fewer than
-   `MIN_PLAUSIBLE_LEGISLATORS` (400) legislators is refused; Congress has 541 seats and the file of
-   2026-12-13 listed 539, so the threshold only catches a truncated or wrong file.
-4. Only then are the snapshot (if its content digest changed), the `members` table (if the content
-   changed or was never written there) and the meta written. `fetched_at` moves only when the content changed; `checked_at` moves on every
+   written. A file that is not JSON or not of the expected type is refused whole, and so are the
+   committee files whenever one of their records cannot be read. A legislator record that cannot
+   be read (no bioguide, no name, no terms, a term with no usable type, state, district or date, a
+   field of the wrong type) is left out of the roster instead and named: `Roster.skipped` (per
+   file), `describe()["skipped"]` and a note in `describe()["notes"]`, the meta's `skipped`, one
+   warning in the log ("N legislator records of <BASE_URL> cannot be read and are left out of the
+   roster: ..."), and a sentence appended to the `how` of every `unknown` match, since the filer
+   may be one of the records left out. The two legislator lists are refused whole
+   (`_check_readable`) when fewer than `MIN_PLAUSIBLE_LEGISLATORS` (400) legislators in office can
+   be read (Congress has 541 seats and the file of 2026-12-13 listed 539, so this only catches a
+   truncated or wrong file), or when more than `MAX_UNREADABLE_SHARE` (2 percent, a judgement:
+   about ten records of the current file) of the records of either list cannot be read, which
+   points at a change of format rather than a few bad records. The files of 2026-12-13 had no
+   unreadable record.
+4. Only then are the snapshot (if its content digest changed, or if the validators of a file
+   changed while its content slimmed to the same records, so that the next refresh can trust a 304
+   for it), the `members` table (if the content changed or was never written there) and the meta
+   written. `fetched_at` moves only when the content changed; `checked_at` moves on every
    successful refresh, including one where all four files answered 304.
 
 Failures. Any `HTTPError` (including `HostBlocked`, the client's cool-down after a refusal, which is
 never retried around) or `LegislatorsError` during a refresh leaves the store as it was:
 
-* the validators `Http` recorded for files that came back in full during the failed refresh are
-  forgotten, so the next refresh downloads those files again instead of trusting a 304 for content
-  that was never stored (a partial failure therefore never produces a mixed snapshot, now or later);
+* the validators `Http` recorded for files that came back in full during the failed refresh stay
+  in its cache, but they are not the ones stored with the snapshot, so the next refresh sends those
+  requests without validators and downloads the files again instead of trusting a 304 for content
+  that was never stored (step 2). The same holds when the refresh does not fail but is cut short:
+  a task cancelled at shutdown (`asyncio.CancelledError`) or a killed process, where no `except`
+  clause runs. A partial refresh therefore never produces a mixed snapshot, now or later;
 * with a snapshot stored, `load_roster` logs one warning (`roster refresh from <BASE_URL> failed
   (<reason>); using the snapshot of <checked_at>`) and returns the stored roster, whose `as_of` is
   the old `checked_at`;
@@ -219,13 +240,16 @@ What happens, step by step (each line is a test in `tests/test_legislators.py`):
 | new terms published, committee file not yet | returning members have a term from 2027-01-03; departed members moved to the historical file | `congress` 120, not stale. Returning and new members are `sitting`; departed members are `former` (not provisional). `has_committees` stays False: the committee file seats nobody (if emptied), has not changed since before January 3 (`membership_seen`), or seats too many people who left |
 | committee file republished (content first seen after January 3) | the 120th Congress's assignments | `has_committees` True; committee matches resume, newcomers included |
 
-The bot already re-asks a provisional `former` match when `Roster.as_of` changes (bots/congress.py
-reads `getattr(match, "provisional", False)` and holds the filing for up to five days), so no report
-is dismissed as filed by a former member just because the data set is a few days behind.
+The bot (`bots/congress.py`, `CongressRadar._undecided` and `_hold`) does not judge the rows of a
+report while the roster leaves the filer open: an `unknown` or `ambiguous` answer, a `provisional`
+one, or a snapshot last confirmed more than `ROSTER_LAG_DAYS` (3) days before the filing date. The
+report waits as a placeholder that says why and is asked again each time `Roster.as_of` changes,
+with no time limit, for as long as the source lists it. No report is dismissed as filed by a
+former member, or as not filed by a member, just because the data set is a few days behind.
 
 `Roster.in_office(bioguide, day)` counts both ends of a term: Jon Husted (OH, term ending
 2026-12-15) is in office on 2026-12-15 and not on 2026-12-16; Kevin Hern is in the House on
-2026-11-30 (his last day there) and in the Senate from the same day.
+2026-11-30 (the last day there) and in the Senate from the same day.
 
 ## 5. Matching a report to a legislator (`Roster.match(ref, report=None)`)
 
@@ -270,8 +294,8 @@ The House index prints the filer's Last and First names and the state and distri
 1. **The seat.** The legislator holding the printed seat on the filing date is the filer when the
    surname fits and the first name does not contradict (a short form, diminutive or similar first
    name is enough here and adds no rule, an alias still adds `alias`). If another legislator who
-   held that seat at any time fits at least as well (a parent and child, a widow succeeding her
-   husband), the answer is `ambiguous`. Two holders on a hand-over day who both fit: `ambiguous`.
+   held that seat at any time fits at least as well (a parent and child, a spouse succeeding a
+   late spouse), the answer is `ambiguous`. Two holders on a hand-over day who both fit: `ambiguous`.
 2. **The seat's last holder.** If nobody holds the seat on the filing date and its last holder is
    still in the current file and fits, that holder is the filer, as `former` and provisional
    (section 4).
@@ -325,9 +349,9 @@ Every row that is not a plain exact match was checked by hand against the roster
 | Who (bioguide) | Rows | Answer | Printed | Why it is right |
 |---|---|---|---|---|
 | April McClain Delaney (M001232) | 19 | sitting, `double_surname` | `Delaney, April McClain`, MD06 | MD-6 is held by April McClain Delaney, published surname `McClain Delaney`; the Clerk splits it across Last and First |
-| Rich McCormick (M001218) | 8 | sitting, `seat_mismatch` | `McCormick, Richard Dean Dr`, GA06 | he held GA-6 until 2025-01-03 and holds GA-7 since; the Clerk still prints GA06. `Richard Dean` are his published first (official full name) and middle names, and he is the only Georgia member with the surname |
-| Kathy Manning (M001135) | 2 | former, `seat_mismatch` | `Manning, Kathy`, NC06 | her last term (NC-6) ended on 2025-01-03; the reports were filed on 2025-01-27 and 2025-04-21 |
-| Michael Waltz (W000823) | 1 | former, `seat_mismatch` | `Waltz, Michael`, FL06 | his last term (FL-6) ended on 2025-01-20 (resigned); filed on 2025-01-23 |
+| Rich McCormick (M001218) | 8 | sitting, `seat_mismatch` | `McCormick, Richard Dean Dr`, GA06 | McCormick held GA-6 until 2025-01-03 and holds GA-7 since; the Clerk still prints GA06. `Richard Dean` are the published first (official full name) and middle names, and McCormick is the only Georgia member with the surname |
+| Kathy Manning (M001135) | 2 | former, `seat_mismatch` | `Manning, Kathy`, NC06 | the last term (NC-6) ended on 2025-01-03; the reports were filed on 2025-01-27 and 2025-04-21 |
+| Michael Waltz (W000823) | 1 | former, `seat_mismatch` | `Waltz, Michael`, FL06 | the last term (FL-6) ended on 2025-01-20 (resigned); filed on 2025-01-23 |
 | Ro Khanna (K000389) | 23 (counted as exact) | sitting | `Khanna, Rohit`, CA17 | seat and surname exact; `Rohit` does not contradict the published `Ro` |
 | Lizzie Fletcher (F000468) | 1 (counted as exact) | sitting | `Fletcher, Elizabeth`, TX07 | seat and surname exact; `Elizabeth` / `Lizzie` is a pair of the diminutive table |
 | Mitch McConnell (M000355) | 5 | sitting, `given_prefix` | `A. Mitchell`, `Jr.` in the last-name field | `Mitch` is a short form of `Mitchell`; the suffix is dropped |
@@ -342,7 +366,7 @@ Further cases in the tests, beyond the fixture rows: accents, apostrophes (Antho
 sitting in 2024 and former in 2025, in four spellings), hyphens, suffixes in either field,
 two-word and joined surnames; a contradicting first name is never overruled by the seat (`William
 Khanna` on CA17 is `unknown`); same-surname seat holders (the Grijalva seat with a blank first name
-is `ambiguous`); the hand-over day; Kevin Hern's House report after he moved to the Senate; the
+is `ambiguous`); the hand-over day; Kevin Hern's House report after the move to the Senate; the
 Rick Scott / Tim Scott pair; Lindsey Graham and the Graham who sits since 2026-07-14; a reference
 from another source (`unknown`).
 
@@ -386,8 +410,16 @@ Rules applied (each a judgement, written into the file's header as well):
   "healthcare", Homeland Security is not "transportation".
 * **Sector keys are exactly the keys of `insiderdesk.sectors.SECTORS`.** Where the text covers only
   part of a sector, the link is limited to SIC ranges (`sic:`): "commodity exchanges" makes House
-  Agriculture count for SIC 6221 and 6231, not for all of finance. A trade in an issuer outside
-  those ranges, or with no SIC, is not covered by that link.
+  Agriculture count for SIC 6231 (security and commodity exchanges), not for all of finance;
+  "housing" makes Financial Services and Senate Banking count for operators of dwellings
+  (6513-6515), not for all of real estate. A trade in an issuer outside those ranges, or with no
+  SIC, is not covered by that link.
+* **A SIC code that joins a named industry with others is left out.** SIC 3760-3769 joins space
+  vehicle makers with guided missile makers, 6798 holds every real estate investment trust whatever
+  it owns, 6221 holds commodity trusts and pools (gold and bitcoin trusts) as well as commodity
+  brokers, and 6200 holds exchanges together with brokers and dealers (CME Group files under 6200).
+  A text that names only one of the joined industries does not count for the code; each sentence
+  that leaves one out says so.
 * **Broad.** Committees whose power reaches every sector (spending, budget, tax, the House floor,
   oversight of all of government) are `level: broad`, with no sector list and one sentence: House
   and Senate Appropriations and Budget, Ways and Means, Finance, Rules, Oversight and Government
@@ -397,7 +429,12 @@ Rules applied (each a judgement, written into the file's header as well):
   unmapped (a test checks this, and that every code exists in the committee file).
 * **Subcommittees** are entries only where the text read gives them a narrower industry
   jurisdiction than the full committee. In the committee file of 2026-12-13 all 2,572 subcommittee
-  seats belonged to members of the full committee, so an unlisted subcommittee loses nothing.
+  seats belonged to members of the full committee, so a member of an unlisted subcommittee keeps
+  the full committee's link. What an unlisted subcommittee loses is its leadership: its chair or
+  ranking member is not counted as chair or ranking member, because the map does not say what the
+  subcommittee covers; the committee match names that title in its `why` instead (section 6.3).
+  282 chair and ranking seats were on unlisted subcommittees on 2026-12-13 (for example Andy Barr,
+  Chairman of the Financial Services Subcommittee on Financial Institutions, `HSBA20`).
 * Each sector sentence quotes or closely paraphrases the text; it is shown to the user as the "why"
   of a committee match.
 
@@ -409,39 +446,40 @@ sectors nor a `why` or with both, an empty sentence, malformed or backwards SIC 
 
 ### 6.2 What it contains
 
-63 entries: **54 specific** (15 full committees and 39 subcommittees) and **9 broad**; **25
-committees unmapped**, each with its reason. Together the 63 entries and 25 unmapped codes cover all
-49 full committees.
+62 entries: **53 specific** (15 full committees and 38 subcommittees) and **9 broad**; **26 codes
+unmapped**, each with its reason: 25 committees and one subcommittee, `HSAP19` (Commerce, Justice,
+Science appropriations), whose only link (NASA, read as space vehicle makers) was dropped because SIC
+3760-3769 joins them with guided missile makers. Together the 62 entries and the 25 unmapped
+committees cover all 49 full committees.
 
 | Code | Committee | Level | Sectors | Source |
 |---|---|---|---|---|
-| `HSAG` | House Committee on Agriculture | specific | agriculture_food; financials (SIC 6221, 6231); materials (SIC 2870-2879) | house_rule_x, Rule X, clause 1(a) |
+| `HSAG` | House Committee on Agriculture | specific | agriculture_food; financials (SIC 6231); materials (SIC 2870-2879) | house_rule_x, Rule X, clause 1(a) |
 | `HSAP` | House Committee on Appropriations | broad | every sector, as broad | house_rule_x, Rule X, clause 1(b) |
 | `HSAS` | House Committee on Armed Services | specific | defense | house_rule_x, Rule X, clause 1(c) |
 | `HSBU` | House Committee on the Budget | broad | every sector, as broad | house_rule_x, Rule X, clause 1(d) |
 | `HSED` | House Committee on Education and Workforce | specific | services (SIC 8200-8299) | house_rule_x, Rule X, clause 1(e) |
-| `HSIF` | House Committee on Energy and Commerce | specific | healthcare; energy; utilities; telecom_media | house_rule_x, Rule X, clause 1(f) |
-| `HSBA` | House Committee on Financial Services | specific | financials; real_estate | house_rule_x, Rule X, clause 1(h) |
+| `HSIF` | House Committee on Energy and Commerce | specific | healthcare; energy; utilities (SIC 4910-4939, 4991); telecom_media (SIC 4800-4899) | house_rule_x, Rule X, clause 1(f) |
+| `HSBA` | House Committee on Financial Services | specific | financials; real_estate (SIC 6513-6515) | house_rule_x, Rule X, clause 1(h) |
 | `HSGO` | House Committee on Oversight and Government Reform | broad | every sector, as broad | house_rule_x, Rule X, clause 1(n) |
-| `HSII` | House Committee on Natural Resources | specific | energy (SIC 1200-1399, 4600-4619, 4922-4923); materials (SIC 1000-1099, 1400-1499) | house_rule_x, Rule X, clause 1(m) |
+| `HSII` | House Committee on Natural Resources | specific | energy (SIC 1200-1399); materials (SIC 1000-1099, 1400-1499) | house_rule_x, Rule X, clause 1(m) |
 | `HSRU` | House Committee on Rules | broad | every sector, as broad | house_rule_x, Rule X, clause 1(o) |
-| `HSSY` | House Committee on Science, Space, and Technology | specific | defense (SIC 3760-3769) | house_rule_x, Rule X, clause 1(p) |
-| `HSPW` | House Committee on Transportation and Infrastructure | specific | transportation; industrials (SIC 1600-1699) | house_rule_x, Rule X, clause 1(r) |
+| `HSSY` | House Committee on Science, Space, and Technology | specific | defense (SIC 3720-3729) | house_rule_x, Rule X, clause 1(p) |
+| `HSPW` | House Committee on Transportation and Infrastructure | specific | transportation (SIC 4000-4599); industrials (SIC 1600-1699) | house_rule_x, Rule X, clause 1(r) |
 | `HSWM` | House Committee on Ways and Means | broad | every sector, as broad | house_rule_x, Rule X, clause 1(t) |
-| `HSAP01` | House Committee on Appropriations, Subcommittee on Agriculture, Rural Development, Food and Drug Administration, and Related Agencies | specific | agriculture_food; healthcare; financials (SIC 6221, 6231) | house_appropriations_subcommittees, Subcommittee on Agriculture, Rural Development, Food and Drug Administration, and Related Agencies |
-| `HSAP19` | House Committee on Appropriations, Subcommittee on Commerce, Justice, Science, and Related Agencies | specific | defense (SIC 3760-3769) | house_appropriations_subcommittees, Subcommittee on Commerce, Justice, Science, and Related Agencies |
+| `HSAP01` | House Committee on Appropriations, Subcommittee on Agriculture, Rural Development, Food and Drug Administration, and Related Agencies | specific | agriculture_food; healthcare; financials (SIC 6231) | house_appropriations_subcommittees, Subcommittee on Agriculture, Rural Development, Food and Drug Administration, and Related Agencies |
 | `HSAP02` | House Committee on Appropriations, Subcommittee on Defense | specific | defense | house_appropriations_subcommittees, Subcommittee on Defense |
-| `HSAP10` | House Committee on Appropriations, Subcommittee on Energy and Water Development and Related Agencies | specific | energy; utilities | house_appropriations_subcommittees, Subcommittee on Energy and Water Development and Related Agencies |
-| `HSAP23` | House Committee on Appropriations, Subcommittee on Financial Services and General Government | specific | financials; telecom_media | house_appropriations_subcommittees, Subcommittee on Financial Services and General Government |
+| `HSAP10` | House Committee on Appropriations, Subcommittee on Energy and Water Development and Related Agencies | specific | energy; utilities (SIC 4910-4919, 4930-4939, 4991) | house_appropriations_subcommittees, Subcommittee on Energy and Water Development and Related Agencies |
+| `HSAP23` | House Committee on Appropriations, Subcommittee on Financial Services and General Government | specific | financials; telecom_media (SIC 4800-4899) | house_appropriations_subcommittees, Subcommittee on Financial Services and General Government |
 | `HSAP07` | House Committee on Appropriations, Subcommittee on Labor, Health and Human Services, Education, and Related Agencies | specific | healthcare; services (SIC 8200-8299) | house_appropriations_subcommittees, Subcommittee on Labor, Health and Human Services, Education, and Related Agencies |
-| `HSAP20` | House Committee on Appropriations, Subcommittee on Transportation, Housing and Urban Development, and Related Agencies | specific | transportation; real_estate | house_appropriations_subcommittees, Subcommittee on Transportation, and Housing and Urban Development, and Related Agencies |
+| `HSAP20` | House Committee on Appropriations, Subcommittee on Transportation, Housing and Urban Development, and Related Agencies | specific | transportation (SIC 4000-4599); real_estate (SIC 6513-6515) | house_appropriations_subcommittees, Subcommittee on Transportation, and Housing and Urban Development, and Related Agencies |
 | `HSAS25` | House Committee on Armed Services, Subcommittee on Tactical Air and Land Forces | specific | defense | house_armed_services_rules, Rule 4, Subcommittee on Tactical Air and Land Forces |
 | `HSAS28` | House Committee on Armed Services, Subcommittee on Seapower and Projection Forces | specific | defense | house_armed_services_rules, Rule 4, Subcommittee on Seapower and Projection Forces |
 | `HSAS29` | House Committee on Armed Services, Subcommittee on Strategic Forces | specific | defense | house_armed_services_rules, Rule 4, Subcommittee on Strategic Forces |
-| `HSAS35` | House Committee on Armed Services, Subcommittee on Cyber, Information Technologies, and Innovation | specific | defense; technology (SIC 7370-7379) | house_armed_services_rules, Rule 4, Subcommittee on Cyber, Information Technologies, and Innovation |
+| `HSAS35` | House Committee on Armed Services, Subcommittee on Cyber, Information Technologies, and Innovation | specific | defense | house_armed_services_rules, Rule 4, Subcommittee on Cyber, Information Technologies, and Innovation |
 | `HSIF14` | House Committee on Energy and Commerce, Subcommittee on Health | specific | healthcare; agriculture_food (SIC 2000-2099) | energy_commerce_health, Subcommittee jurisdiction as published on the committee page |
-| `HSIF03` | House Committee on Energy and Commerce, Subcommittee on Energy | specific | energy; utilities | energy_commerce_energy, Subcommittee jurisdiction as published on the committee page |
-| `HSIF16` | House Committee on Energy and Commerce, Subcommittee on Communications and Technology | specific | telecom_media; technology | energy_commerce_communications, Subcommittee jurisdiction as published on the committee page |
+| `HSIF03` | House Committee on Energy and Commerce, Subcommittee on Energy | specific | energy; utilities (SIC 4910-4939, 4991) | energy_commerce_energy, Subcommittee jurisdiction as published on the committee page |
+| `HSIF16` | House Committee on Energy and Commerce, Subcommittee on Communications and Technology | specific | telecom_media (SIC 4800-4899); technology | energy_commerce_communications, Subcommittee jurisdiction as published on the committee page |
 | `HSIF17` | House Committee on Energy and Commerce, Subcommittee on Commerce, Manufacturing, and Trade | specific | autos | energy_commerce_commerce, Subcommittee jurisdiction as published on the committee page |
 | `HSIF18` | House Committee on Energy and Commerce, Subcommittee on Environment | specific | materials (SIC 2800-2899) | energy_commerce_environment, Subcommittee jurisdiction as published on the committee page |
 | `HSII06` | House Committee on Natural Resources, Subcommittee on Energy and Mineral Resources | specific | energy (SIC 1200-1399, 4600-4619, 4922-4923); materials (SIC 1000-1099, 1400-1499) | natural_resources_energy, Subcommittee jurisdiction as published on the committee page |
@@ -453,33 +491,33 @@ committees unmapped**, each with its reason. Together the 63 entries and 25 unma
 | `SSAF` | Senate Committee on Agriculture, Nutrition, and Forestry | specific | agriculture_food; materials (SIC 2870-2879) | senate_rule_xxv, Rule XXV, paragraph 1(a) |
 | `SSAP` | Senate Committee on Appropriations | broad | every sector, as broad | senate_rule_xxv, Rule XXV, paragraph 1(b) |
 | `SSAS` | Senate Committee on Armed Services | specific | defense | senate_rule_xxv, Rule XXV, paragraph 1(c) |
-| `SSBK` | Senate Committee on Banking, Housing, and Urban Affairs | specific | financials; real_estate | senate_rule_xxv, Rule XXV, paragraph 1(d) |
+| `SSBK` | Senate Committee on Banking, Housing, and Urban Affairs | specific | financials; real_estate (SIC 6513-6515); transportation (SIC 4111) | senate_rule_xxv, Rule XXV, paragraph 1(d) |
 | `SSBU` | Senate Committee on the Budget | broad | every sector, as broad | senate_rule_xxv, Rule XXV, paragraph 1(e) |
-| `SSCM` | Senate Committee on Commerce, Science, and Transportation | specific | telecom_media; transportation; energy (SIC 4600-4619, 4922-4923); autos; technology | senate_rule_xxv, Rule XXV, paragraph 1(f) |
-| `SSEG` | Senate Committee on Energy and Natural Resources | specific | energy; utilities; materials (SIC 1000-1099, 1400-1499) | senate_rule_xxv, Rule XXV, paragraph 1(g) |
-| `SSEV` | Senate Committee on Environment and Public Works | specific | utilities; materials (SIC 2800-2899); industrials (SIC 1600-1699) | senate_rule_xxv, Rule XXV, paragraph 1(h) |
+| `SSCM` | Senate Committee on Commerce, Science, and Transportation | specific | telecom_media (SIC 4800-4899); transportation (SIC 4000-4599); energy (SIC 4600-4619, 4922-4923) | senate_rule_xxv, Rule XXV, paragraph 1(f) |
+| `SSEG` | Senate Committee on Energy and Natural Resources | specific | energy; utilities (SIC 4910-4939, 4991); materials (SIC 1000-1099, 1400-1499) | senate_rule_xxv, Rule XXV, paragraph 1(g) |
+| `SSEV` | Senate Committee on Environment and Public Works | specific | utilities (SIC 4940-4959); materials (SIC 2800-2899); industrials (SIC 1600-1699) | senate_rule_xxv, Rule XXV, paragraph 1(h) |
 | `SSFI` | Senate Committee on Finance | broad | every sector, as broad | senate_rule_xxv, Rule XXV, paragraph 1(i) |
 | `SSGA` | Senate Committee on Homeland Security and Governmental Affairs | broad | every sector, as broad | senate_rule_xxv, Rule XXV, paragraph 1(k) |
 | `SSHR` | Senate Committee on Health, Education, Labor, and Pensions | specific | healthcare; services (SIC 8200-8299) | senate_rule_xxv, Rule XXV, paragraph 1(l) |
 | `SSAP01` | Senate Committee on Appropriations, Subcommittee on Agriculture, Rural Development, Food and Drug Administration, and Related Agencies | specific | agriculture_food; healthcare | senate_appropriations, Subcommittee name as listed by the committee |
 | `SSAP02` | Senate Committee on Appropriations, Subcommittee on Department of Defense | specific | defense | senate_appropriations, Subcommittee name as listed by the committee |
-| `SSAP22` | Senate Committee on Appropriations, Subcommittee on Energy and Water Development | specific | energy; utilities | senate_appropriations, Subcommittee name as listed by the committee |
+| `SSAP22` | Senate Committee on Appropriations, Subcommittee on Energy and Water Development | specific | energy; utilities (SIC 4910-4919, 4930-4939, 4991) | senate_appropriations, Subcommittee name as listed by the committee |
 | `SSAP23` | Senate Committee on Appropriations, Subcommittee on Financial Services and General Government | specific | financials | senate_appropriations, Subcommittee name as listed by the committee |
 | `SSAP18` | Senate Committee on Appropriations, Subcommittee on Departments of Labor, Health and Human Services, and Education, and Related Agencies | specific | healthcare; services (SIC 8200-8299) | senate_appropriations, Subcommittee name as listed by the committee |
-| `SSAP24` | Senate Committee on Appropriations, Subcommittee on Transportation, Housing and Urban Development, and Related Agencies | specific | transportation; real_estate | senate_appropriations, Subcommittee name as listed by the committee |
+| `SSAP24` | Senate Committee on Appropriations, Subcommittee on Transportation, Housing and Urban Development, and Related Agencies | specific | transportation (SIC 4000-4599); real_estate (SIC 6513-6515) | senate_appropriations, Subcommittee name as listed by the committee |
 | `SSAS14` | Senate Committee on Armed Services, Subcommittee on Airland | specific | defense | senate_armed_services_subcommittees, Subcommittee on Airland, responsibilities as published |
 | `SSAS13` | Senate Committee on Armed Services, Subcommittee on Seapower | specific | defense | senate_armed_services_subcommittees, Subcommittee on Seapower, responsibilities as published |
 | `SSAS16` | Senate Committee on Armed Services, Subcommittee on Strategic Forces | specific | defense | senate_armed_services_subcommittees, Subcommittee on Strategic Forces, responsibilities as published |
 | `SSAS15` | Senate Committee on Armed Services, Subcommittee on Readiness and Management Support | specific | defense | senate_armed_services_subcommittees, Subcommittee on Readiness and Management Support, responsibilities as published |
-| `SSAS21` | Senate Committee on Armed Services, Subcommittee on Cybersecurity | specific | defense; technology (SIC 7370-7379) | senate_armed_services_subcommittees, Subcommittee on Cybersecurity, responsibilities as published |
-| `SSCM33` | Senate Committee on Commerce, Science, and Transportation, Subcommittee on Aviation, Space, and Innovation | specific | transportation (SIC 4500-4599); defense (SIC 3720-3729, 3760-3769) | commerce_subcommittees, Subcommittee jurisdiction as published on the committee page |
-| `SSCM34` | Senate Committee on Commerce, Science, and Transportation, Subcommittee on Telecommunications and Media | specific | telecom_media | commerce_subcommittees, Subcommittee jurisdiction as published on the committee page |
+| `SSAS21` | Senate Committee on Armed Services, Subcommittee on Cybersecurity | specific | defense | senate_armed_services_subcommittees, Subcommittee on Cybersecurity, responsibilities as published |
+| `SSCM33` | Senate Committee on Commerce, Science, and Transportation, Subcommittee on Aviation, Space, and Innovation | specific | transportation (SIC 4500-4599); defense (SIC 3720-3729) | commerce_subcommittees, Subcommittee jurisdiction as published on the committee page |
+| `SSCM34` | Senate Committee on Commerce, Science, and Transportation, Subcommittee on Telecommunications and Media | specific | telecom_media (SIC 4800-4899) | commerce_subcommittees, Subcommittee jurisdiction as published on the committee page |
 | `SSCM35` | Senate Committee on Commerce, Science, and Transportation, Subcommittee on Consumer Protection, Technology, and Data Privacy | specific | technology; financials (SIC 6330-6331) | commerce_subcommittees, Subcommittee jurisdiction as published on the committee page |
 | `SSCM38` | Senate Committee on Commerce, Science, and Transportation, Subcommittee on Surface Transportation, Freight, Pipelines, and Safety | specific | transportation (SIC 4000-4299); energy (SIC 4600-4619, 4922-4923) | commerce_subcommittees, Subcommittee jurisdiction as published on the committee page, and its name |
 | `SSFI10` | Senate Committee on Finance, Subcommittee on Health Care | specific | healthcare | finance_subcommittees, Subcommittee name as listed by the committee; Rule XXV paragraph 1(i) for the committee's health jurisdiction |
 | `SSHR12` | Senate Committee on Health, Education, Labor, and Pensions, Subcommittee on Primary Health and Retirement Security | specific | healthcare | help_subcommittees, Subcommittee jurisdiction as published on the committee page |
 
-Unmapped: `HSFA`, `HSHA`, `HSHM`, `HLIG`, `HSJU`, `HSSM`, `HSSO`, `HSVR`, `HSZS`, `HSQJ`, `SSFR`, `SSJU`, `SSRA`, `SSSB`, `SSVA`, `SLIA`, `SLIN`, `SLET`, `SPAG`, `SCNC`, `JCSE`, `JSEC`, `JSLC`, `JSPR`, `JSTX`
+Unmapped: `HSFA`, `HSHA`, `HSHM`, `HLIG`, `HSJU`, `HSSM`, `HSSO`, `HSVR`, `HSZS`, `HSQJ`, `HSAP19`, `SSFR`, `SSJU`, `SSRA`, `SSSB`, `SSVA`, `SLIA`, `SLIN`, `SLET`, `SPAG`, `SCNC`, `JCSE`, `JSEC`, `JSLC`, `JSPR`, `JSTX`
 
 ### 6.3 `Roster.committee_match(member, *, sector, sic=None)`
 
@@ -498,19 +536,61 @@ member's seats that cover the sector, the one returned is chosen in this order:
 seat. Seats are attached to a member only while they serve in the chamber of the committee (joint
 committees count for both), so a House member who moved to the Senate carries no House seats.
 
+`chair_or_ranking` and `title` are those of the seat returned. A member who chairs, or is ranking
+member of, a subcommittee the map does not list matches through the full committee as an ordinary
+member: the map does not say what that subcommittee covers, so its title is not counted (and the
+scorer's chair or ranking bonus is not given). When the seat returned is not itself a chair or
+ranking seat, `why` then adds one sentence naming the title that was not counted, for example
+"Andy Barr is also Chairman of House Committee on Financial Services, Subcommittee on Financial
+Institutions, which this map does not list, so that title is not counted."
+
 ### 6.4 Judgement calls worth knowing
 
-* Partial sectors limited by SIC, each said in its sentence: House and Senate Agriculture count for
-  agricultural chemicals only (SIC 2870-2879) within materials, House Agriculture for commodity
-  futures brokers and exchanges only (6221, 6231) within financials; Science, Space, and Technology
-  and the NASA appropriations subcommittee count for missile and space vehicle makers only
-  (3760-3769) within defense; the Aviation subcommittees count for aircraft makers (3720-3729)
-  within defense; Natural Resources counts for mining (coal, metals, other minerals), oil and gas
-  extraction and pipelines only; Education and Workforce, HELP and the two education spending
-  subcommittees count for education services only (8200-8299).
-* Senate Commerce: "highway safety" is read as including motor vehicle safety (autos), and
-  "technology research and development and policy" as covering the technology sector. Both
-  sentences say they are judgements.
+* Partial sectors limited by SIC, each said in its sentence:
+  * House and Senate Agriculture count for agricultural chemicals only (SIC 2870-2879) within
+    materials. House Agriculture and the House agriculture spending subcommittee (`HSAP01`, which
+    funds the Commodity Futures Trading Commission) count for security and commodity exchanges only
+    (6231) within financials; gold and bitcoin trusts (6221) and exchanges filed under 6200 (CME
+    Group) are not counted (section 6.1).
+  * Science, Space, and Technology counts for aircraft makers only (3720-3729) within defense,
+    from "civil aviation research and development" (Rule X clause 1(p)(3)); its space and NASA
+    jurisdiction is not counted, because SIC 3760-3769 joins space vehicle makers with guided
+    missile makers. The Commerce, Justice, Science spending subcommittee (`HSAP19`), whose only link
+    was NASA, is unmapped for the same reason. The Aviation subcommittees (`HSPW05`, `SSCM33`)
+    count for aircraft makers (3720-3729) within defense; `SSCM33`'s space policy is not counted.
+  * Natural Resources counts for coal, oil and gas producers (1200-1399) and for mining (metals,
+    other minerals) only: the one pipeline its clause names, the Trans-Alaska Oil Pipeline, is not
+    read as the pipeline industry. Its Energy and Mineral Resources subcommittee (`HSII06`), whose
+    page names rights-of-way for oil and natural gas pipelines, also counts for pipelines.
+  * Utilities: Energy and Commerce, its Energy subcommittee and Senate Energy count for electric,
+    gas and combined utilities and power producers (4910-4939, 4991), not for water, sewerage or
+    refuse services; the two energy and water spending subcommittees for electric and combined
+    utilities and power producers (4910-4919, 4930-4939, 4991); Environment and Public Works for
+    water supply, sewerage, refuse and other sanitary services only (4940-4959), from solid waste
+    disposal, water pollution and water resources. Its environmental regulation of nuclear energy
+    is not counted, because SIC puts every electric utility in one code, whether it runs a nuclear
+    plant or not.
+  * Telecom and media: Energy and Commerce, its Communications and Technology subcommittee, the
+    House financial services spending subcommittee (which funds the FCC), Senate Commerce and its
+    Telecommunications and Media subcommittee count for communications services only (4800-4899),
+    not for publishers, film studios or equipment makers.
+  * Real estate: Financial Services, Senate Banking and the two transportation and housing
+    spending subcommittees count for operators of apartment buildings, other dwellings and mobile
+    home sites only (6513-6515), from "housing"; real estate investment trusts (6798) are not.
+  * Transportation: Transportation and Infrastructure, Senate Commerce and the two transportation
+    and housing spending subcommittees count for carriers by rail, road, water and air only
+    (4000-4599), not for travel agencies and other transportation services (4700-4799); Senate
+    Banking counts for local and suburban transit only (4111), from "urban mass transit".
+  * Education and Workforce, HELP and the two education spending subcommittees count for
+    education services only (8200-8299).
+* Senate Commerce counts for no autos and no technology as a full committee: "highway safety" is
+  not the making of motor vehicles, and "science, engineering, and technology research and
+  development and policy" is research policy, not the technology industry. Its Consumer Protection,
+  Technology, and Data Privacy subcommittee (`SSCM35`) counts for technology from its own page
+  (cybersecurity, consumer privacy, data security).
+* The cyber subcommittees of House and Senate Armed Services (`HSAS35`, `SSAS21`) count for defense
+  only: their texts name Department of Defense science, technology and cyber programs, not the
+  software industry.
 * Ways and Means and Finance are broad; their health subcommittees (`HSWM02`, `SSFI10`) are
   specific for healthcare, so a health trade by a member of those subcommittees is a specific match.
 * Judiciary, Small Business, Foreign Affairs and Foreign Relations, Veterans' Affairs, Homeland
@@ -531,9 +611,9 @@ follows the texts and the conservative rule:
 | Judiciary (`HSJU`, `SSJU`), Small Business (`HSSM`, `SSSB`), Joint Economic (`JSEC`), Joint Taxation (`JSTX`) | broad | unmapped: antitrust and patents reach every industry but name none, and none of these committees spends or taxes; the Joint Economic Committee and the Joint Committee on Taxation have no legislative jurisdiction |
 | Veterans' Affairs (`HSVR`, `SSVA`) | secondary health care sectors | unmapped: veterans' hospitals and medical care run by the Government are not jurisdiction over the health care industry |
 | Foreign Affairs, Foreign Relations, intelligence committees (`HSFA`, `SSFR`, `HLIG`, `SLIN`) | secondary defense (and semiconductors for `HSFA`) | unmapped: arms sales and export controls are not in the clause text as an industry; the intelligence committees' link to contractors rests on classified budgets |
-| Agriculture (`HSAG`, `SSAF`) | secondary capital markets and crypto assets | House: financials only for SIC 6221 and 6231, resting on "commodity exchanges" in Rule X 1(a); Senate: none, because Rule XXV paragraph 1(a) does not name commodity exchanges |
+| Agriculture (`HSAG`, `SSAF`) | secondary capital markets and crypto assets | House: financials only for SIC 6231 (security and commodity exchanges), resting on "commodity exchanges" in Rule X 1(a)(9); 6221 (commodity trusts and pools, such as gold and bitcoin trusts, with the brokers) and 6200 are left out; Senate: none, because Rule XXV paragraph 1(a) does not name commodity exchanges |
 | Banking (`SSBK`) | secondary semiconductors (export controls) | none: export administration is not an industry |
-| Environment and Public Works (`SSEV`) | secondary oil and gas, coal, autos | utilities, chemical makers and heavy construction only, as the paragraph names nuclear energy regulation, solid waste, water resources, toxic substances and public works |
+| Environment and Public Works (`SSEV`) | secondary oil and gas, coal, autos | water, sewerage and refuse services (SIC 4940-4959), chemical makers and heavy construction only, as the paragraph names solid waste, water pollution, water resources, toxic substances and public works; its environmental regulation of nuclear energy is not read as the electric utilities |
 | Education and Workforce (`HSED`) | secondary health insurance | education services only |
 | Energy and Commerce (`HSIF`) | autos, chemicals and waste as secondary sectors of the full committee | autos only through the Commerce, Manufacturing, and Trade subcommittee (`HSIF17`, motor vehicle safety on its page) and chemicals only through the Environment subcommittee (`HSIF18`) |
 
@@ -554,7 +634,7 @@ data set also lists, such as `House Republican Policy Committee Chair` (Kevin He
 
 ## 8. Tests and fixtures
 
-`tests/test_legislators.py` (96 tests offline, plus one `live` test, deselected by default) runs
+`tests/test_legislators.py` (142 tests offline, plus one `live` test, deselected by default) runs
 from `tests/fixtures/legislators/`:
 
 * the four files of 2026-12-13: the two committee files byte for byte, the legislator files slimmed
@@ -567,12 +647,18 @@ from `tests/fixtures/legislators/`:
 The tests cover the matching proofs and the cases of section 5, the roles of a representative, an
 at-large member, a Delegate, the Resident Commissioner and a senator, `in_office` on the first day,
 the last day and the day after, leadership, the shipped map (coverage, conservativeness,
-validation) and `committee_match` ordering, the transition of section 4 at 2027-01-02, 2027-01-04
-and 2027-02-15 (January inputs are built in the tests by editing copies of the fixtures: new
-terms, departing members moved to the historical file, a fictional newcomer `X000001`, an emptied
-or a republished committee file), and `load_roster`: first load, a fresh snapshot used without a
-request, the 304 path, a changed file, a failed refresh with one warning, a partial failure and the
-recovery after it, no snapshot, a 304 with nothing stored, redirects (followed to
+validation, and 31 cases where a link stops where its text stops: a gold trust, CME Group, a REIT,
+a publisher, a travel agency, a water utility, a missile maker, a software maker, ...),
+`committee_match` ordering and the chair of an unlisted subcommittee named but not counted, the
+transition of section 4 at 2027-01-02, 2027-01-04 and 2027-02-15 (January inputs are built in the
+tests by editing copies of the fixtures: new terms, departing members moved to the historical
+file, a fictional newcomer `X000001`, an emptied or a republished committee file), unreadable
+legislator records (ten shapes of a broken record of a fictional `X000010`, left out and named;
+a few left out of a refresh and reported; too many refused whole), and `load_roster`: first load,
+a fresh snapshot used without a request, the 304 path, a changed file, a file sent again with new
+validators but the same records, a failed refresh with one warning, a partial failure and the
+recovery after it, a refresh cut short by a cancelled task or a killed process and the recovery
+after it, no snapshot, a 304 with nothing stored, redirects (followed to
 `raw.githubusercontent.com`, refused elsewhere, a loop cut short) and files that cannot be used. The
 `live` test fetches the four files (one request per second) and checks their shapes only.
 
@@ -599,3 +685,20 @@ fixtures).
 * The alias table has one entry. A new form printed by the Clerk that no rule covers comes out
   `unknown` with a `how` that names what was compared; adding an alias needs the record that shows
   the form (document number) next to it.
+* Only legislator records are left out one by one when they cannot be read. A committee or
+  membership record that cannot be read still refuses the whole refresh (the stored snapshot is
+  used, with one warning), because a seat cannot be dropped without changing what the map says
+  about a member.
+* A record of the historical file whose term ends cannot be read at all is dropped by the
+  departure cut-off (section 2) before it is read, so it is neither in the roster nor in
+  `skipped`.
+* The 282 chair and ranking seats on subcommittees the map does not list are named in the `why`
+  but not counted (section 6.3). Counting them needs the jurisdiction texts of those
+  subcommittees (for example the subcommittees of Financial Services and of Senate Banking), which
+  were not read in this round.
+* The links were narrowed where a review showed that the text names only part of a sector
+  (section 6.4). Links that still cover a whole sector rest on texts that name the industry
+  broadly, for example Agriculture for all of food, beverages and tobacco, Financial Services and
+  Senate Banking for all of finance, and the two energy and water spending subcommittees for all of
+  energy (read from the Department of Energy for the House one and from its name for the Senate
+  one); each could still hold a part the text does not name.

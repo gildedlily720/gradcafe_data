@@ -117,7 +117,6 @@ table {
   color: var(--attn-ink);
 }
 
-.caps,
 .k {
   font-size: var(--fs-cap);
   font-stretch: var(--wd-cap);
@@ -586,10 +585,6 @@ body.is-refetching .windows .seg-control {
   text-transform: uppercase;
 }
 
-.sample-sep {
-  display: none;
-}
-
 .connbar {
   padding: 8px var(--s4);
   border-bottom: 1px solid var(--rule-2);
@@ -721,7 +716,6 @@ body[data-conn="offline"] .connbar {
   border-bottom: 1px solid var(--rule);
   font-size: var(--fs-xs);
   color: var(--ink-2);
-  overflow-wrap: anywhere;
 }
 
 .pnote.is-attn {
@@ -948,7 +942,6 @@ body[data-conn="offline"] .connbar {
   color: var(--ink-3);
 }
 
-.what-sub,
 .cand-sub {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -956,8 +949,17 @@ body[data-conn="offline"] .connbar {
   overflow: hidden;
 }
 
-/* Text from the sources can hold long unbroken strings (URLs, hashes, error dumps): it wraps
-   anywhere rather than widen its box, and flex and grid children may shrink below it. */
+/* Text from the sources can hold long unbroken strings (URLs, hashes, error dumps). On the desk,
+   in the detail, in the connection notice and in the footer's version line every line may wrap
+   anywhere rather than widen its box (with ordinary text no box moves), and the flex and grid
+   children that hold such text may shrink below it. */
+.desk,
+.detail,
+.connbar,
+.foot-version {
+  overflow-wrap: anywhere;
+}
+
 .ph-meta,
 .bot-title,
 .bot-reason,
@@ -981,7 +983,6 @@ body[data-conn="offline"] .connbar {
 .brief-head,
 .delivery {
   min-width: 0;
-  overflow-wrap: anywhere;
 }
 
 .c-reason {
@@ -1138,11 +1139,6 @@ tr.is-history > * {
   table-layout: fixed;
 }
 
-.tape-table td,
-.tape-table th {
-  overflow-wrap: anywhere;
-}
-
 /* Fixed layout reads column widths from the header row only; "what" takes the rest. */
 .tape-table thead .c-seen {
   width: 5.75rem;
@@ -1183,21 +1179,6 @@ tr.is-history > * {
   white-space: nowrap;
 }
 
-/* Who and What show up to three lines; a row that holds focus shows them in full (D11). */
-.tape-table .who,
-.tape-table .what-sub {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
-}
-
-.tape-table tr:focus-within .who,
-.tape-table tr:focus-within .what-sub {
-  display: block;
-  overflow: visible;
-}
-
 .what-main {
   font-weight: 650;
 }
@@ -1210,11 +1191,6 @@ tr.is-history > * {
 /* --- signals: score meters against one threshold line ------------------------------------------ */
 .sig-table {
   table-layout: fixed;
-}
-
-.sig-table td,
-.sig-table th {
-  overflow-wrap: anywhere;
 }
 
 .sig-table thead .c-when {
@@ -1639,10 +1615,6 @@ button.open:hover {
   width: 4.25rem;
 }
 
-.src-table .src-name {
-  overflow-wrap: anywhere;
-}
-
 .src-label {
   display: block;
   font-weight: 650;
@@ -1697,7 +1669,6 @@ button.open:hover {
   -webkit-line-clamp: 2;
   min-width: 0;
   overflow: hidden;
-  overflow-wrap: anywhere;
   color: var(--ink-2);
 }
 
@@ -1873,7 +1844,6 @@ button.open:hover {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   color: var(--ink-2);
-  overflow-wrap: anywhere;
 }
 
 .bot-totals {
@@ -2020,7 +1990,6 @@ button.open:hover {
   font-size: var(--fs-xs);
   line-height: 1.55;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
   color: var(--ink);
 }
 
@@ -2703,7 +2672,6 @@ button.open:hover {
   font-size: var(--fs-lg);
   font-weight: 760;
   line-height: 1.25;
-  overflow-wrap: anywhere;
 }
 
 .dt-close {
@@ -2977,10 +2945,6 @@ button.open:hover {
   color: var(--ink-3);
 }
 
-.fact dd {
-  overflow-wrap: anywhere;
-}
-
 .filing {
   display: grid;
   gap: 6px;
@@ -3036,11 +3000,6 @@ button.open:hover {
 
 .raw dt {
   color: var(--ink-3);
-  overflow-wrap: anywhere;
-}
-
-.raw dd {
-  overflow-wrap: anywhere;
 }
 
 /* === responsive ================================================================================ */
@@ -3616,7 +3575,6 @@ button.open:hover {
   /* The fate's note takes a second line rather than be cut. */
   .sig-table .fate-note {
     min-width: 0;
-    overflow-wrap: anywhere;
   }
 
   .sig-table .c-when {

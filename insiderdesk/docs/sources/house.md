@@ -1696,10 +1696,13 @@ below; the rest of 12.1 stands.
    has more than one filter, every `/Length` is a number in the stream's dictionary and is followed
    by at most 2 bytes of line end and `endstream`, and `/Count` always equals the pages found. The
    scans use a cross-reference stream and one object stream, which pdfminer decodes while it opens
-   the file; both are read and checked before it does (point 3). The limits of the second group are
-   about 4 times the most seen on a page and 3 times the most seen in a document; those of the first
-   group have wider margins because a file at the limit still costs little (point 3) and an 80-page
-   document would have about 3 times the counts of the 26-page one:
+   the file; both are read and checked before it does (point 3). Every font a page names is a Type0
+   font, an object of its own, with the encoding Identity-H and a ToUnicode map, over a CIDFontType2
+   font with an embedded TrueType program; the scans name no font. The limits of the second group
+   are about 4 times the most seen on a page and 3 times the most seen in a document; those of the
+   first and third groups have wider margins because a file at the limit still costs little (point
+   3) and an 80-page document would have about 3 times the counts of the 26-page one. The limit on
+   codes leaves room for one map of every 2-byte code in a single range, a form no PTR uses:
 
    | What | Most seen | Limit |
    |---|---|---|
@@ -1718,6 +1721,12 @@ below; the rest of 12.1 stands.
    | Path segments plus paths painted, page / document | 1,716 / 33,656 | 8,000 / 100,000 |
    | XObjects drawn, page / document | 2 / 28 | 16 / 160 |
    | Forms drawn inside forms | 1 | 4 (`MAX_FORM_DEPTH`) |
+   | Fonts the pages and their forms name, per document | 3 | 16 (`MAX_FONTS`) |
+   | One ToUnicode map | 960 bytes | 64 KiB (`MAX_CMAP_BYTES`) |
+   | Codes the maps give a text for (ranges in full, each font counted) | 155 | 65,536 (`MAX_CMAP_ENTRIES`) |
+   | Glyph widths the CID fonts declare, counted the same way | 203 | 65,536 (`MAX_WIDTH_ENTRIES`) |
+   | Arrays inside one another in content and in maps | 1 | 16 (`MAX_NESTING`) |
+   | Operands waiting for an operator | 6 | 64 (`MAX_OPERANDS`) |
 
 3. **No bound on parse time or memory (F3).** Reproduced with the reviewer's files: four of them,
    3,156 to 12,833 bytes, took 3.5 to 23.6 s and 210 to 1,081 MB before the change. Every limit of
@@ -1739,7 +1748,28 @@ below; the rest of 12.1 stands.
    `endstream`, and looks for `startxref` only in the last 1 KiB); it checks every stream pdfminer
    decodes while opening (one FlateDecode filter at most, inflated to its end within the stream
    limits) and refuses any stream with more than one filter. Each of those files is now refused in
-   at most 0.16 s with at most 59 MiB of peak RSS, most of it the 20 MB file itself. The costliest
+   at most 0.16 s with at most 59 MiB of peak RSS, most of it the 20 MB file itself. A fifth gap,
+   also in the original code, is in what pdfminer builds for each font a page names and holds while
+   it reads content: it adds the codes of every range of a ToUnicode map and the glyphs of every
+   range of the widths of a CID font one by one, reads the character map of an embedded TrueType
+   program when a font has no ToUnicode map and the header of an embedded Type 1 program when a
+   font has no encoding, keeps every open array, and keeps the operands that no operator takes,
+   copying them at every operator. A 1,390-byte file whose map has one range of 16.8 million codes
+   took 14 s and 2.2 GB with the original code, and 19 s and 2.9 GB, a `MemoryError` under a 3 GB
+   limit, with the code that interprets every page twice (point 1); 4,000 ranges of 2-byte codes in
+   1,620 bytes ran for more than 90 s; a TrueType map of 4 billion codes in 1,221 bytes took 2.4 s
+   and 2.0 GB, and one of 2,000 subtables in 1,285 bytes more than 90 s; 1 MB of opening brackets in
+   a map or a Type 1 header took 5.6 s and 245 MB; 64 K numbers and then 32 K operators on one page
+   of an 858-byte file took 5.4 s. Now `house_pdf` checks every font the pages and their forms name
+   before pdfminer builds one (`_Fonts`, the third group of limits): a font must be an object of its
+   own; a Type0 or CID font must have the encoding Identity-H and a ToUnicode map; a font with an
+   embedded Type 1 program must have an encoding; and each map is read first by pdfminer's own
+   parser with bounds (`_MapSyntax`), which counts every range before pdfminer would expand it and
+   refuses a map that includes another by name. The content is first interpreted by pdfminer's own
+   interpreter code reading through a parser that refuses nesting deeper than 16, and refusing to
+   hold more than 64 operands (`_Interpreter`). Each of these files is now refused in at most
+   0.01 s with at most 37 MiB of peak RSS, and the costliest fonts that pass every limit (16 fonts,
+   64 KiB maps, 65,536 codes and 65,536 widths in all) take 0.25 s and 67 MiB. The costliest
    file that passes every limit (16,206 bytes, 38 pages) takes 20 to 24 s and 74 MiB of peak RSS
    before it is refused for its layout. There is no timeout and no child process: Python cannot stop
    a thread, `asyncio.wait_for` would give up waiting while the parse went on and would release the

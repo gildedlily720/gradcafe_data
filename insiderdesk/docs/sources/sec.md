@@ -498,7 +498,7 @@ Published format: one JSON object whose values are
 | `accession`, `form`, `filed_date` | yes | yes | yes |
 | `accepted_at` (UTC) | yes, from `<updated>` when it carries a zone | **no** | yes, verified UTC |
 | `ciks`, `names` | every filer seen, feed order | every filer, issuer last (observed) | only the entity whose list it is |
-| `index_url` | the feed's link when it passes `checked_link`, else built on the first CIK | built on the last CIK | built on the list's CIK |
+| `index_url` | the feed's link when it passes `checked_link`, built on the first CIK when it does not, `None` without a link | built on the last CIK | built on the list's CIK |
 | `xml_name` | no | yes | yes |
 
 No endpoint says which filer is the issuer. `Submission.issuer_cik` does.
@@ -623,10 +623,12 @@ The bot is `src/insiderdesk/bots/form4.py`; its module docstring gives the full 
 decisions that rest on this client's behaviour:
 
 - **Reading order.** Filings never tried (listed now, or waiting from an earlier pass) come before
-  the ERROR placeholders that are read again. Each group is ordered newest first, with originals
-  before amendments, and the order is fixed before the limit of 400 filings a pass cuts. So an
-  amendment never takes its original's place in a full pass, and placeholders that keep failing
-  never hold back the filings behind them.
+  the ERROR placeholders that are read again, and of those, the ones the host failed least often go
+  first. Each group is ordered newest first, with originals before amendments, and the order is
+  fixed before the limit of 400 filings a pass cuts. So an amendment never takes its original's
+  place in a full pass, and placeholders that keep failing never hold back the other filings.
+- **Parsing and judging** run in a worker thread, so a filing that takes long to read does not
+  hold up the other bots.
 - **Failures of the host.** A network failure, a `5xx` that outlasts the retries or a refused
   redirect is the host's failure, not the filing's. It does not use up one of the filing's five
   attempts, and three in a row end the reading for the pass. A filing accepted more than 7 days ago

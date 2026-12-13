@@ -45,8 +45,10 @@ Measured on 2026-12-13 only: re-measure after the NEX launch of 2026-12-14 (spec
   of 120 s are the only allowance for that.
 * The leaderboard is republished hourly at about minute 9 (spec 3.3) and its zero-volume rows are
   split/redeem artefacts (spec 3.4). The activity row schema of 2026-12-13: a row with any other
-  field, an empty transaction hash or an unknown side or type is reported as unreadable and counted
-  once (by its stable key), never guessed and never raised out of a round.
+  field, an empty transaction hash or an unknown side or type is recorded as unreadable once (by
+  its stable key) and counted in the funnel as scanned and unparsed, never guessed and never raised
+  out of a round. A schema change (NEX, 2026-12-14) therefore shows as unreadable rows, not as a
+  quiet feed.
 
 Judgements (not measured)
 -------------------------
@@ -93,16 +95,26 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, ClassVar
 
 from ..config import Settings
 from ..http import HostBlocked, HTTPError, host_of
-from ..models import BOT_WHALES, DIR_BUY, ERROR, KEPT, KILLED, KIND_WHALE_CLUSTER, RunStats, Signal
+from ..models import (
+    BOT_WHALES,
+    DIR_BUY,
+    ERROR,
+    KEPT,
+    KILLED,
+    KIND_WHALE_CLUSTER,
+    SRC_POLYMARKET,
+    RunStats,
+    Signal,
+)
 from ..sources import polygon
 from ..sources import polymarket as pm
-from ..timeutil import iso, parse_iso
+from ..timeutil import iso, parse_iso, utcnow
 from .base import Bot, Check
 
 # --- rules and limits ----------------------------------------------------------------------------
@@ -120,7 +132,7 @@ INTRADAY_SECONDS = 86_400  # rule E: a market that itself recurs at most daily i
 STATUS_DEGRADED_SECONDS = 60  # doctor: a serving lag longer than one polling round degrades the source
 DOCTOR_BOARD_LIMIT = 50
 CLOSED_KEEP_SECONDS = 86_400  # closed cluster records stay in kv for a day (describe), then go
-UNREADABLE_KEEP_SECONDS = 86_400  # unreadable-row keys are remembered this long to count each once
+UNREADABLE_REASON = "pm_unreadable_row"  # funnel code of a row that cannot be read (models.KILL_REASONS)
 TRADES_LIMIT = 50_000  # rows of one condition read per window: far above what a window holds
 
 KV_BUILD = "whales:build"
@@ -128,7 +140,6 @@ KV_PROBES = "whales:probes"
 KV_POLLS = "whales:polls"
 KV_DEPARTED = "whales:departed"
 KV_CLUSTERS = "whales:clusters"
-KV_UNREADABLE = "whales:unreadable"
 KV_ROUND = "whales:round"
 KV_SEARCHED = "whales:searched"  # the highest whale_trades.id that a completed cluster pass searched
 
@@ -929,7 +940,7 @@ class WhaleTracker(Bot):
         wallets = tracked + [address for address in self._departed(now) if address not in set(tracked)]
         stored = self.store.kv_get(KV_POLLS)
         polls: dict[str, Any] = dict(stored) if isinstance(stored, dict) else {}
-        unreadable: list[tuple[str, str]] = []
+        unreadable: list[tuple[str, str, bool]] = []
         already = len(run.new_rows)
         polled = failed = waiting = late = 0
         try:
@@ -955,7 +966,7 @@ class WhaleTracker(Bot):
                 unreadable.extend(bad)
         finally:
             self.store.kv_set(KV_POLLS, polls)
-            self._count_unreadable(unreadable, now, run)
+            self._count_unreadable(unreadable, run)
         if not wallets:
             run.notes.append("no wallet to poll: the tracked list is empty")
             return
@@ -976,9 +987,9 @@ class WhaleTracker(Bot):
 
     async def _poll_wallet(
         self, address: str, last: Any, now: datetime, run: _Run
-    ) -> tuple[dict[str, Any], int, list[tuple[str, str]], bool]:
-        """Poll one wallet and store its new fills -> ``(poll record, rows deferred, unreadable rows,
-        cold after a gap)``.
+    ) -> tuple[dict[str, Any], int, list[tuple[str, str, bool]], bool]:
+        """Poll one wallet and store its new fills -> ``(poll record, rows deferred, unreadable rows as
+        (key, reason, history), cold after a gap)``.
 
         Cold (no successful poll, or the last one older than the window): start = now - window, and
         every row is history; the last element is True when the wallet had been polled before (the
@@ -987,7 +998,10 @@ class WhaleTracker(Bot):
         when first seen. A row whose outcome index stays unknown after the token lookup is not
         stored: it is deferred while it is younger than the window, and counted as unreadable after
         that. A row a cold poll deferred stays a row of that poll: its key is kept in the poll record
-        (``cold_rows``) until it is stored, as history, or given up. Raises the request errors of
+        (``cold_rows``) until it is stored, as history, or given up. An unreadable row is history by
+        the same rule as a stored one, as far as its served timestamp can be read; a row given up
+        after waiting for its outcome index was young when first seen, so it is history only when a
+        cold poll deferred it. Raises the request errors of
         :func:`~insiderdesk.sources.polymarket.wallet_fills`.
         """
         window = int(self.settings.whale_window_seconds)
@@ -1005,13 +1019,20 @@ class WhaleTracker(Bot):
             kept = last.get("cold_rows")
             held = {key for key in kept if isinstance(key, str)} if isinstance(kept, list) else set()
         result = await pm.wallet_fills(self.http, address, start=max(start, 0), limit=POLL_PAGE_LIMIT)
-        unreadable = [(row.key, row.reason) for row in result.unreadable]
+
+        def history(timestamp: int | None, ext_id: str = "") -> bool:
+            """Cold, deferred by a cold poll, or older than the window when first seen."""
+            return cold or ext_id in held or (timestamp is not None and now_ts - timestamp > window)
+
+        unreadable = [(row.key, row.reason, history(row.timestamp)) for row in result.unreadable]
         own: list[pm.Fill] = []
         for fill in result.fills:
             if fill.wallet == address:
                 own.append(fill)
             else:
-                unreadable.append((f"unreadable:{fill.ext_id}", "other_wallet"))
+                unreadable.append(
+                    (f"unreadable:{fill.ext_id}", "other_wallet", history(fill.timestamp, fill.ext_id))
+                )
         unknown = {fill.token_id for fill in own if fill.outcome_index is None and not fill.combo}
         if unknown:
             try:
@@ -1029,16 +1050,17 @@ class WhaleTracker(Bot):
             if fill.combo or fill.outcome_index is not None:
                 ready.append(fill)
             elif fill.outcome_source == "conflict":
-                unreadable.append((f"unreadable:{fill.ext_id}", "outcome_conflict"))
+                unreadable.append(
+                    (f"unreadable:{fill.ext_id}", "outcome_conflict", history(fill.timestamp, fill.ext_id))
+                )
             elif fill.timestamp >= now_ts - window:
                 deferred.append(fill)
             else:
-                unreadable.append((f"unreadable:{fill.ext_id}", "outcome_unknown"))
+                unreadable.append(
+                    (f"unreadable:{fill.ext_id}", "outcome_unknown", cold or fill.ext_id in held)
+                )
         new_ids = self.store.save_whale_trades(
-            [
-                self._trade_row(fill, history=cold or fill.ext_id in held or now_ts - fill.timestamp > window)
-                for fill in ready
-            ]
+            [self._trade_row(fill, history=history(fill.timestamp, fill.ext_id)) for fill in ready]
         )
         run.new_rows.extend(self._rows(new_ids))
         resume_from = min(fill.timestamp for fill in deferred) if deferred else None
@@ -1100,27 +1122,13 @@ class WhaleTracker(Bot):
             )
         return rows
 
-    def _count_unreadable(self, unreadable: Sequence[tuple[str, str]], now: datetime, run: _Run) -> None:
-        """Count each unreadable row once (by its stable key) in ``RunStats.unparsed`` and in the
-        per-reason totals that ``describe()`` shows."""
-        stored = self.store.kv_get(KV_UNREADABLE)
-        record: dict[str, Any] = stored if isinstance(stored, dict) else {}
-        seen: dict[str, str] = {}
-        for key, stamp in (record.get("seen") or {}).items():
-            age = _age(stamp, now) if isinstance(stamp, str) else None
-            if age is not None and age <= UNREADABLE_KEEP_SECONDS:
-                seen[key] = stamp
-        reasons: dict[str, int] = dict(record.get("by_reason") or {})
-        fresh = 0
-        for key, reason in unreadable:
-            if key in seen:
-                continue
-            seen[key] = iso(now)
-            reasons[reason] = reasons.get(reason, 0) + 1
-            fresh += 1
-        run.stats.unparsed += fresh
-        if fresh or seen != record.get("seen"):
-            self.store.kv_set(KV_UNREADABLE, {"seen": seen, "by_reason": reasons})
+    def _count_unreadable(self, unreadable: Sequence[tuple[str, str, bool]], run: _Run) -> None:
+        """Record each unreadable row once, by its stable key (``unreadable_rows``): the funnel counts
+        it as scanned and unparsed unless it is history, ``RunStats.unparsed`` counts it in the run
+        that first saw it, and ``describe()`` totals it by reason."""
+        if unreadable:
+            fresh = self.store.save_unreadable_rows(SRC_POLYMARKET, UNREADABLE_REASON, unreadable)
+            run.stats.unparsed += sum(fresh.values())
 
     # -- clusters (rules C to G) ------------------------------------------------------------------------
     async def _cluster_pass(self, now: datetime, run: _Run) -> None:
@@ -1700,7 +1708,6 @@ class WhaleTracker(Bot):
         s = self.settings
         build = self.store.kv_get(KV_BUILD)
         clusters = self.store.kv_get(KV_CLUSTERS)
-        unreadable = self.store.kv_get(KV_UNREADABLE)
         built = isinstance(build, dict) and bool(build.get("built_at"))
         return {
             "watches": watch_text(s),
@@ -1723,21 +1730,49 @@ class WhaleTracker(Bot):
                 for item in (clusters if isinstance(clusters, dict) else {}).values()
                 if not item.get("closed")
             ),
-            "unreadable_rows": (unreadable or {}).get("by_reason", {})
-            if isinstance(unreadable, dict)
-            else {},
+            "unreadable_rows": self.store.unreadable_reasons(SRC_POLYMARKET),
         }
 
     async def doctor(self) -> list[Check]:
         """The Data API lag, one leaderboard page, the RPC endpoint when confirmation is on, the last
-        build record and the settings. Reads only: no signal and no record is written."""
+        build record, the rows that could not be read and the settings. Reads only: no signal and no
+        record is written."""
         return [
             await self._status_check(),
             await self._board_check(),
             await self._rpc_check(),
             self._build_check(),
+            self._rows_check(),
             self._settings_check(),
         ]
+
+    def _rows_check(self) -> Check:
+        """Activity rows that could not be read, by reason. Rows recorded in the last day with fields
+        the format of 2026-12-13 does not have mean that the feed has changed: a failure, because
+        such rows stay unread until the parser knows the fields. Anything else is information."""
+        name = "activity rows"
+        reasons = self.store.unreadable_reasons(SRC_POLYMARKET)
+        if not reasons:
+            return Check(name, None, "no unreadable row recorded")
+        listed = ", ".join(f"{why} {n}" for why, n in sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0])))
+        detail = f"{_plural(sum(reasons.values()), 'unreadable row')} recorded ({listed})"
+        fresh = int(
+            self.store.scalar(
+                "SELECT COUNT(*) FROM unreadable_rows WHERE source = ? AND why = 'unknown_field' "
+                "AND observed_at >= ?",
+                (SRC_POLYMARKET, iso(utcnow() - timedelta(days=1))),
+            )
+            or 0
+        )
+        if fresh:
+            return Check(
+                name,
+                False,
+                f"{detail}; {fresh} of them, in the last day, carry fields that the format of 2026-12-13 "
+                "does not have: the feed has changed, and such rows stay unread until the parser knows "
+                "the fields",
+            )
+        return Check(name, None, detail)
 
     async def _status_check(self) -> Check:
         name = "Polymarket Data API"

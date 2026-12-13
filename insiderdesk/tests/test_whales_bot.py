@@ -835,6 +835,36 @@ def test_a_row_whose_outcome_stays_unknown_past_the_window_is_counted_not_stored
     assert desk.service.polls[-3] == (A, stray["timestamp"])  # the poll reached back for the deferred row
     assert desk.rows() == [] and later.unparsed == 1 and "1 unreadable row counted" in later.note
     assert desk.bot.describe()["unreadable_rows"] == {"outcome_unknown": 1}
+    funnel = desk.store.funnel()["by_source"]["polymarket"]  # first seen 20 s old: a live row
+    assert (funnel["scanned"], funnel["unparsed"], funnel["reasons"]) == (1, 1, {"pm_unreadable_row": 1})
+
+
+def test_rows_in_a_schema_the_desk_has_not_seen_fill_the_funnel_as_unreadable(desk):
+    """Hand-built: once the desk is watching, every row carries a field the schema of 2026-12-13 does
+    not have, as a change of the matching engine might add. No fill is stored or guessed at, and the
+    rows are counted in the funnel as scanned and unreadable, so the feed cannot look merely quiet."""
+    started(desk)
+    start = desk.ts + 10
+    desk.service.add(*(fill(w, start + i * 20, settlement_id=f"s{i}") for i, w in enumerate((A, B, C))))
+    stats = desk.run(after=90)
+    assert desk.rows() == [] and desk.signals() == []
+    assert stats.unparsed == 3 and "3 unreadable rows counted" in stats.note
+    funnel = desk.store.funnel()
+    polymarket = funnel["by_source"]["polymarket"]
+    assert (polymarket["scanned"], polymarket["unparsed"], polymarket[KEPT], polymarket[KILLED]) == (
+        3,
+        3,
+        0,
+        0,
+    )
+    assert polymarket["reasons"] == {"pm_unreadable_row": 3} and funnel["unparsed"] == 3
+    assert desk.bot.describe()["unreadable_rows"] == {"unknown_field": 3}
+    again = desk.run(after=60)  # served again inside the overlap: counted once
+    assert again.unparsed == 0 and desk.store.funnel()["by_source"]["polymarket"]["scanned"] == 3
+    check = {check.name: check for check in run(desk.bot.doctor())}["activity rows"]
+    assert check.ok is False and check.detail.startswith(
+        "3 unreadable rows recorded (unknown_field 3); 3 of them"
+    )
 
 
 def test_one_failing_wallet_does_not_stop_the_round(desk):
@@ -918,6 +948,8 @@ def test_rows_the_parser_does_not_understand_are_counted_once(settings, store, s
     desk.close()
     assert second.unparsed == 0 and len(desk.rows()) == 1  # the same rows: counted once
     assert sum(desk.bot.describe()["unreadable_rows"].values()) == 12
+    assert store.funnel()["by_source"]["polymarket"]["scanned"] == 0  # a cold poll reads history only
+    assert store.history_counts()["by_source"]["polymarket"] == 13  # the fill and the 12 rows
 
 
 # --- the cluster rule (rule D), pure -----------------------------------------------------------------
@@ -1718,6 +1750,7 @@ def test_doctor_checks_the_source_the_board_the_node_and_the_build_without_writi
         ("leaderboard", True),
         ("on-chain confirmation", None),
         ("tracked list", None),
+        ("activity rows", None),
         ("settings", True),
     ]
     assert checks[0].detail == "serving 3 s behind the chain"
@@ -1726,7 +1759,8 @@ def test_doctor_checks_the_source_the_board_the_node_and_the_build_without_writi
         "13 below the profit-per-share minimum"
     )
     assert checks[2].detail.startswith("off (POLYGON_RPC_URL=none)") and checks[3].detail == "not built yet"
-    assert checks[4].detail == "polls stay warm while a run takes less than 840 s (pause 60 s, window 900 s)"
+    assert checks[4].detail == "no unreadable row recorded"
+    assert checks[5].detail == "polls stay warm while a run takes less than 840 s (pause 60 s, window 900 s)"
     assert desk.service.count["rpc"] == 0 and desk.service.count["probe"] == 0
     assert desk.signals() == [] and desk.store.query("SELECT key FROM kv WHERE key LIKE 'whales:%'") == []
 

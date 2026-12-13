@@ -221,10 +221,6 @@ function thresholdOf(sig, ctx) {
   return isNum(sig.threshold) ? sig.threshold : ctx.threshold();
 }
 
-function signedInt(v) {
-  return `${v < 0 ? "−" : ""}${int(Math.abs(v))}`;
-}
-
 // --- the verdict: what happened to this candidate and why, in one paragraph ------------------
 function verdict(sig, ctx) {
   const threshold = thresholdOf(sig, ctx);
@@ -235,7 +231,7 @@ function verdict(sig, ctx) {
   const lines = [];
   const alert = sig.alert && typeof sig.alert === "object" ? sig.alert : null;
   if (sig.status === "briefed") {
-    lines.push(`Scored ${score(sig.score)}, at or above the threshold of ${t}.`);
+    lines.push(`Scored ${score(sig.score)}, at or above the threshold of ${score(t)}.`);
     if (alert) {
       lines.push(`A brief went out ${etStamp(alert.created_at)}${delivery(alert)}`);
       if (isNum(alert.score) && has && Math.round(alert.score) !== s) {
@@ -243,13 +239,13 @@ function verdict(sig, ctx) {
       }
     }
   } else if (sig.status === "passed") {
-    lines.push(`Scored ${score(sig.score)}, at or above the threshold of ${t}. BRIEF sends it on its next run.`);
+    lines.push(`Scored ${score(sig.score)}, at or above the threshold of ${score(t)}. BRIEF sends it on its next run.`);
   } else if (sig.status === "suppressed") {
     const rubric = ctx.rubric || {};
     const cool = isNum(rubric.alert_cooldown_hours) ? `the ${int(rubric.alert_cooldown_hours)}-hour cool-down` : "the cool-down";
     const gain = isNum(rubric.realert_min_gain) ? ` and a repeat needs a score at least ${int(rubric.realert_min_gain)} points higher` : "";
     lines.push(
-      `Scored ${score(sig.score)}, at or above the threshold of ${t}, but the same subject was already briefed inside ${cool}${gain}, so no second brief went out.`,
+      `Scored ${score(sig.score)}, at or above the threshold of ${score(t)}, but the same subject was already briefed inside ${cool}${gain}, so no second brief went out.`,
     );
   } else if (sig.status === "killed") {
     lines.push(killedBecause(sig, ctx, s, t));
@@ -276,12 +272,12 @@ function verdict(sig, ctx) {
       { class: "dt-score" },
       h("span", { class: "dt-score-num" }, has ? score(sig.score) : DASH),
       h("span", { class: "dt-score-of" }, "/ 100"),
-      h("span", { class: "vh" }, `, threshold ${t}`),
+      h("span", { class: "vh" }, `, threshold ${score(t)}`),
     ),
     h(
       "div",
       { class: "dt-fate" },
-      h("p", null, h("span", { class: `fate f-${sig.status in FATES ? sig.status : "unknown"}` }, fate.label), h("span", { class: "dt-thr" }, `threshold ${t}`)),
+      h("p", null, h("span", { class: `fate f-${sig.status in FATES ? sig.status : "unknown"}` }, fate.label), h("span", { class: "dt-thr" }, `threshold ${score(t)}`)),
       meter,
       ...lines.map((line) => h("p", { class: "dt-why" }, line)),
     ),
@@ -297,7 +293,7 @@ function delivery(alert) {
 function killedBecause(sig, ctx, s, t) {
   const code = sig.kill_reason;
   if (code === "score_below_threshold" && s !== null) {
-    return `Scored ${score(s)}: ${int(t - s)} ${t - s === 1 ? "point" : "points"} short of the threshold of ${t}, so it was not briefed.`;
+    return `Scored ${score(s)}: ${int(t - s)} ${t - s === 1 ? "point" : "points"} short of the threshold of ${score(t)}, so it was not briefed.`;
   }
   if (code === "stale_at_first_sight") return staleText(sig, ctx, s);
   if (code === "score_error") {
@@ -375,7 +371,7 @@ function waterfall(sig, ctx) {
   const ticks = [lo < 0 ? lo : null, 0, threshold, 100, hi > 100 ? hi : null].filter((v) => v !== null);
   for (const v of ticks) {
     const edge = v === lo ? " ax-start" : v === hi ? " ax-end" : "";
-    const tick = h("span", { class: `ax${v === threshold ? " ax-thr" : ""}${edge}`, "aria-hidden": "true" }, signedInt(Math.round(v)));
+    const tick = h("span", { class: `ax${v === threshold ? " ax-thr" : ""}${edge}`, "aria-hidden": "true" }, int(v));
     tick.style.left = `${at(v)}%`;
     axis.append(tick);
   }
@@ -391,7 +387,7 @@ function waterfall(sig, ctx) {
   );
   const clamped = Math.round(sum) !== Math.round(final);
   const note = clamped
-    ? `The components add up to ${signedInt(Math.round(sum))}; a score is kept between 0 and 100, so this one is ${score(final)}.`
+    ? `The components add up to ${int(sum)}; a score is kept between 0 and 100, so this one is ${score(final)}.`
     : final >= threshold
       ? `At or above the threshold of ${score(threshold)}.`
       : `${score(threshold - final)} short of the threshold of ${score(threshold)}.`;
@@ -454,7 +450,7 @@ function insiderFacts(sig, d, add) {
   add("Traded", `${first}${last}`, true);
   if (isNum(d.business_days_to_file)) {
     const n = d.business_days_to_file;
-    add("Filed", `${n} business ${n === 1 ? "day" : "days"} after the trade${d.late === true ? ", late" : ""}`);
+    add("Filed", `${int(n)} business ${n === 1 ? "day" : "days"} after the trade${d.late === true ? ", late" : ""}`);
   }
   if (isNum(d.shares_after)) {
     const change = d.new_position === true ? ", a new position" : isNum(d.holding_increase_pct) ? `, up ${pct(d.holding_increase_pct)}` : "";

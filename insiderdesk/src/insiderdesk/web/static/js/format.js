@@ -1,4 +1,5 @@
 // Formatting. A missing value is always an em dash: the page never shows NaN, undefined or null.
+// A negative number carries a true minus sign (U+2212), never a hyphen.
 // Money: $1,250,000 (no cents from $1,000 up, cents below and for prices); ranges with an en dash.
 // Times: US Eastern with the zone abbreviation; dates as 2026-12-11. Percent to one decimal.
 
@@ -16,9 +17,25 @@ export const isNum = (v) => typeof v === "number" && Number.isFinite(v);
 export const isText = (v) => typeof v === "string" && v.trim() !== "";
 export const text = (v) => (isText(v) ? v : DASH);
 
+/** A formatted number with a true minus sign (U+2212) when it is below zero: never a hyphen, never "−0". */
+function signed(format, v) {
+  const body = format.format(Math.abs(v));
+  return v < 0 && /[1-9]/.test(body) ? `${MINUS}${body}` : body;
+}
+
 /** A count with thousands separators. */
 export function int(v) {
-  return isNum(v) ? nf0.format(Math.round(v)) : DASH;
+  return isNum(v) ? signed(nf0, Math.round(v)) : DASH;
+}
+
+/** A plain figure to one decimal, with thousands separators: 3.5, 1,204.0. */
+export function decimal(v) {
+  return isNum(v) ? signed(nf1, v) : DASH;
+}
+
+/** A setting at the precision it was written with: 0.02, 900. */
+export function figure(v) {
+  return isNum(v) ? `${v < 0 ? MINUS : ""}${String(Math.abs(v))}` : DASH;
 }
 
 /** Dollars: no cents from $1,000 up, cents below. */
@@ -46,7 +63,7 @@ export function price(v) {
 
 /** A prediction-market outcome price (0 to 1), three decimals as the briefs print it. */
 export function outcomePrice(v) {
-  return isNum(v) ? nfPrice.format(v) : DASH;
+  return isNum(v) ? signed(nfPrice, v) : DASH;
 }
 
 /** A disclosed amount range: $1,000,001–$5,000,000; open-ended ranges say so. */
@@ -58,7 +75,7 @@ export function range(min, max) {
 }
 
 export function pct(v) {
-  return isNum(v) ? `${nf1.format(v)}%` : DASH;
+  return isNum(v) ? `${signed(nf1, v)}%` : DASH;
 }
 
 export function pctSigned(v) {

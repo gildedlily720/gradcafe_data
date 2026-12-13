@@ -227,9 +227,9 @@ def test_every_non_exact_house_match_carries_its_hand_check():
     assert all(row.get("note", "").startswith("Checked by hand") for row in odd.values())
     assert Counter(row["bioguide"] for row in odd.values()) == {
         "M001232": 19,  # April McClain Delaney: double surname split across Last and First
-        "M001218": 8,  # Rich McCormick: the Clerk prints his former district GA-6
-        "M001135": 2,  # Kathy Manning: filed after her term ended
-        "W000823": 1,  # Michael Waltz: filed after his resignation
+        "M001218": 8,  # Rich McCormick: the Clerk prints the former district GA-6
+        "M001135": 2,  # Kathy Manning: filed after the term ended
+        "W000823": 1,  # Michael Waltz: filed after resigning
     }
 
 
@@ -514,7 +514,7 @@ def test_members_lists_everyone_serving_with_their_seat():
     assert len(members) == 539
     assert Counter(member.chamber for member in members) == {CHAMBER_HOUSE: 439, CHAMBER_SENATE: 100}
     hern = next(member for member in members if member.bioguide == "H001082")
-    assert hern.chamber == CHAMBER_SENATE and hern.seats == ()  # his House seats are not his any more
+    assert hern.chamber == CHAMBER_SENATE and hern.seats == ()  # the House seats are no longer Hern's
 
 
 # --- the committee map -------------------------------------------------------------------------
@@ -531,8 +531,8 @@ def test_the_shipped_map_covers_every_committee_of_the_fixture_exactly_once():
         assert entry.source in committee_map.documents
     assert all(doc["read"] == "2026-12-13" for doc in committee_map.documents.values())
     levels = Counter(entry.level for entry in committee_map.entries.values())
-    assert levels == {LEVEL_SPECIFIC: 54, LEVEL_BROAD: 9}
-    assert len(committee_map.unmapped) == 25
+    assert levels == {LEVEL_SPECIFIC: 53, LEVEL_BROAD: 9}
+    assert len(committee_map.unmapped) == 26
 
 
 def test_the_map_stays_conservative_where_the_task_says_so():
@@ -549,6 +549,65 @@ def test_the_map_stays_conservative_where_the_task_says_so():
     assert committee_map.get("HSPW05").covers("defense", "3721") is not None  # aircraft
     assert committee_map.get("HSPW05").covers("defense", "3812") is None  # guidance systems
     assert committee_map.get("HSPW05").covers("defense") is None  # a limited link needs the SIC code
+
+
+@pytest.mark.parametrize(
+    ("code", "sector", "covered", "not_covered"),
+    [
+        # The Defense Department buying software, and research policy, are not jurisdiction over
+        # the software industry (IDN-2, IDN-7); neither is "highway safety" over car makers.
+        ("HSAS35", "technology", (), ("7372", "7370", None)),
+        ("SSAS21", "technology", (), ("7372", "7370", None)),
+        ("SSCM", "technology", (), ("3674", "7372", None)),
+        ("SSCM", "autos", (), ("3711", None)),
+        # Housing is not every kind of real estate: REITs (6798) and office landlords stay out.
+        ("HSBA", "real_estate", ("6513", "6515"), ("6798", "6512", "6531", None)),
+        ("SSBK", "real_estate", ("6513",), ("6798", None)),
+        ("HSAP20", "real_estate", ("6514",), ("6798", None)),
+        ("SSAP24", "real_estate", ("6513",), ("6798", None)),
+        # Communications are the services, not newspapers, films or equipment.
+        ("HSIF", "telecom_media", ("4813", "4841", "4833"), ("2711", "7812", "3663", None)),
+        ("HSAP23", "telecom_media", ("4812",), ("2711", "3663")),
+        ("HSIF16", "telecom_media", ("4899",), ("7812",)),
+        ("SSCM", "telecom_media", ("4813",), ("2711", "3663")),
+        ("SSCM34", "telecom_media", ("4841",), ("7812",)),
+        # Water, waste and nuclear texts are not gas distribution; power texts are not refuse.
+        ("SSEV", "utilities", ("4941", "4952", "4953"), ("4924", "4911", "4931", None)),
+        ("HSIF", "utilities", ("4911", "4924", "4931", "4991"), ("4941", "4953")),
+        ("HSIF03", "utilities", ("4911", "4931"), ("4953",)),
+        ("HSAP10", "utilities", ("4911", "4931"), ("4924", "4953")),
+        ("SSEG", "utilities", ("4911", "4924"), ("4941", "4953")),
+        ("SSAP22", "utilities", ("4911",), ("4953",)),
+        # The one pipeline Natural Resources names is not the pipeline industry.
+        ("HSII", "energy", ("1311", "1221"), ("4922", "4612", "2911")),
+        # Transportation is the carriers, not travel agencies.
+        ("HSPW", "transportation", ("4011", "4213", "4412", "4512"), ("4724", "4700", "4731", None)),
+        ("SSCM", "transportation", ("4011", "4512"), ("4724", "4700")),
+        ("HSAP20", "transportation", ("4512",), ("4724",)),
+        ("SSAP24", "transportation", ("4011",), ("4700",)),
+        # Space vehicle makers share SIC 3760-3769 with missile makers; civil aviation R&D is
+        # aircraft (IDN-5, IDN-9).
+        ("HSSY", "defense", ("3721", "3724"), ("3761", "3764", "3812")),
+        ("SSCM33", "defense", ("3721",), ("3761",)),
+        # Commodity exchanges: not commodity trusts and pools (6221), not the mixed 6200 (IDN-6).
+        ("HSAG", "financials", ("6231",), ("6221", "6200", "6211")),
+        ("HSAP01", "financials", ("6231",), ("6221", "6200")),
+        # Urban mass transit is in the Senate Banking Committee's text (IDN-9).
+        ("SSBK", "transportation", ("4111",), ("4011", "4121", "4512")),
+    ],
+)
+def test_a_link_stops_where_its_text_stops(
+    code: str, sector: str, covered: tuple[str, ...], not_covered: tuple[str | None, ...]
+):
+    entry = L.load_committee_map().get(code)
+    assert [sic for sic in covered if entry.covers(sector, sic) is None] == []
+    assert [sic for sic in not_covered if entry.covers(sector, sic) is not None] == []
+
+
+def test_a_subcommittee_that_lost_its_only_link_is_listed_as_unmapped_with_the_reason():
+    committee_map = L.load_committee_map()
+    assert committee_map.get("HSAP19") is None
+    assert "SIC 3760-3769 joins them with guided missile makers" in committee_map.unmapped["HSAP19"]
 
 
 def _map_text(**changes: Any) -> str:
@@ -673,12 +732,45 @@ def test_vice_chairs_and_ex_officio_seats_are_not_chair_or_ranking():
 
 
 def test_roster_order_decides_between_equal_seats():
-    first = _committee_match(_member(HSSY, HSAS), "defense", "3761")
+    first = _committee_match(_member(HSSY, HSAS), "defense", "3721")
     assert first["committee"] == "HSSY"
-    second = _committee_match(_member(HSAS, HSSY), "defense", "3761")
+    second = _committee_match(_member(HSAS, HSSY), "defense", "3721")
     assert second["committee"] == "HSAS"
-    # Science covers only space vehicles (SIC 3760-3769): for an aircraft maker only Armed Services does.
-    assert _committee_match(_member(HSSY, HSAS), "defense", "3721")["committee"] == "HSAS"
+    # Science covers only aircraft makers (civil aviation research, SIC 3720-3729): for a guided
+    # missile or space vehicle maker only Armed Services does.
+    assert _committee_match(_member(HSSY, HSAS), "defense", "3761")["committee"] == "HSAS"
+
+
+def test_a_chair_of_a_subcommittee_the_map_does_not_list_is_named_but_not_counted():
+    hsba = Seat("HSBA", "House Committee on Financial Services")
+    unlisted = Seat(
+        "HSBA20",
+        "House Committee on Financial Services, Subcommittee on Financial Institutions",
+        parent="HSBA",
+        title="Chairman",
+    )
+    block = _committee_match(_member(hsba, unlisted), "financials", "6021")
+    assert (block["committee"], block["chair_or_ranking"], block["title"]) == ("HSBA", False, None)
+    sentence = L.load_committee_map().get("HSBA").sectors["financials"].why
+    assert block["why"] == (
+        f"{sentence} Pat Example is also Chairman of House Committee on Financial Services, Subcommittee on "
+        "Financial Institutions, which this map does not list, so that title is not counted."
+    )
+    # A chair of the full committee is counted, and nothing else is said.
+    led = _committee_match(_member(replace(hsba, title="Chairman"), unlisted), "financials", "6021")
+    assert (led["chair_or_ranking"], led["why"]) == (True, sentence)
+    # A plain seat on an unlisted subcommittee, or a title in another committee, is not mentioned.
+    plain = _committee_match(_member(hsba, replace(unlisted, title=None)), "financials", "6021")
+    elsewhere = _committee_match(_member(hsba, replace(HSAS, title="Chairman")), "financials", "6021")
+    assert plain["why"] == elsewhere["why"] == sentence
+    # On the real assignments of 2026-12-13.
+    roster = today()
+    barr = roster.committee_match(roster.get("B001282"), sector="financials", sic="6021")
+    assert (barr["committee"], barr["chair_or_ranking"]) == ("HSBA", False)
+    assert barr["why"].endswith(
+        "Andy Barr is also Chairman of House Committee on Financial Services, Subcommittee on Financial "
+        "Institutions, which this map does not list, so that title is not counted."
+    )
 
 
 def test_no_match_says_why_in_plain_words():
@@ -866,23 +958,55 @@ def test_describe_reports_counts_source_and_age():
 
 
 QUINN = {"first": "Quinn", "last": "Example"}  # fictional: test records, not real legislators
-QUINN_TERM: dict[str, Any] = {"type": "rep", "start": "2025-01-03", "end": "2027-01-03", "state": "CA", "district": 11}
+QUINN_TERM: dict[str, Any] = {
+    "type": "rep",
+    "start": "2025-01-03",
+    "end": "2027-01-03",
+    "state": "CA",
+    "district": 11,
+}
 
 
 @pytest.mark.parametrize(
     ("record", "why"),
     [
         ("X000010", "legislators-current.json: a legislator is not an object"),
-        ({"id": "X000010", "name": QUINN, "terms": [QUINN_TERM]}, "legislators-current.json: a legislator has no id.bioguide"),
-        ({"id": {"bioguide": "X000010"}, "name": "Quinn Example", "terms": [QUINN_TERM]}, "X000010: no name.first or name.last"),
-        ({"id": {"bioguide": "X000010"}, "name": QUINN, "terms": QUINN_TERM}, "X000010: terms is not a list of objects"),
-        ({"id": {"bioguide": "X000010"}, "name": QUINN, "terms": ["rep"]}, "X000010: terms is not a list of objects"),
-        ({"id": {"bioguide": "X000010"}, "name": QUINN, "terms": []}, "X000010: no terms"),
-        ({"id": {"bioguide": "X000010"}, "name": QUINN, "terms": [{**QUINN_TERM, "district": "11"}]}, "X000010: a House term has no district number"),
-        ({"id": {"bioguide": "X000010"}, "name": QUINN, "terms": [{**QUINN_TERM, "end": None}]}, "X000010: None is not a date"),
-        ({"id": {"bioguide": "X000010"}, "name": QUINN, "terms": [QUINN_TERM], "other_names": "Q"}, "X000010: other_names is not a list of objects"),
         (
-            {"id": {"bioguide": "X000010"}, "name": QUINN, "terms": [QUINN_TERM], "leadership_roles": [{"title": "Whip"}]},
+            {"id": "X000010", "name": QUINN, "terms": [QUINN_TERM]},
+            "legislators-current.json: a legislator has no id.bioguide",
+        ),
+        (
+            {"id": {"bioguide": "X000010"}, "name": "Quinn Example", "terms": [QUINN_TERM]},
+            "X000010: no name.first or name.last",
+        ),
+        (
+            {"id": {"bioguide": "X000010"}, "name": QUINN, "terms": QUINN_TERM},
+            "X000010: terms is not a list of objects",
+        ),
+        (
+            {"id": {"bioguide": "X000010"}, "name": QUINN, "terms": ["rep"]},
+            "X000010: terms is not a list of objects",
+        ),
+        ({"id": {"bioguide": "X000010"}, "name": QUINN, "terms": []}, "X000010: no terms"),
+        (
+            {"id": {"bioguide": "X000010"}, "name": QUINN, "terms": [{**QUINN_TERM, "district": "11"}]},
+            "X000010: a House term has no district number",
+        ),
+        (
+            {"id": {"bioguide": "X000010"}, "name": QUINN, "terms": [{**QUINN_TERM, "end": None}]},
+            "X000010: None is not a date",
+        ),
+        (
+            {"id": {"bioguide": "X000010"}, "name": QUINN, "terms": [QUINN_TERM], "other_names": "Q"},
+            "X000010: other_names is not a list of objects",
+        ),
+        (
+            {
+                "id": {"bioguide": "X000010"},
+                "name": QUINN,
+                "terms": [QUINN_TERM],
+                "leadership_roles": [{"title": "Whip"}],
+            },
             "X000010: None is not a date",
         ),
     ],
@@ -1148,7 +1272,9 @@ def test_a_refresh_cut_short_by_a_shutdown_or_a_kill_never_leaves_a_mixed_snapsh
     roster = load(settings, store, LATER + timedelta(hours=1))
     assert "If-None-Match" not in host.asked(L.FILE_CURRENT)[-1].headers
     snapshot = store.kv_get(L.KV_SNAPSHOT)
-    assert snapshot["files"][L.FILE_CURRENT]["sha256"] == hashlib.sha256(host.bodies[L.FILE_CURRENT]).hexdigest()
+    assert (
+        snapshot["files"][L.FILE_CURRENT]["sha256"] == hashlib.sha256(host.bodies[L.FILE_CURRENT]).hexdigest()
+    )
     assert "P000197" not in {record["id"]["bioguide"] for record in snapshot["current"]}
     assert roster.get("P000197") is None and len(roster.members()) == 538
 
@@ -1201,7 +1327,8 @@ def test_a_few_unreadable_records_are_left_out_and_reported_and_the_rest_is_used
     assert (len(roster.members()), roster.get("A000055"), roster.get("B001230")) == (537, None, None)
     (warning,) = warnings_in(caplog)
     assert warning == (
-        f"3 legislator records of {L.BASE_URL} cannot be read and are left out of the roster: " + "; ".join(expected)
+        f"3 legislator records of {L.BASE_URL} cannot be read and are left out of the roster: "
+        + "; ".join(expected)
     )
     meta = store.kv_get(L.KV_META)
     assert (meta["skipped"], meta["counts"]["members"], len(store.all_members())) == (expected, 537, 537)

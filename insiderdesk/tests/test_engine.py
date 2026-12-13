@@ -173,3 +173,22 @@ def test_unknown_bot_name_is_rejected(settings, store):
 
     with pytest.raises(ValueError):
         Engine(settings, store=store, http=Http(settings, store), bot_names=["form4", "nonsense"])
+
+
+def test_the_next_pass_backs_off_after_failures_and_waits_out_a_cool_down(settings, store):
+    fake, _ = make_bot(BOT_CONGRESS, lambda n: RunStats(), interval=60.0)
+    engine, http, _ = engine_with(settings, store, {BOT_CONGRESS: (fake, [])})
+    state = engine.state[BOT_CONGRESS]
+    assert engine.next_delay(BOT_CONGRESS, RunStats()) == 60.0
+    state["failures"] = 3  # a failed pass returns no stats: 60 s doubled twice
+    assert engine.next_delay(BOT_CONGRESS, None) == 240.0
+    state["failures"] = 9
+    assert engine.next_delay(BOT_CONGRESS, None) == 900.0  # capped
+    state["failures"] = 0
+    http._block("disclosures-clerk.house.gov", at_least=600.0)
+    # A pass that finished, but with item errors, while the host cools down: wait the cool-down out.
+    assert 600.0 < engine.next_delay(BOT_CONGRESS, RunStats(errors=2)) <= 605.0
+    # A clean pass keeps its cadence: the HTTP layer refuses early requests on its own.
+    assert engine.next_delay(BOT_CONGRESS, RunStats()) == 60.0
+    state["enabled"] = False
+    assert engine.next_delay(BOT_CONGRESS, RunStats(errors=2)) == 300.0

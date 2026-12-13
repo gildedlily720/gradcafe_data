@@ -3,7 +3,7 @@
 // outcome shares traded, as the profit board reports it, not in dollars.
 
 import { byId, h, reconcile, setAttr, setText } from "../dom.js";
-import { DASH, ago, etStamp, int, interval, isNum, isText, shortAddress, usd } from "../format.js";
+import { DASH, ago, etStamp, int, interval, isNum, isText, price, shortAddress, usd } from "../format.js";
 
 const PERIODS = { all: "all-time", month: "past month", week: "past week", day: "past day" };
 
@@ -16,7 +16,7 @@ export function renderRule(overview) {
   }
   const period = PERIODS[c.whale_leaderboard_period] || c.whale_leaderboard_period || "all-time";
   const active = isNum(c.whale_active_days) && c.whale_active_days > 0 ? ` that traded in the last ${int(c.whale_active_days)} days` : "";
-  const ratio = isNum(c.whale_min_profit_ratio) && c.whale_min_profit_ratio > 0 ? ` and earned at least $${c.whale_min_profit_ratio.toFixed(2)} of profit per share traded` : "";
+  const ratio = isNum(c.whale_min_profit_ratio) && c.whale_min_profit_ratio > 0 ? ` and earned at least ${price(c.whale_min_profit_ratio)} of profit per share traded` : "";
   const cluster =
     isNum(c.whale_min_wallets) && isNum(c.whale_window_seconds) && c.whale_window_seconds > 0
       ? ` A cluster is ${int(c.whale_min_wallets)} or more of them buying the same outcome within ${interval(c.whale_window_seconds)}` +

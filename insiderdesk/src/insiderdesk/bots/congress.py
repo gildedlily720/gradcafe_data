@@ -1460,9 +1460,7 @@ class CongressRadar(Bot):
                 verdict.pending = f"{hint}: {issuer.why}"
             return None
         if rest and issuer.name is None:
-            verdict.ticker_why = (
-                f"{start}, but the reference data gives no registered name for {hint} to compare with {rest!r}"
-            )
+            verdict.ticker_why = f"{start}, but the reference data gives no registered name for {hint} to compare with {rest!r}"
             return None
         if rest and not names_agree(issuer.name, rest):
             verdict.ticker_why = (

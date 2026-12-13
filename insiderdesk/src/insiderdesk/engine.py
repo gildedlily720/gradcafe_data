@@ -202,23 +202,34 @@ class Engine:
         except asyncio.TimeoutError:
             pass
 
+    def next_delay(self, name: str, stats: RunStats | None) -> float:
+        """Seconds until a source bot's next pass, given what its last one returned.
+
+        The bot's own interval, doubled per consecutive failed pass (up to
+        :data:`MAX_BACKOFF_SECONDS`). After a failed pass, or one that finished with item errors,
+        the next is never scheduled before the bot's main host leaves its cool-down.
+        """
+        state = self.state[name]
+        if not state["enabled"]:
+            return DISABLED_RECHECK_SECONDS
+        try:
+            delay = float(self.bots[name].interval())
+        except Exception:
+            delay = 300.0
+        failed = stats is None and state["failures"]
+        if failed:
+            delay = min(MAX_BACKOFF_SECONDS, max(delay, 30.0) * 2 ** min(state["failures"] - 1, 5))
+        if failed or (stats is not None and stats.errors):
+            blocked = self.http.blocked_for(_primary_host(name))
+            if blocked:
+                delay = max(delay, blocked + 5.0)
+        return delay
+
     async def _source_loop(self, name: str) -> None:
-        bot = self.bots[name]
         state = self.state[name]
         while not self._stop.is_set():
             stats = await self.run_bot(name)
-            if not state["enabled"]:
-                delay = DISABLED_RECHECK_SECONDS
-            else:
-                try:
-                    delay = float(bot.interval())
-                except Exception:
-                    delay = 300.0
-                if stats is None and state["failures"]:
-                    delay = min(MAX_BACKOFF_SECONDS, max(delay, 30.0) * 2 ** min(state["failures"] - 1, 5))
-                    blocked = self.http.blocked_for(_primary_host(name))
-                    if blocked:
-                        delay = max(delay, blocked + 5.0)
+            delay = self.next_delay(name, stats)
             state["next_run_at"] = iso(datetime.fromtimestamp(time.time() + delay, tz=utcnow().tzinfo))
             await self._sleep(delay)
 

@@ -141,6 +141,18 @@ CREATE INDEX IF NOT EXISTS wt_market_time ON whale_trades(condition_id, outcome_
 CREATE INDEX IF NOT EXISTS wt_observed ON whale_trades(observed_at);
 CREATE INDEX IF NOT EXISTS wt_address ON whale_trades(address, traded_at);
 
+CREATE TABLE IF NOT EXISTS unreadable_rows (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  key TEXT NOT NULL,
+  kill_reason TEXT NOT NULL,
+  why TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  is_backfill INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(source, key)
+);
+CREATE INDEX IF NOT EXISTS ur_observed ON unreadable_rows(observed_at);
+
 CREATE TABLE IF NOT EXISTS signals (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL,
@@ -688,6 +700,39 @@ class Store:
                     new_ids.append(int(cur.lastrowid))
         return new_ids
 
+    def save_unreadable_rows(
+        self, source: str, kill_reason: str, rows: Iterable[tuple[str, str, bool]]
+    ) -> dict[str, int]:
+        """Record rows of a feed that could not be read at all, each once (by ``key``).
+
+        ``rows`` are ``(key, why, is_backfill)``: ``key`` is stable for the same served row, ``why``
+        the parser's reason. Nothing else of such a row is stored, because nothing else of it can be
+        trusted. The funnel counts each one as scanned and unreadable, as it counts an unparsed
+        filing. Returns how many rows were new, by ``why``.
+        """
+        now = _now()
+        fresh: dict[str, int] = {}
+        with self.tx() as conn:
+            for key, why, backfill in rows:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO unreadable_rows(source, key, kill_reason, why, observed_at, "
+                    "is_backfill) VALUES(?,?,?,?,?,?)",
+                    (source, key, kill_reason, why, now, int(bool(backfill))),
+                )
+                if cur.rowcount:
+                    fresh[why] = fresh.get(why, 0) + 1
+        return fresh
+
+    def unreadable_reasons(self, source: str) -> dict[str, int]:
+        """How many unreadable rows of ``source`` were recorded, by the parser's reason."""
+        return {
+            row["why"]: int(row["n"])
+            for row in self.conn.execute(
+                "SELECT why, COUNT(*) AS n FROM unreadable_rows WHERE source = ? GROUP BY why ORDER BY why",
+                (source,),
+            )
+        }
+
     def whale_trades(
         self,
         *,
@@ -1102,7 +1147,8 @@ class Store:
         """The terminal's headline numbers, computed from stored records (never estimated).
 
         ``scanned`` counts official records examined: filings for SEC/House/Senate, fills for the
-        whale feed. ``noise_killed_pct`` is killed / scanned. ``since`` filters on when the record
+        whale feed, and the feed rows that could not be read at all (``unreadable_rows``, counted as
+        unparsed). ``noise_killed_pct`` is killed / scanned. ``since`` filters on when the record
         was first observed by this installation.
         """
         f_where, w_where, s_where, a_where = ["1=1"], ["1=1"], ["1=1"], ["1=1"]
@@ -1151,6 +1197,17 @@ class Store:
             pm[row["disposition"]] = pm.get(row["disposition"], 0) + row["n"]
             if row["disposition"] == KILLED and row["kill_reason"]:
                 pm["reasons"][row["kill_reason"]] = pm["reasons"].get(row["kill_reason"], 0) + row["n"]
+        for row in self.conn.execute(
+            f"SELECT source, kill_reason, COUNT(*) AS n FROM unreadable_rows WHERE {' AND '.join(w_where)} "
+            "GROUP BY source, kill_reason",
+            w_params,
+        ):
+            bucket = by_source.setdefault(
+                row["source"], {"scanned": 0, KEPT: 0, KILLED: 0, UNPARSED: 0, ERROR: 0, "reasons": {}}
+            )
+            bucket["scanned"] += row["n"]
+            bucket[UNPARSED] += row["n"]
+            bucket["reasons"][row["kill_reason"]] = bucket["reasons"].get(row["kill_reason"], 0) + row["n"]
 
         signals = {status: 0 for status in SIGNAL_STATUSES}
         signal_kinds: dict[str, dict[str, int]] = {}
@@ -1198,6 +1255,10 @@ class Store:
         by_source[SRC_POLYMARKET] += int(
             self.scalar("SELECT COUNT(*) FROM whale_trades WHERE is_backfill = 1") or 0
         )
+        for row in self.conn.execute(
+            "SELECT source, COUNT(*) AS n FROM unreadable_rows WHERE is_backfill = 1 GROUP BY source"
+        ):
+            by_source[row["source"]] = by_source.get(row["source"], 0) + row["n"]
         return {
             "records": sum(by_source.values()),
             "by_source": by_source,

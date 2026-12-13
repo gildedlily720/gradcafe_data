@@ -142,6 +142,27 @@ def test_funnel_counts_every_disposition(store: Store):
     assert store.funnel("2999-01-01T00:00:00Z")["noise_killed_pct"] is None
 
 
+def test_unreadable_rows_are_counted_once_as_scanned_and_unparsed(store: Store):
+    rows = [("k1", "unknown_field", False), ("k2", "bad_price", False), ("k3", "unknown_field", True)]
+    assert store.save_unreadable_rows(SRC_POLYMARKET, "pm_unreadable_row", rows) == {
+        "unknown_field": 2,
+        "bad_price": 1,
+    }
+    assert (
+        store.save_unreadable_rows(SRC_POLYMARKET, "pm_unreadable_row", [("k1", "unknown_field", False)])
+        == {}
+    )
+    f = store.funnel()
+    pm = f["by_source"][SRC_POLYMARKET]
+    assert (pm["scanned"], pm[UNPARSED], pm["reasons"]) == (2, 2, {"pm_unreadable_row": 2})  # k3 is history
+    assert (f["scanned"], f["unparsed"], f["kill_reasons"]) == (2, 2, {"pm_unreadable_row": 2})
+    assert store.funnel(include_backfill=True)["by_source"][SRC_POLYMARKET]["scanned"] == 3
+    assert store.funnel("2999-01-01T00:00:00Z")["scanned"] == 0
+    assert store.history_counts()["by_source"][SRC_POLYMARKET] == 1
+    assert store.unreadable_reasons(SRC_POLYMARKET) == {"bad_price": 1, "unknown_field": 2}
+    assert store.unreadable_reasons(SRC_HOUSE) == {}
+
+
 def test_whale_trades_dedupe_and_window(store: Store):
     trade = {"ext_id": "t1", "address": "0xABC", "condition_id": "c1", "outcome_index": 0, "side": "BUY",
              "usd": 500.0, "price": 0.4, "size": 1250.0, "traded_at": "2026-12-11T10:00:00Z", "disposition": KEPT}  # fmt: skip

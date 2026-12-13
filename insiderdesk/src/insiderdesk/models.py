@@ -62,6 +62,36 @@ DIR_BUY = "buy"
 DIR_SELL = "sell"
 DIR_OTHER = "other"
 
+# What a congressional trade did, in the report's own terms. ``direction`` is the side the trade
+# takes on the stock, so a put bought is ``sell``; these words say what was actually done.
+PTR_PUT_BETS = {True: "a bet on a fall", False: "a bet against a fall"}  # keyed by "bought"
+
+
+def ptr_trade(details: dict[str, Any], direction: str | None) -> tuple[bool, str, str | None]:
+    """``(bought, instrument, bet)`` for a ``congress_trade`` signal.
+
+    ``bought`` is whether the member bought (else sold), read from ``details["tx_type"]``; for a
+    record without it, from the direction, swapped back for a put. ``instrument`` is ``"stock"``,
+    ``"call option"``, ``"put option"``, ``"option"`` (call or put not recorded) or
+    ``"stock/option"`` (no asset type recorded). ``bet`` is the side a put takes on the stock, else
+    ``None``.
+    """
+    kind = details.get("option_kind") if details.get("asset_type") == "option" else None
+    tx = details.get("tx_type")
+    if tx == "purchase":
+        bought = True
+    elif tx in ("sale_full", "sale_partial"):
+        bought = False
+    else:
+        bought = (direction == DIR_BUY) != (kind == "put")
+    asset = details.get("asset_type")
+    if asset == "option":
+        instrument = f"{kind} option" if kind in ("call", "put") else "option"
+    else:
+        instrument = "stock" if asset == "stock" else "stock/option"
+    return bought, instrument, PTR_PUT_BETS[bought] if kind == "put" else None
+
+
 # --- kill reasons -------------------------------------------------------------------------------
 # code -> human label shown in the terminal. Codes are stable: they are stored in the database.
 KILL_REASONS: dict[str, str] = {
@@ -75,23 +105,35 @@ KILL_REASONS: dict[str, str] = {
     "f4_derivative": "Derivative security (options, warrants, RSUs), not a stock purchase",
     "f4_disposition": "Code P reported as a disposition, not an acquisition",
     "f4_plan_10b5_1": "Made under a Rule 10b5-1 trading plan",
-    "f4_not_open_market": "Footnotes describe an offering, placement or plan, not an open-market buy",
+    "f4_not_open_market": (
+        "Not an open-market buy: an offering, placement or plan by its footnotes, or an issuer with no "
+        "trading symbol"
+    ),
     "f4_no_price": "Purchase without a usable share count or price",
     "f4_below_threshold": "Open-market purchase below the dollar threshold",
     "f4_no_transactions": "No transactions reported (holdings only)",
-    "f4_amendment_duplicate": "Amendment repeating a purchase already recorded",
-    "f4_unreadable": "Filing could not be read (missing or malformed ownership XML)",
+    "f4_amendment_duplicate": "Purchase already recorded (a 4/A and its original report it twice)",
+    "f4_unreadable": (
+        "Filing could not be read (missing or malformed ownership XML, or still unavailable after "
+        "repeated attempts)"
+    ),
     # CONGRESS RADAR (row level unless noted)
-    "ptr_non_equity_asset": "Not a stock or option (bond, Treasury, private company, crypto, other)",
-    "ptr_fund_or_etf": "Fund or ETF, not a single company",
+    "ptr_non_equity_asset": (
+        "Not a stock or option by the report's own type (bond, Treasury, fund, private company, crypto, "
+        "other)"
+    ),
+    "ptr_fund_or_etf": "Fund or ETF, not a single company (typed as a stock or option)",
     "ptr_exchange": "Exchange / corporate action, not a market trade",
     "ptr_below_min_amount": "Amount range below the minimum",
     "ptr_no_ticker": "Security could not be identified (no ticker)",
     "ptr_not_member": "Filer was not a member of Congress when the trade was made",
-    "ptr_amendment_duplicate": "Amendment repeating a trade already recorded",
+    "ptr_amendment_duplicate": "Trade already recorded, repeated or corrected by an amendment",
     "ptr_paper_unparsed": "Paper filing (scanned image): cannot be read automatically",
     "ptr_no_transactions": "Report lists no transactions",
-    "ptr_unreadable_row": "Row could not be read reliably (type, date or amount missing or inconsistent)",
+    "ptr_unreadable_row": (
+        "Row could not be read reliably (type, date or amount missing or inconsistent, or an option not "
+        "said to be a call or a put)"
+    ),
     # WHALE TRACKER (fill level)
     "pm_not_buy": "Not a buy (sell or non-trade activity)",
     "pm_dust": "Inside a cluster's window, but the wallet's net buying there is below the minimum",

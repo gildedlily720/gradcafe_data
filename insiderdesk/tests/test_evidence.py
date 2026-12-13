@@ -80,7 +80,7 @@ def test_the_signals_own_insider_is_a_member_even_when_small(store):
 
 
 def test_one_purchase_reported_by_two_related_owners_is_one_member(store):
-    # A director and the fund he controls each file a Form 4 for the same 10,000 shares at $100.
+    # A director and a fund the director controls each file a Form 4 for the same 10,000 shares at $100.
     store.save_filing(form4_filing())
     store.save_filing(form4_filing(accession="0000999001-26-000018", owner="Vance Family Partners LP",
                                    owner_cik="0001700009", role="10% Owner"))  # fmt: skip

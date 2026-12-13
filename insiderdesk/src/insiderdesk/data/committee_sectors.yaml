@@ -17,11 +17,18 @@
 # - Committees with no clear industry jurisdiction are not entries: they are listed under `unmapped`
 #   at the end, each with the reason.
 # - `sic:` limits a sector to some SIC ranges when the text covers only part of a sector (for
-#   example "commodity exchanges" is not all of finance). A trade in an issuer outside those ranges
-#   is not covered by that entry.
+#   example "commodity exchanges" is not all of finance, and housing is not every kind of real
+#   estate). A trade in an issuer outside those ranges is not covered by that entry.
+# - Where one SIC code joins an industry the text names with others it does not, the code is left
+#   out (a judgement, said in the sentence): SIC 3760-3769 joins space vehicle makers with guided
+#   missile makers, 6798 holds every real estate investment trust whatever it owns, 6221 holds
+#   commodity trusts and pools as well as brokers, and 6200 holds exchanges with brokers and dealers.
 # - Subcommittees are listed only where the text read gives them a narrower industry jurisdiction
 #   than the full committee. In the committee file of 2026-12-13 all 2,572 subcommittee seats
-#   belonged to members of the full committee, so an unlisted subcommittee loses nothing.
+#   belonged to members of the full committee, so a member of an unlisted subcommittee keeps the
+#   full committee's link. What an unlisted subcommittee does lose is its leadership: its chair or
+#   ranking member is not counted as chair or ranking member (this file does not say what the
+#   subcommittee covers), and the committee match names that title in its "why" instead.
 #
 # Codes are the `thomas_id` codes of committees-current.json (unitedstates/congress-legislators);
 # a subcommittee's code is its parent's code followed by its two-digit id. `name` is the name the
@@ -134,8 +141,8 @@ committees:
     sectors:
       agriculture_food: Rule X clause 1(a) gives it agriculture generally, agricultural production and marketing and the stabilization of prices of agricultural products, the animal and dairy industries, and the inspection of livestock, poultry, meat products and seafood.
       financials:
-        why: Rule X clause 1(a)(9) gives it commodity exchanges, so it is counted for commodity futures brokers and exchanges (SIC 6221 and 6231) and for no other part of finance.
-        sic: ["6221", "6231"]
+        why: Rule X clause 1(a)(9) gives it commodity exchanges; it is counted for security and commodity exchanges (SIC 6231) and for no other part of finance. SIC 6221 is left out because it holds commodity trusts and pools as well as brokers, and 6200 because it holds exchanges together with brokers and dealers, so an exchange filed there (CME Group is) is not counted (a judgement).
+        sic: ["6231"]
       materials:
         why: Rule X clause 1(a)(3) gives it agricultural and industrial chemistry; it is counted for agricultural chemicals only (SIC 2870-2879, fertilizers and pesticides), a judgement that keeps the rest of the chemical industry out.
         sic: ["2870-2879"]
@@ -180,8 +187,12 @@ committees:
     sectors:
       healthcare: Rule X clause 1(f) gives it biomedical research and development, health and health facilities, and public health and quarantine.
       energy: Rule X clause 1(f)(6) gives it the exploration, production, storage, supply, marketing, pricing and regulation of energy resources, including all fossil fuels.
-      utilities: Rule X clause 1(f) gives it the generation and marketing of power, the reliability, interstate transmission of and ratemaking for all power, and the regulation of the domestic nuclear energy industry.
-      telecom_media: Rule X clause 1(f)(14) gives it the regulation of interstate and foreign communications.
+      utilities:
+        why: Rule X clause 1(f) gives it the generation and marketing of power, the reliability, interstate transmission of and ratemaking for all power, the regulation of the domestic nuclear energy industry, and the supply and marketing of energy resources including all fossil fuels; it is counted for electric, gas and combined utilities and power producers (SIC 4910-4939, 4991) only, not for water, sewerage or refuse services.
+        sic: ["4910-4939", "4991"]
+      telecom_media:
+        why: Rule X clause 1(f)(14) gives it the regulation of interstate and foreign communications; it is counted for telephone, broadcasting, cable and other communications services (SIC 4800-4899) only, not for publishers, film studios or equipment makers.
+        sic: ["4800-4899"]
 
   - code: HSBA
     name: House Committee on Financial Services
@@ -190,7 +201,9 @@ committees:
     clause: Rule X, clause 1(h)
     sectors:
       financials: Rule X clause 1(h) gives it banks and banking including deposit insurance and Federal monetary policy, insurance generally, and securities and exchanges.
-      real_estate: Rule X clause 1(h) gives it public and private housing and urban development.
+      real_estate:
+        why: Rule X clause 1(h) gives it public and private housing and urban development; it is counted for operators of apartment buildings, other dwellings and mobile home sites (SIC 6513-6515) only. Real estate investment trusts are left out because SIC 6798 holds every REIT, whatever it owns (a judgement).
+        sic: ["6513-6515"]
 
   - code: HSGO
     name: House Committee on Oversight and Government Reform
@@ -206,8 +219,8 @@ committees:
     clause: Rule X, clause 1(m)
     sectors:
       energy:
-        why: Rule X clause 1(m) gives it the mineral resources of public lands, mining interests generally, petroleum conservation on public lands and the Trans-Alaska Oil Pipeline; it is counted for coal, oil and gas producers and pipelines (SIC 1200-1399, 4600-4619, 4922-4923), not refiners.
-        sic: ["1200-1399", "4600-4619", "4922-4923"]
+        why: Rule X clause 1(m) gives it the mineral resources of public lands, mining interests generally and petroleum conservation on public lands; it is counted for coal, oil and gas producers (SIC 1200-1399) only. The one pipeline it names, the Trans-Alaska Oil Pipeline, is not read as the pipeline industry, and refiners are not counted.
+        sic: ["1200-1399"]
       materials:
         why: Rule X clause 1(m) gives it mineral land laws and claims, mineral resources of public lands and mining interests generally; it is counted for metal and non-metallic mining (SIC 1000-1099, 1400-1499) only.
         sic: ["1000-1099", "1400-1499"]
@@ -226,8 +239,8 @@ committees:
     clause: Rule X, clause 1(p)
     sectors:
       defense:
-        why: Rule X clause 1(p) gives it astronautical research and development, the National Aeronautics and Space Administration and outer space; it is counted for guided missile and space vehicle makers (SIC 3760-3769) only.
-        sic: ["3760-3769"]
+        why: Rule X clause 1(p)(3) gives it civil aviation research and development; it is counted for aircraft and parts makers (SIC 3720-3729) only. Its astronautical research, NASA and outer space are not counted, because SIC 3760-3769 joins space vehicle makers with guided missile makers (a judgement).
+        sic: ["3720-3729"]
 
   - code: HSPW
     name: House Committee on Transportation and Infrastructure
@@ -235,7 +248,9 @@ committees:
     source: house_rule_x
     clause: Rule X, clause 1(r)
     sectors:
-      transportation: Rule X clause 1(r)(20) gives it transportation, including civil aviation, railroads, water transportation, transportation safety, transportation infrastructure and transportation labor.
+      transportation:
+        why: Rule X clause 1(r)(20) gives it transportation, including civil aviation, railroads, water transportation, transportation safety, transportation infrastructure and transportation labor; it is counted for carriers by rail, road, water and air (SIC 4000-4599) only, not for travel agencies and other transportation services (4700-4799).
+        sic: ["4000-4599"]
       industrials:
         why: Rule X clause 1(r) gives it the construction and maintenance of roads and public works for the benefit of navigation, including bridges and dams; it is counted for heavy construction contractors (SIC 1600-1699) only.
         sic: ["1600-1699"]
@@ -257,18 +272,8 @@ committees:
       agriculture_food: It funds the Department of Agriculture (except the Forest Service).
       healthcare: It funds the Food and Drug Administration (HHS), the regulator of drugs, biologics and medical devices.
       financials:
-        why: It funds the Commodity Futures Trading Commission, counted for commodity futures brokers and exchanges (SIC 6221 and 6231) only.
-        sic: ["6221", "6231"]
-
-  - code: HSAP19
-    name: House Committee on Appropriations, Subcommittee on Commerce, Justice, Science, and Related Agencies
-    level: specific
-    source: house_appropriations_subcommittees
-    clause: Subcommittee on Commerce, Justice, Science, and Related Agencies
-    sectors:
-      defense:
-        why: It funds the National Aeronautics and Space Administration, counted for guided missile and space vehicle makers (SIC 3760-3769) only.
-        sic: ["3760-3769"]
+        why: It funds the Commodity Futures Trading Commission, the regulator of commodity futures exchanges; it is counted for security and commodity exchanges (SIC 6231) only, as for the Committee on Agriculture.
+        sic: ["6231"]
 
   - code: HSAP02
     name: House Committee on Appropriations, Subcommittee on Defense
@@ -285,7 +290,9 @@ committees:
     clause: Subcommittee on Energy and Water Development and Related Agencies
     sectors:
       energy: It funds the Department of Energy, including the Federal Energy Regulatory Commission.
-      utilities: It funds the federal power marketing administrations (Bonneville, Southeastern, Western Area and Southwestern), the Federal Energy Regulatory Commission and the Nuclear Regulatory Commission.
+      utilities:
+        why: It funds the federal power marketing administrations (Bonneville, Southeastern, Western Area and Southwestern), the Federal Energy Regulatory Commission and the Nuclear Regulatory Commission; it is counted for electric and combined utilities and power producers (SIC 4910-4919, 4930-4939, 4991) only.
+        sic: ["4910-4919", "4930-4939", "4991"]
 
   - code: HSAP23
     name: House Committee on Appropriations, Subcommittee on Financial Services and General Government
@@ -294,7 +301,9 @@ committees:
     clause: Subcommittee on Financial Services and General Government
     sectors:
       financials: It funds the Department of the Treasury and the Securities and Exchange Commission.
-      telecom_media: It funds the Federal Communications Commission.
+      telecom_media:
+        why: It funds the Federal Communications Commission; it is counted for the communications services the Commission regulates (SIC 4800-4899) only.
+        sic: ["4800-4899"]
 
   - code: HSAP07
     name: House Committee on Appropriations, Subcommittee on Labor, Health and Human Services, Education, and Related Agencies
@@ -313,8 +322,12 @@ committees:
     source: house_appropriations_subcommittees
     clause: Subcommittee on Transportation, and Housing and Urban Development, and Related Agencies
     sectors:
-      transportation: It funds the Department of Transportation, the Federal Maritime Commission, the Surface Transportation Board and the National Transportation Safety Board.
-      real_estate: It funds the Department of Housing and Urban Development.
+      transportation:
+        why: It funds the Department of Transportation, the Federal Maritime Commission, the Surface Transportation Board and the National Transportation Safety Board; it is counted for carriers by rail, road, water and air (SIC 4000-4599) only, not for travel agencies and other transportation services (4700-4799).
+        sic: ["4000-4599"]
+      real_estate:
+        why: It funds the Department of Housing and Urban Development; it is counted for operators of apartment buildings, other dwellings and mobile home sites (SIC 6513-6515) only, not for real estate investment trusts (SIC 6798 holds every REIT, whatever it owns).
+        sic: ["6513-6515"]
 
   - code: HSAS25
     name: House Committee on Armed Services, Subcommittee on Tactical Air and Land Forces
@@ -347,9 +360,6 @@ committees:
     clause: Rule 4, Subcommittee on Cyber, Information Technologies, and Innovation
     sectors:
       defense: Committee Rule 4 gives it the Department of Defense programs and accounts for science and technology, including defense-wide research, development, testing and evaluation.
-      technology:
-        why: Committee Rule 4 gives it Department of Defense policy on the acquisition of computer software and its programs for artificial intelligence, cyber security and information technology; it is counted for software and computer services (SIC 7370-7379) only.
-        sic: ["7370-7379"]
 
   - code: HSIF14
     name: House Committee on Energy and Commerce, Subcommittee on Health
@@ -369,7 +379,9 @@ committees:
     clause: Subcommittee jurisdiction as published on the committee page
     sectors:
       energy: The committee page gives it national energy policy, focused on fossil energy among others, and energy infrastructure including pipelines and the strategic petroleum reserve.
-      utilities: The committee page gives it utility issues and energy generation, transmission, siting, reliability and ratemaking for all generated power, and nuclear facilities.
+      utilities:
+        why: The committee page gives it utility issues and energy generation, transmission, siting, reliability and ratemaking for all generated power, and nuclear facilities; it is counted for electric, gas and combined utilities and power producers (SIC 4910-4939, 4991) only, not for water, sewerage or refuse services.
+        sic: ["4910-4939", "4991"]
 
   - code: HSIF16
     name: House Committee on Energy and Commerce, Subcommittee on Communications and Technology
@@ -377,7 +389,9 @@ committees:
     source: energy_commerce_communications
     clause: Subcommittee jurisdiction as published on the committee page
     sectors:
-      telecom_media: The committee page gives it electronic communications by wire, wireless, broadcast, cable and satellite, and the Federal Communications Commission.
+      telecom_media:
+        why: The committee page gives it electronic communications by wire, wireless, broadcast, cable and satellite, and the Federal Communications Commission; it is counted for communications services (SIC 4800-4899) only.
+        sic: ["4800-4899"]
       technology: The committee page gives it technology generally, and cybersecurity, privacy and data security.
 
   - code: HSIF17
@@ -502,7 +516,12 @@ committees:
     clause: Rule XXV, paragraph 1(d)
     sectors:
       financials: Rule XXV paragraph 1(d) gives it banks, banking and financial institutions, deposit insurance, and Federal monetary policy including the Federal Reserve System.
-      real_estate: Rule XXV paragraph 1(d) gives it public and private housing and urban development.
+      real_estate:
+        why: Rule XXV paragraph 1(d) gives it public and private housing and urban development; it is counted for operators of apartment buildings, other dwellings and mobile home sites (SIC 6513-6515) only. Real estate investment trusts are left out because SIC 6798 holds every REIT, whatever it owns (a judgement).
+        sic: ["6513-6515"]
+      transportation:
+        why: Rule XXV paragraph 1(d) gives it urban development and urban mass transit; it is counted for local and suburban transit (SIC 4111) only.
+        sic: ["4111"]
 
   - code: SSBU
     name: Senate Committee on the Budget
@@ -517,16 +536,15 @@ committees:
     source: senate_rule_xxv
     clause: Rule XXV, paragraph 1(f)
     sectors:
-      telecom_media: Rule XXV paragraph 1(f) gives it communications.
-      transportation: Rule XXV paragraph 1(f) gives it transportation and the regulation of interstate common carriers, including railroads, buses, trucks, vessels and civil aviation.
+      telecom_media:
+        why: Rule XXV paragraph 1(f) gives it communications; it is counted for telephone, broadcasting, cable and other communications services (SIC 4800-4899) only, not for publishers, film studios or equipment makers.
+        sic: ["4800-4899"]
+      transportation:
+        why: Rule XXV paragraph 1(f) gives it transportation and the regulation of interstate common carriers, including railroads, buses, trucks, vessels and civil aviation; it is counted for carriers by rail, road, water and air (SIC 4000-4599) only, not for travel agencies and other transportation services (4700-4799).
+        sic: ["4000-4599"]
       energy:
         why: Rule XXV paragraph 1(f) gives it the regulation of interstate common carriers including pipelines; it is counted for pipelines and natural gas transmission (SIC 4600-4619, 4922-4923) only.
         sic: ["4600-4619", "4922-4923"]
-      autos: Rule XXV paragraph 1(f) gives it highway safety, read here as including the safety of motor vehicles (the rule does not name vehicles).
-      technology: >-
-        Rule XXV paragraph 1(f) gives it science, engineering, and technology research and development
-        and policy; technology policy is read as covering the technology industry (a judgement: the rule
-        names no product or company).
 
   - code: SSEG
     name: Senate Committee on Energy and Natural Resources
@@ -535,7 +553,9 @@ committees:
     clause: Rule XXV, paragraph 1(g)
     sectors:
       energy: Rule XXV paragraph 1(g) gives it energy policy, energy regulation, coal production, distribution and utilization, and oil and gas production and distribution.
-      utilities: Rule XXV paragraph 1(g) gives it energy regulation, hydroelectric power, the nonmilitary development of nuclear energy and solar energy systems.
+      utilities:
+        why: Rule XXV paragraph 1(g) gives it energy regulation, hydroelectric power, the nonmilitary development of nuclear energy, solar energy systems, and gas production and distribution; it is counted for electric, gas and combined utilities and power producers (SIC 4910-4939, 4991) only, not for water, sewerage or refuse services.
+        sic: ["4910-4939", "4991"]
       materials:
         why: Rule XXV paragraph 1(g) gives it mining, mineral lands, mining claims and mineral conservation; it is counted for metal and non-metallic mining (SIC 1000-1099, 1400-1499) only.
         sic: ["1000-1099", "1400-1499"]
@@ -546,7 +566,9 @@ committees:
     source: senate_rule_xxv
     clause: Rule XXV, paragraph 1(h)
     sectors:
-      utilities: Rule XXV paragraph 1(h) gives it the nonmilitary environmental regulation and control of nuclear energy, solid waste disposal and recycling, and water resources.
+      utilities:
+        why: Rule XXV paragraph 1(h) gives it solid waste disposal and recycling, water pollution and water resources; it is counted for water supply, sewerage, refuse and other sanitary services (SIC 4940-4959) only. Its environmental regulation of nuclear energy is not counted, because SIC puts every electric utility in one code, whether it runs a nuclear plant or not (a judgement).
+        sic: ["4940-4959"]
       materials:
         why: Rule XXV paragraph 1(h) gives it the environmental effects of toxic substances other than pesticides; it is counted for chemical makers (SIC 2800-2899) only.
         sic: ["2800-2899"]
@@ -604,7 +626,9 @@ committees:
     clause: Subcommittee name as listed by the committee
     sectors:
       energy: The committee lists it as the Energy and Water Development subcommittee, the spending bill for federal energy programs (the page read does not list its agencies).
-      utilities: The committee lists it as the Energy and Water Development subcommittee, the spending bill for federal power and water development (the page read does not list its agencies).
+      utilities:
+        why: The committee lists it as the Energy and Water Development subcommittee, the spending bill for federal power and water development (the page read does not list its agencies); it is counted for electric and combined utilities and power producers (SIC 4910-4919, 4930-4939, 4991) only.
+        sic: ["4910-4919", "4930-4939", "4991"]
 
   - code: SSAP23
     name: Senate Committee on Appropriations, Subcommittee on Financial Services and General Government
@@ -631,8 +655,12 @@ committees:
     source: senate_appropriations
     clause: Subcommittee name as listed by the committee
     sectors:
-      transportation: The committee lists it as the subcommittee that funds the Department of Transportation.
-      real_estate: The committee lists it as the subcommittee that funds the Department of Housing and Urban Development.
+      transportation:
+        why: The committee lists it as the subcommittee that funds the Department of Transportation; it is counted for carriers by rail, road, water and air (SIC 4000-4599) only, not for travel agencies and other transportation services (4700-4799).
+        sic: ["4000-4599"]
+      real_estate:
+        why: The committee lists it as the subcommittee that funds the Department of Housing and Urban Development; it is counted for operators of apartment buildings, other dwellings and mobile home sites (SIC 6513-6515) only, not for real estate investment trusts (SIC 6798 holds every REIT, whatever it owns).
+        sic: ["6513-6515"]
 
   - code: SSAS14
     name: Senate Committee on Armed Services, Subcommittee on Airland
@@ -673,9 +701,6 @@ committees:
     clause: Subcommittee on Cybersecurity, responsibilities as published
     sectors:
       defense: The committee page gives it the oversight of research, development, test and evaluation and procurement supporting cyber capabilities.
-      technology:
-        why: The committee page gives it the oversight of information technology base research and development and of procurement supporting cyber capabilities; it is counted for software and computer services (SIC 7370-7379) only.
-        sic: ["7370-7379"]
 
   - code: SSCM33
     name: Senate Committee on Commerce, Science, and Transportation, Subcommittee on Aviation, Space, and Innovation
@@ -687,8 +712,8 @@ committees:
         why: The committee page gives it civil aviation, including safety, security, infrastructure and consumer protection; it is counted for air transportation (SIC 4500-4599) only.
         sic: ["4500-4599"]
       defense:
-        why: The committee page gives it civil aviation technology, engineering and manufacturing and national and civil space policy; it is counted for aircraft and space vehicle makers (SIC 3720-3729, 3760-3769) only.
-        sic: ["3720-3729", "3760-3769"]
+        why: The committee page gives it civil aviation technology, engineering and manufacturing; it is counted for aircraft and parts makers (SIC 3720-3729) only. Its space policy is not counted, because SIC 3760-3769 joins space vehicle makers with guided missile makers (a judgement).
+        sic: ["3720-3729"]
 
   - code: SSCM34
     name: Senate Committee on Commerce, Science, and Transportation, Subcommittee on Telecommunications and Media
@@ -696,7 +721,9 @@ committees:
     source: commerce_subcommittees
     clause: Subcommittee jurisdiction as published on the committee page
     sectors:
-      telecom_media: The committee page gives it all sectors of communications, including telephony, television, cable, satellite, broadband and radio.
+      telecom_media:
+        why: The committee page gives it all sectors of communications, including telephony, television, cable, satellite, broadband and radio; it is counted for communications services (SIC 4800-4899) only.
+        sic: ["4800-4899"]
 
   - code: SSCM35
     name: Senate Committee on Commerce, Science, and Transportation, Subcommittee on Consumer Protection, Technology, and Data Privacy
@@ -752,6 +779,7 @@ unmapped:
   HSVR: Rule X clause 1(s) gives Veterans' Affairs veterans' benefits, including veterans' hospitals and medical care run by the Government; that is not jurisdiction over the health care industry, so it is not read as covering healthcare.
   HSZS: A select committee on strategic competition with the Chinese Communist Party, created by resolution for investigation and policy recommendations; no legislative jurisdiction over an industry.
   HSQJ: A select subcommittee created to investigate the events of January 6, 2021; no legislative jurisdiction over an industry.
+  HSAP19: The Commerce, Justice, Science subcommittee of Appropriations funds, among others, the National Aeronautics and Space Administration; that would point at space vehicle makers, but SIC 3760-3769 joins them with guided missile makers, so no link is made (a judgement). Its members keep the economy-wide link of the full Committee on Appropriations.
   # Senate
   SSFR: Rule XXV paragraph 1(j) gives Foreign Relations diplomacy, foreign assistance, treaties and international organizations; no industry is named.
   SSJU: Rule XXV paragraph 1(m) gives Judiciary courts, criminal law, immigration, patents and the protection of trade and commerce against monopolies; no industry is named, and it is neither a spending nor a tax committee (a judgement, as for the House Judiciary Committee).

@@ -3,7 +3,7 @@
 // has no words for is still listed, under its own name, with its value.
 
 import { byId, fill, h, setText } from "../dom.js";
-import { DASH, humanize, int, interval, isNum, isText, outcomePrice, points, usd } from "../format.js";
+import { DASH, figure, humanize, int, interval, isNum, isText, outcomePrice, points, score, usd } from "../format.js";
 
 const KINDS = [
   ["insider_buy", "Insider buy", "FORM 4 WATCH"],
@@ -53,7 +53,7 @@ const KILL_GROUPS = [
 ];
 
 export function render(data) {
-  const threshold = isNum(data.threshold) ? Math.round(data.threshold) : null;
+  const threshold = isNum(data.threshold) ? score(data.threshold) : null;
   setText(byId("rubric-meta"), [isText(data.version) ? `version ${data.version}` : "", threshold !== null ? `threshold ${threshold}` : ""].filter(Boolean).join(" · "));
   const cool = isNum(data.alert_cooldown_hours) ? int(data.alert_cooldown_hours) : null;
   const gain = isNum(data.realert_min_gain) ? int(data.realert_min_gain) : null;
@@ -178,7 +178,7 @@ function priceRoom(value, add) {
 /** A rubric setting as text: a missing value is a dash, never "null". */
 function plainValue(value) {
   if (value === null || value === undefined || value === "") return DASH;
-  if (typeof value === "number") return Number.isFinite(value) ? String(value) : DASH;
+  if (typeof value === "number") return figure(value);
   if (typeof value !== "object") return String(value);
   return Object.entries(value)
     .map(([k, v]) => `${humanize(k).toLowerCase()} ${v !== null && typeof v === "object" ? "(see scoring.yaml)" : plainValue(v)}`)

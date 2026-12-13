@@ -26,8 +26,11 @@ useful, and this is a careful implementation of it. The result in that post is n
 filing watcher can produce, and nothing here pretends otherwise:
 
 - **Congress disclosures are old news by law.** Members have up to 45 days to report a trade. In
-  the Senate reports measured while building this, the median gap between trade and publication
-  was about four weeks. A "Congress trade alert" is an alert about last month.
+  the samples measured while building this, the median gap between a trade and its report was 28
+  days in the Senate (158 transactions) and 35 days in the House (1,218 transactions; 25 without
+  three reports that disclosed old trades in bulk). Neither sample was drawn at random, and the
+  terminal measures the lag on what your own desk reads. A "Congress trade alert" is an alert
+  about last month.
 - **Insider filings are faster but not instant.** A Form 4 is due two business days after the
   trade, and EDGAR only accepts filings from 06:00 to 22:00 Eastern on business days. Nothing
   arrives "while you sleep" on a weekend.
@@ -122,8 +125,8 @@ with `insiderdesk test-brief`; add `--send` to post one, marked as a test, to yo
 | Committees | the public-domain `unitedstates/congress-legislators` roster, refreshed automatically (a new Congress convenes on 2027-01-03) | daily |
 | Prices | Yahoo's keyless chart API, used only for the paper ledger. Unofficial and optional: `PRICE_PROVIDER=none` turns it off | daily closes |
 
-Per-source notes, formats and what was verified against the live services are in
-[docs/sources/](docs/sources/).
+Per-source notes and formats are in [docs/sources/](docs/sources/); what has and has not been
+checked against the live services is summed up [below](#what-was-checked-against-the-real-services).
 
 **The Senate feed needs your own decision.** The Senate's site serves reports only after the
 visitor accepts an agreement about the legal limits on obtaining and using them (5 U.S.C. app.
@@ -149,6 +152,22 @@ that line your use is on is, again, your call.
 insiderdesk is a polite client: it identifies itself, paces its requests well under each
 service's published limits, uses conditional requests, backs off when a host refuses it, and never
 works around a refusal.
+
+## What was checked against the real services
+
+Each source was explored live on 2026-12-13 before its parser was written, and every parser is
+tested offline against the records captured then. How far the live checks went differs by source:
+
+| Source | Checked live | Not checked live |
+|---|---|---|
+| SEC EDGAR | full-text search and the submissions API (`efts.sec.gov`, `data.sec.gov`) | `www.sec.gov`, which serves the latest-filings feed, each filing's text and the ticker list. It refuses automated clients that give no contact address, and none was set while this was built. Those parts follow SEC's published formats, and the client and the kill rules were checked against real filings copied from public mirrors of EDGAR (docs/sources/sec.md, section 0.3). With `SEC_USER_AGENT` set, `pytest -m live tests/test_edgar.py` checks them in a few seconds |
+| House Clerk | the yearly index, the member search and the electronically filed reports; the parser reproduces, field for field, 15 reports that were read by eye | how long after filing a report becomes visible: the desk measures it as it runs |
+| Senate eFD | the agreement page, the search and the report pages, in two capture sessions (the second after the owner accepted the agreement for testing) | the client itself, which is tested against replays of those captures; how long a session lasts; hours of polling; asset types and amount brackets the sample did not contain |
+| Polymarket | the leaderboard, the wallet trade feeds, market data and order books; one trade traced to its on-chain record, every number agreeing | the new matching engine ("NEX") that Polymarket announced for 2026-12-14, the day after; the rate limiter, which never triggered |
+| Polygon | a keyless public node, which served receipts and 718 fills that decode as expected | that node's rate limits and terms of use. On-chain confirmation is optional (`POLYGON_RPC_URL=none`) |
+| Committee roster | the four data files and their conditional requests | |
+| Prices | the shape of Yahoo's answer | the endpoint is unofficial and undocumented, and can change or stop without notice |
+| Discord | | posting, because no webhook was set. Messages are tested offline against Discord's limits; `insiderdesk test-brief --send` posts one test to yours |
 
 ## Commands
 
@@ -288,6 +307,13 @@ All settings are environment variables, read from the real environment first and
   opt-in template that runs `insiderdesk once` every 15 minutes. It does nothing until you copy it
   into `.github/workflows/` and add your secrets. It suits FORM 4 WATCH and CONGRESS RADAR; WHALE
   TRACKER needs the minute-level polling of a real process.
+
+None of the three has been run as a deployment yet. The package they install has been checked: a
+wheel built from this directory and installed into an empty environment passes
+`insiderdesk doctor --offline` and serves every page of the terminal. `systemd-analyze verify`
+accepts the unit file; its only complaint was the program path, which did not exist on the machine
+that ran the check. The Docker image itself was not built (no Docker daemon where this was written),
+and the Actions template has not been run.
 
 ## How it is built
 

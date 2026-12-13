@@ -9,9 +9,11 @@ EDGAR open, and the filings were accepted that afternoon.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+import time
 import traceback
 from collections.abc import Iterator
 from datetime import datetime, timedelta
@@ -38,6 +40,7 @@ from insiderdesk.bots.form4 import (
     WAITING_KEY,
     Form4Watch,
 )
+from insiderdesk.form4_rules import evaluate
 from insiderdesk.http import ConfigurationError, HostBlocked, Http
 from insiderdesk.models import ERROR, KEPT, KILL_REASONS, KILLED, KIND_INSIDER_BUY, SRC_FORM4, UNPARSED
 from insiderdesk.sectors import sector_for_sic
@@ -342,6 +345,27 @@ def test_filings_that_keep_failing_with_server_errors_do_not_hold_back_the_other
     assert stored(store, acc(10))["disposition"] == KEPT and stats.kept == 1
 
 
+def test_placeholders_that_keep_failing_take_turns_with_the_others(settings, store, sec):
+    hiccup = listed("gift", acc(4), "2026-12-10T20:00:00Z")
+    sec.add(hiccup)
+    sec.file_answers[acc(4)] = httpx.Response(503, text="busy")
+    bot, _ = make_bot(settings, store)
+    run(bot.run_once())  # one server error: a placeholder
+    del sec.file_answers[acc(4)]
+    broken = [listed("gift", acc(n), f"2026-12-10T21:{50 - n}:00Z") for n in (1, 2, 3)]  # all newer
+    sec.add(*broken)
+    for filing in broken:
+        sec.file_answers[filing.accession] = httpx.Response(503, text="busy")
+
+    run(bot.run_once())  # the three new filings fail and end the reading
+    run(bot.run_once())  # the four placeholders failed once each: the newest go first and fail again
+    assert sec.fetched() == [acc(4), *[acc(1), acc(2), acc(3)] * 2]
+    assert stored(store, acc(4))["disposition"] == ERROR
+    run(bot.run_once())  # now the one that failed least often goes first
+    assert sec.fetched()[7:] == [acc(4), acc(1), acc(2), acc(3)]
+    assert stored(store, acc(4))["disposition"] == KILLED
+
+
 def test_the_search_lists_the_filings_when_the_feed_is_garbage(settings, store, sec):
     sec.feed_answers[0] = httpx.Response(200, text="<html><body>Service Unavailable</body></html>")
     gift = listed("gift", acc(14), "2026-12-10T21:25:00Z")
@@ -568,6 +592,32 @@ def test_a_filing_that_fails_with_server_errors_for_a_week_is_stored_as_unreadab
     fetched = len(sec.fetched())
     run(bot.run_once())
     assert sec.fetched()[fetched:] == [acc(43)]
+
+
+def test_judging_a_filing_does_not_hold_up_the_event_loop(settings, store, sec, monkeypatch):
+    sec.add(listed("gift", acc(46), "2026-12-10T21:25:00Z"))
+    ticks: list[float] = []
+    while_judged: list[int] = []
+
+    def slow_evaluate(*args, **kwargs):
+        before = len(ticks)
+        time.sleep(0.3)  # a filing whose footnotes take long to read
+        while_judged.append(len(ticks) - before)
+        return evaluate(*args, **kwargs)
+
+    monkeypatch.setattr("insiderdesk.bots.form4.evaluate", slow_evaluate)
+    bot, _ = make_bot(settings, store)
+
+    async def a_pass_beside_another_task():
+        task = asyncio.create_task(bot.run_once())
+        while not task.done():
+            ticks.append(time.monotonic())
+            await asyncio.sleep(0.01)
+        return task.result()
+
+    stats = run(a_pass_beside_another_task())
+    assert stats.killed == 1
+    assert while_judged and while_judged[0] >= 5  # the other task kept running meanwhile
 
 
 # --- history ------------------------------------------------------------------------------------------

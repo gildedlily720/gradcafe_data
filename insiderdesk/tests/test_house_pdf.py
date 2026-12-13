@@ -20,7 +20,9 @@ from collections.abc import Sequence
 
 import pdfplumber
 import pytest
+from pdfminer.cmapdb import FileUnicodeMap
 from pdfminer.pdfdocument import PDFDocument
+from pdfminer.pdfinterp import PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 from pdfminer.pdfparser import PDFParser
 
@@ -950,6 +952,220 @@ def test_the_page_limit_is_checked_before_any_stream_or_page_is_read(monkeypatch
     no_layout(monkeypatch)
     with pytest.raises(HouseParseError, match="more than the 1 pages"):
         parse_ptr_pdf(pdf_bytes("20038015"), ref_for("20038015"))
+
+
+def to_unicode(body: bytes) -> bytes:
+    """A ToUnicode map with these ranges and characters, framed as the maps of the PTR fonts are."""
+    return (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CMapName /Adobe-Identity-UCS def /CMapType 2 def\n"
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n" + body + b"\nendcmap\nend end"
+    )
+
+
+PTR_MAP = b"2 beginbfchar <0003> <0020> <0024> <0041> endbfchar"  # two codes, written like the PTR maps
+TYPE0_FONT = (  # the font of the e-filed PTRs: Type0, Identity-H, a ToUnicode map, a CIDFontType2 font
+    b"<< /Type /Font /Subtype /Type0 /BaseFont /AAAAAA+Arial /Encoding /Identity-H "
+    b"/DescendantFonts [6 0 R] /ToUnicode 7 0 R >>"
+)
+CID_FONT = (
+    b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /AAAAAA+Arial /CIDSystemInfo << /Registry (Adobe) "
+    b"/Ordering (Identity) /Supplement 0 >> /DW 1000 /W [3 [278] 36 [667]] >>"
+)
+
+
+def font_pdf(
+    font: bytes = TYPE0_FONT,
+    descendant: bytes = CID_FONT,
+    unicode_map: bytes = to_unicode(PTR_MAP),
+    *,
+    named: bytes = b"/F1 5 0 R",
+    more: Sequence[bytes] = (),
+    content: bytes = b"BT /F1 10 Tf 72 720 Td <00030024> Tj ET",
+) -> bytes:
+    """One page that shows a line in the font object 5, by default a font built like those of the PTRs.
+
+    Object 6 is its descendant font and object 7 its ToUnicode map; ``named`` is the font dictionary
+    of the page; ``more`` are objects 8, 9 ...
+    """
+    bodies = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << %s >> >> "
+        b"/Contents 4 0 R >>" % named,
+        4: stream_object(content),
+        5: font,
+        6: descendant,
+        7: stream_object(unicode_map),
+    }
+    bodies.update(enumerate(more, start=8))
+    return assemble(bodies)
+
+
+def fonts_not_built(monkeypatch) -> None:
+    """Fail the test if pdfminer builds a font: the check under test has to come first."""
+    monkeypatch.setattr(PDFResourceManager, "get_font", lambda *a, **k: pytest.fail("pdfminer built a font"))
+
+
+HEADINGS_MISSING = "shows none of the headings of the verified layout"  # a font that passed every check
+
+
+@pytest.mark.parametrize(
+    "unicode_map, descendant",
+    [
+        (to_unicode(PTR_MAP), CID_FONT),
+        (to_unicode(b"1 beginbfrange <0000> <FFFF> <0000> endbfrange"), CID_FONT),  # 65,536 codes
+        (to_unicode(b"[" * 16 + b"]" * 16), CID_FONT.replace(b"[3 [278] 36 [667]]", b"[0 65535 500]")),
+    ],
+)
+def test_fonts_built_like_those_of_the_ptrs_pass_the_font_checks(unicode_map: bytes, descendant: bytes):
+    with pytest.raises(HouseParseError, match=HEADINGS_MISSING):
+        parse_ptr_pdf(font_pdf(unicode_map=unicode_map, descendant=descendant), ref_for("20036867"))
+
+
+@pytest.mark.parametrize(
+    "changes, problem",
+    [
+        (  # 4 billion codes: a 1,390-byte file took 19 s and 2.9 GB before it failed
+            {"unicode_map": to_unicode(b"1 beginbfrange <00000000> <FFFFFFFF> <0041> endbfrange")},
+            "the font F1: its ToUnicode map gives a text for more codes than the 65,536 this parser accepts",
+        ),
+        (
+            {"unicode_map": to_unicode(b"1 begincidrange <00000000> <FFFFFFFF> 0 endcidrange")},
+            "its ToUnicode map gives a text for more codes than the 65,536",
+        ),
+        (
+            {
+                "unicode_map": to_unicode(
+                    b"2 beginbfrange <0000> <FFFF> <0041> <0000> <FFFF> <0041> endbfrange"
+                )
+            },
+            "its ToUnicode map gives a text for more codes than the 65,536",
+        ),
+        (
+            {"unicode_map": to_unicode(b"[" * 17 + b"]" * 17)},
+            "its ToUnicode map nests arrays and dictionaries more than 16 deep",
+        ),
+        (
+            {"unicode_map": to_unicode(b"/Adobe-Japan1-UCS2 usecmap")},
+            r"its ToUnicode map includes another map by name \(usecmap\)",
+        ),
+        (
+            {"unicode_map": to_unicode(b"%" + b" " * 70_000)},
+            r"its ToUnicode map has 70,\d{3} bytes, more than the 65,536 this parser accepts",
+        ),
+        (  # without a map pdfminer reads the font program's own character map; one took over 90 s
+            {"font": TYPE0_FONT.replace(b" /ToUnicode 7 0 R", b"")},
+            "the font F1 has no ToUnicode map",
+        ),
+        ({"font": TYPE0_FONT.replace(b"/Identity-H", b"/UniJIS-UCS2-H")}, "has the encoding UniJIS-UCS2-H"),
+        (
+            {
+                "font": TYPE0_FONT.replace(b"/Identity-H", b"8 0 R"),
+                "more": [stream_object(b"", keys=b"/Type /CMap /CMapName /UniJIS-UCS2-H ")],
+            },
+            "has the encoding an embedded map",
+        ),
+        (  # 2 billion widths
+            {"descendant": CID_FONT.replace(b"[3 [278] 36 [667]]", b"[0 2000000000 500]")},
+            "the font F1 declares more glyph widths than the 65,536 this parser accepts",
+        ),
+        (
+            {"descendant": b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+            "is a Type0 font whose first descendant is not a CID font",
+        ),
+        (
+            {"named": b"/F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+            "the font F1 is written into the resource dictionary instead of being an object of its own",
+        ),
+        ({"font": b"<< /Type /Font /Subtype /Type9 /BaseFont /Helvetica >>"}, "is of the kind Type9"),
+        (  # a 1 MB Type 1 header of brackets took 5.6 s and 245 MB
+            {
+                "font": b"<< /Type /Font /Subtype /Type1 /BaseFont /AAAAAA+Embedded /FirstChar 65 /LastChar 65 "
+                b"/Widths [500] /FontDescriptor 8 0 R >>",
+                "more": [
+                    b"<< /Type /FontDescriptor /FontName /AAAAAA+Embedded /Flags 4 /FontBBox [0 0 1000 1000] "
+                    b"/ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile 9 0 R >>",
+                    stream_object(b"[" * 1000, keys=b"/Length1 1000 /Length2 0 /Length3 0 "),
+                ],
+            },
+            "the font F1 has no /Encoding, so pdfminer would read one from its embedded Type 1 program",
+        ),
+    ],
+)
+def test_a_font_unlike_those_of_the_ptrs_is_refused_before_pdfminer_builds_it(monkeypatch, changes, problem):
+    no_layout(monkeypatch)
+    fonts_not_built(monkeypatch)
+    with pytest.raises(HouseParseError, match=problem):
+        parse_ptr_pdf(font_pdf(**changes), ref_for("20036867"))
+
+
+def test_the_codes_and_widths_of_the_fonts_are_counted_over_the_document(monkeypatch):
+    """pdfminer builds a map for every font that uses it, so a map two fonts share counts twice."""
+    monkeypatch.setattr(house_pdf, "MAX_CMAP_ENTRIES", 100)
+    monkeypatch.setattr(house_pdf, "MAX_WIDTH_ENTRIES", 100)
+    sixty = to_unicode(b"1 beginbfrange <0000> <003B> <0041> endbfrange")
+    with pytest.raises(HouseParseError, match=HEADINGS_MISSING):
+        parse_ptr_pdf(font_pdf(unicode_map=sixty), ref_for("20036867"))
+    no_layout(monkeypatch)
+    fonts_not_built(monkeypatch)
+    two_fonts = {"named": b"/F1 5 0 R /F2 8 0 R", "more": [TYPE0_FONT]}  # both use object 7
+    with pytest.raises(
+        HouseParseError, match="the font F2: its ToUnicode map gives a text for more codes than the 100"
+    ):
+        parse_ptr_pdf(font_pdf(unicode_map=sixty, **two_fonts), ref_for("20036867"))
+    sixty_widths = CID_FONT.replace(b"[3 [278] 36 [667]]", b"[0 59 500]")
+    with pytest.raises(HouseParseError, match="the font F2 declares more glyph widths than the 100"):
+        parse_ptr_pdf(font_pdf(descendant=sixty_widths, **two_fonts), ref_for("20036867"))
+    # a range is counted before pdfminer's code adds its codes one by one, even in the check itself
+    monkeypatch.setattr(FileUnicodeMap, "add_cid2unichr", lambda *a: pytest.fail("a code was added"))
+    with pytest.raises(
+        HouseParseError, match="the font F1: its ToUnicode map gives a text for more codes than"
+    ):
+        parse_ptr_pdf(
+            font_pdf(unicode_map=to_unicode(b"1 beginbfrange <0000> <00C7> <0041> endbfrange")),
+            ref_for("20036867"),
+        )
+
+
+def test_the_number_of_fonts_and_the_size_of_a_map_are_limited(monkeypatch):
+    no_layout(monkeypatch)
+    fonts_not_built(monkeypatch)
+    monkeypatch.setattr(house_pdf, "MAX_FONTS", 1)
+    with pytest.raises(HouseParseError, match="the pages of the PDF name more than 1 fonts"):
+        parse_ptr_pdf(pdf_bytes("20036867"), ref_for("20036867"))
+    monkeypatch.setattr(house_pdf, "MAX_CMAP_BYTES", 100)
+    with pytest.raises(HouseParseError, match=r"its ToUnicode map has \d{3} bytes, more than the 100"):
+        parse_ptr_pdf(font_pdf(), ref_for("20036867"))
+
+
+@pytest.mark.parametrize(
+    "contents, form, problem",
+    [
+        (
+            [DRAW_PIXEL + b" " + b"[" * 17 + b"]" * 17],
+            None,
+            "nests arrays and dictionaries more than 16 deep",
+        ),
+        ([b"/X0 Do " + DRAW_PIXEL], b"[" * 17 + b"]" * 17, "nests arrays and dictionaries more than 16 deep"),
+        (  # 64 K numbers and 32 K operators on one page of an 858-byte file took 5.4 s
+            [DRAW_PIXEL + b" " + b"1 " * 65],
+            None,
+            "a content stream of the PDF leaves more than 64 operands waiting for an operator",
+        ),
+        ([DRAW_PIXEL + b" " + b"1 1 g " * 65], None, "leaves more than 64 operands waiting for an operator"),
+    ],
+)
+def test_content_is_interpreted_with_bounds_before_it_is_laid_out(monkeypatch, contents, form, problem):
+    """256 KiB of opening brackets on one page took 1.2 s and 96 MB; the PTRs nest 1 deep and hold 6."""
+    no_layout(monkeypatch)
+    with pytest.raises(HouseParseError, match=problem):
+        parse_ptr_pdf(build_pdf(contents, form=form), ref_for("9116421"))
+
+
+def test_content_within_the_bounds_is_read():
+    within = DRAW_PIXEL + b" " + b"[" * 16 + b"]" * 16 + b" " + b"1 " * 63
+    assert parse_ptr_pdf(build_pdf([within]), ref_for("9116421")).paper
 
 
 def xref_stream_pdf(

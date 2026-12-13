@@ -5,7 +5,7 @@
 // end of the axis and given in numbers below it.
 
 import { byId, fill, h, reconcile, setText } from "../dom.js";
-import { hours, int, isNum, pct } from "../format.js";
+import { DASH, decimal, hours, int, isNum, pct } from "../format.js";
 import { SOURCE_NAMES } from "./funnel.js";
 
 const LAG_SOURCES = ["form4", "house_ptr", "senate_ptr"];
@@ -14,7 +14,7 @@ const MIN_AXIS_DAYS = 45;
 const MAX_TICKS = 7;
 const STEPS = [5, 15, 30, 45, 90, 180, 365, 730, 1825, 3650, 18250, 36500];
 
-const days = (v) => (isNum(v) ? (Number.isInteger(v) ? int(v) : v.toFixed(1)) : "—");
+const days = (v) => (Number.isInteger(v) ? int(v) : decimal(v));
 
 /** One axis for every source: the days it spans and its tick step (never more than 7 ticks). */
 export function lagAxis(lags) {
@@ -67,7 +67,7 @@ function update(li, s, axis) {
   li.classList.toggle("is-empty", !lag);
   setText(li.querySelector(".lag-name"), SOURCE_NAMES[s.key] || s.key);
   setText(li.querySelector(".lag-n"), lag ? `${int(lag.n)} ${UNITS[s.key] || "rows"}` : "");
-  setText(li.querySelector(".lag-big"), lag ? days(lag.median) : "—");
+  setText(li.querySelector(".lag-big"), lag ? days(lag.median) : DASH);
   setText(li.querySelector(".lag-unit"), lag ? `${lag.median === 1 ? "day" : "days"}, median` : "no dated trades yet");
   const strip = li.querySelector(".lag-strip");
   const beyond = Boolean(lag && isNum(lag.max) && lag.max > axisMax);
@@ -148,7 +148,7 @@ function visibility(v) {
   if (dated && isNum(dated.n) && dated.n > 0) {
     const sameDay = (x) => (x === 0 ? "the same day" : `${days(x)} ${x === 1 ? "day" : "days"} later`);
     parts.push(
-      `${int(dated.n)} with a filing date only: ${isNum(dated.median_days) ? sameDay(dated.median_days) : "—"} at the median` +
+      `${int(dated.n)} with a filing date only: ${isNum(dated.median_days) ? sameDay(dated.median_days) : DASH} at the median` +
         (isNum(dated.max_days) && dated.max_days !== dated.median_days ? `, ${sameDay(dated.max_days)} at the longest.` : "."),
     );
   }
@@ -163,7 +163,7 @@ function axisTicks(axis, limit) {
     const isLimit = hasLimit && v === limit;
     // A plain tick right next to the limit's own label would overprint it.
     if (hasLimit && !isLimit && Math.abs(v - limit) < axis.step / 2) continue;
-    const label = isLimit ? `${v}-day limit` : v === axis.max ? `${int(v)} days` : int(v);
+    const label = isLimit ? `${int(v)}-day limit` : v === axis.max ? `${int(v)} days` : int(v);
     const tick = h("span", { class: `ax${isLimit ? " ax-limit" : ""}${v === axis.max ? " ax-end" : ""}` }, label);
     tick.style.left = at(v);
     ticks.push(tick);

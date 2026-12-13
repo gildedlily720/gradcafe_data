@@ -16,7 +16,7 @@ from insiderdesk.briefing import (
     plain,
     short_address,
 )
-from insiderdesk.models import DIR_SELL
+from insiderdesk.models import DIR_BUY, DIR_SELL
 from insiderdesk.scoring import load_rubric, score_signal
 from insiderdesk.scoring.evidence import ClusterMember, Evidence
 
@@ -87,6 +87,46 @@ def test_congress_brief_with_reference_price_and_sale():
     assert lines[0].startswith("**CONGRESS SELL · ACME**")
     assert "entry ref $100.00 close on 2026-12-03, last $104.50 (+4.5%)" in lines[2]
     assert lines[2].endswith("; option")
+
+
+@pytest.mark.parametrize(
+    ("direction", "tx_type", "kind", "title", "size_end"),
+    [
+        (DIR_SELL, "purchase", "put", "**CONGRESS BUY PUTS · ACME**", "; put option, a bet on a fall"),
+        (DIR_BUY, "sale_full", "put", "**CONGRESS SELL PUTS · ACME**", "; put option, a bet against a fall"),
+        (DIR_BUY, "purchase", "call", "**CONGRESS BUY CALLS · ACME**", "; call option"),
+        (DIR_SELL, "sale_partial", "call", "**CONGRESS SELL CALLS · ACME**", "; call option"),
+    ],
+)
+def test_congress_brief_says_what_was_done_with_an_option_not_only_its_side(
+    direction, tx_type, kind, title, size_end
+):
+    # A put bought takes the sell side of the stock; the brief still says it was bought.
+    signal = congress_signal(direction=direction, tx_type=tx_type, asset_type="option", option_kind=kind)
+    lines = build_brief(scored(signal)).split("\n")
+    assert lines[0].startswith(title)
+    assert lines[2].endswith(size_end)
+
+
+def test_a_record_without_a_transaction_type_is_read_from_its_direction_swapped_back_for_a_put():
+    signal = congress_signal(direction=DIR_SELL, asset_type="option", option_kind="put")
+    del signal.details["tx_type"]
+    assert build_brief(scored(signal)).split("\n")[0].startswith("**CONGRESS BUY PUTS · ACME**")
+
+
+def test_congress_brief_labels_a_row_the_house_marks_amended():
+    lines = build_brief(scored(congress_signal(filing_status="Amended"))).split("\n")
+    assert lines[3].endswith("| traded 2026-12-03, disclosed 2026-12-08 (row marked Amended) (5 days after)")
+
+
+def test_insider_brief_says_what_was_bought_when_it_is_not_plainly_the_common_stock():
+    titles = ["Common Stock", "Series A Preferred Stock"]
+    lines = build_brief(scored(insider_signal(security_titles=titles, equity_swap=True))).split("\n")
+    assert lines[2].endswith(
+        "(open market, code P); bought: Common Stock; Series A Preferred Stock; an equity swap was involved"
+    )
+    plain_common = build_brief(scored(insider_signal(security_titles=["Class A Common Stock"]))).split("\n")
+    assert plain_common[2].endswith("(open market, code P)")
 
 
 def test_congress_brief_repeats_impossible_dates_as_written_instead_of_a_lag():

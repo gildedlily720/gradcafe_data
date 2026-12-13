@@ -13,13 +13,14 @@ One pass
    search (EFTS) lists yesterday's and today's filings (Eastern dates) instead, for this pass only.
    The way that worked is kept under :data:`DISCOVERY_KEY`.
 2. **Read.** At most :data:`MAX_FILINGS_PER_RUN` filings that are not on file: first those never
-   tried (listed now, or waiting from an earlier pass), then the ERROR placeholders to read again;
-   each group newest first, with its originals before its amendments. The order is fixed before the
-   limit cuts, so an amendment never takes its original's place, and filings that keep failing do
-   not hold back the ones behind them. Each filing is fetched (the complete submission text file),
-   parsed, judged and stored; a kept purchase becomes a signal. Filings over the limit are
-   remembered under :data:`WAITING_KEY` and read in later passes: the feed is followed only until it
-   repeats itself, so it would not show them again.
+   tried (listed now, or waiting from an earlier pass), then the ERROR placeholders to read again,
+   those the host failed least often first; each group newest first, with its originals before its
+   amendments. The order is fixed before the limit cuts, so an amendment never takes its original's
+   place, and filings that keep failing do not hold back the others. Each filing is fetched (the
+   complete submission text file), parsed, judged and stored; a kept purchase becomes a signal.
+   Parsing and judging run in a worker thread, so a filing that takes long to read does not hold up
+   the other bots. Filings over the limit are remembered under :data:`WAITING_KEY` and read in later
+   passes: the feed is followed only until it repeats itself, so it would not show them again.
 3. **Amendments.** A purchase and the amendment that repeats it make one signal, whichever of the two
    is read first: a 4/A is checked against the issuer's stored purchases, an original against the
    purchases of the issuer's stored 4/As (rule g of :mod:`insiderdesk.form4_rules`), each under every
@@ -37,9 +38,10 @@ One pass
    under :data:`CONTEXT_KEY` and is loaded again in later passes for ``FORM4_CLUSTER_DAYS``. Earlier
    signals on the issuer are flagged for re-scoring.
 5. **Failures** of one filing never stop the pass. The filing is stored as an ERROR placeholder and
-   read again in later passes; after :data:`MAX_ATTEMPTS` failures that are the filing's own it is
-   stored as UNPARSED (``f4_unreadable``) and not asked for again. A failure of a filing that is
-   history is stored as history and stays out of the funnel.
+   read again in later passes. After :data:`MAX_ATTEMPTS` failures that are the filing's own, or
+   :data:`MAX_NETWORK_ATTEMPTS` failures of the host once it was accepted more than
+   :data:`NETWORK_GIVE_UP_DAYS` ago, it is stored as UNPARSED (``f4_unreadable``) and not asked for
+   again. A failure of a filing that is history is stored as history and stays out of the funnel.
 
 What is verified, and what is written from the published format
 ----------------------------------------------------------------
@@ -79,6 +81,7 @@ stored, logged, put in a note or raised; errors raised out of a pass carry no ch
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, time, timedelta
@@ -570,8 +573,10 @@ class Form4Watch(Bot):
 
     def _select(self, run: _Run, listed: list[FeedEntry]) -> list[FeedEntry]:
         """What this pass reads, at most :data:`MAX_FILINGS_PER_RUN`: the filings listed or waiting
-        that were never tried, then the ERROR placeholders, each group in :func:`_reading_order`. The
-        order is fixed before the limit cuts (step 2 of the module docstring)."""
+        that were never tried, then the ERROR placeholders, each group in :func:`_reading_order`, the
+        placeholders the host failed least often first. The order is fixed before the limit cuts (step
+        2 of the module docstring), and three placeholders that keep failing cannot keep the others
+        from being tried: each failure moves them back."""
         candidates: dict[str, FeedEntry] = {}
         for entry in [*listed, *run.waiting.values(), *self._placeholders()]:
             candidates.setdefault(entry.accession, entry)
@@ -579,8 +584,11 @@ class Form4Watch(Bot):
         on_file = self.store.known_filing_ids(SRC_FORM4, ids, include_errors=True)
         resolved = self.store.known_filing_ids(SRC_FORM4, ids)
         untried = _reading_order(e for e in candidates.values() if e.accession not in on_file)
-        retries = _reading_order(
-            e for e in candidates.values() if e.accession in on_file and e.accession not in resolved
+        retries = sorted(
+            _reading_order(
+                e for e in candidates.values() if e.accession in on_file and e.accession not in resolved
+            ),
+            key=lambda entry: run.network_attempts.get(entry.accession, 0),
         )
         fresh = untried + retries
         batch, run.queue = fresh[:MAX_FILINGS_PER_RUN], fresh[MAX_FILINGS_PER_RUN:]
@@ -628,7 +636,7 @@ class Form4Watch(Bot):
                 f"the listing of {entry.accession} names no filer, so its file cannot be located"
             )
         submission = await edgar.fetch_submission(self.http, entry.ciks[0], entry.accession)
-        doc = parse_form4(submission.xml)
+        doc = await asyncio.to_thread(parse_form4, submission.xml)
         stamp, precision = _published(entry, submission)
         amendment = "4/A" in (entry.form, submission.form_type, doc.document_type)
         history = context or self._is_history(stamp, precision, run.now)
@@ -649,7 +657,7 @@ class Form4Watch(Bot):
             issuer_tickers=await self._issuer_tickers(doc),
             amends=self._original_accession(doc) if amendment else None,
         )
-        evaluation = evaluate(doc, ctx, min_usd=float(self.settings.form4_min_usd))
+        evaluation = await asyncio.to_thread(evaluate, doc, ctx, min_usd=float(self.settings.form4_min_usd))
         if precision == DATE_ONLY:
             evaluation.filing.payload["published_precision"] = DATE_ONLY
             if evaluation.signal is not None:
@@ -827,11 +835,15 @@ class Form4Watch(Bot):
                 run.context_due.pop(cik, None)  # EDGAR has no such filer: nothing to come back for
             return
         drawn_up = run.done | set(run.pending) | {entry.accession for entry in run.queue}
-        others = [e for e in listed if e.accession not in drawn_up]
-        stored = self.store.known_filing_ids(SRC_FORM4, [e.accession for e in others])
-        fresh = [e for e in others if e.accession not in stored]
-        older = [e for e in fresh if self._is_history(*_published(e, None), run.now)]
-        news = [e for e in fresh if e not in older]
+        others: dict[str, FeedEntry] = {}
+        for entry in listed:
+            if entry.accession not in drawn_up:
+                others.setdefault(entry.accession, entry)
+        stored = self.store.known_filing_ids(SRC_FORM4, list(others))
+        fresh = [e for e in others.values() if e.accession not in stored]
+        history = {e.accession for e in fresh if self._is_history(*_published(e, None), run.now)}
+        news = [e for e in fresh if e.accession not in history]
+        older = [e for e in fresh if e.accession in history]
         news_now = news[:MAX_CONTEXT_PER_ISSUER]
         run.queue.extend(news[MAX_CONTEXT_PER_ISSUER:])  # they wait for the next pass, like listed filings
         older_now = older[: MAX_CONTEXT_PER_ISSUER - len(news_now)]

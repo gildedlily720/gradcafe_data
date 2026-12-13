@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .models import DIR_BUY, KIND_CONGRESS_TRADE, KIND_INSIDER_BUY, KIND_WHALE_CLUSTER
+from .models import KIND_CONGRESS_TRADE, KIND_INSIDER_BUY, KIND_WHALE_CLUSTER, ptr_trade
 from .timeutil import parse_iso, to_eastern
 
 MAX_LINE = 330
@@ -131,6 +131,13 @@ def brief_insider_buy(s: dict[str, Any]) -> list[str]:
     size = f"{usd(s.get('amount_usd'))} - {qty(s.get('quantity'))} sh @ {usd(s.get('entry_price'), cents=True)} avg (open market, code P)"
     if stake:
         size += f"; {stake}"
+    titles = [str(t) for t in d.get("security_titles") or [] if t]
+    if any("common" not in t.lower() for t in titles):
+        # Table I can carry preferred stock, units or notes: say what was bought rather than let
+        # the ticker suggest the common stock.
+        size += f"; bought: {esc('; '.join(titles))}"
+    if d.get("equity_swap"):
+        size += "; an equity swap was involved"
     lag = d.get("business_days_to_file")
     lag_txt = "" if lag is None else f" ({lag} business day{'s' if lag != 1 else ''} after)"
     return [
@@ -144,8 +151,12 @@ def brief_insider_buy(s: dict[str, Any]) -> list[str]:
 
 def brief_congress_trade(s: dict[str, Any]) -> list[str]:
     d = s.get("details") or {}
-    is_buy = s.get("direction") == DIR_BUY
-    verb = "BUY" if is_buy else "SELL"
+    # What the member did, as the report says it: a put bought is "BUY PUTS", although its
+    # direction (the side it takes on the stock) is a sell.
+    bought, instrument, bet = ptr_trade(d, s.get("direction"))
+    verb = "BUY" if bought else "SELL"
+    if instrument in ("call option", "put option"):
+        verb += f" {instrument.split()[0].upper()}S"
     who = esc(s["actor"])
     if s.get("actor_role"):
         who += f" ({esc(s['actor_role'])})"
@@ -163,8 +174,8 @@ def brief_congress_trade(s: dict[str, Any]) -> list[str]:
             size += f", last {usd(float(ref['last']), cents=True)} ({change:+.1f}%)"
     else:
         size += "; entry price not disclosed in PTRs"
-    if d.get("asset_type") == "option":
-        size += "; option"
+    if instrument.endswith("option"):
+        size += f"; {instrument}" + (f", {bet}" if bet else "")
     lag = d.get("lag_days")
     if d.get("date_problem"):
         # The report's own dates do not add up (a trade dated after the filing, say). The brief
@@ -177,6 +188,9 @@ def brief_congress_trade(s: dict[str, Any]) -> list[str]:
     filed = d.get("filing_date") or (s.get("published_at") or "")[:10] or "n/a"
     if d.get("amendment"):
         filed += " in an amended report"
+    elif d.get("filing_status"):
+        # The House prints "Amended" under a row without numbering an amendment: copied as printed.
+        filed += f" (row marked {esc(str(d['filing_status']))[:40]})"
     return [
         f"**CONGRESS {verb} · {esc(s['subject'])}** - {esc(s['subject_name'])} · score **{_score(s)}**/100",
         f"WHO: {who}",

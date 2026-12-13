@@ -269,7 +269,7 @@ DOCS: tuple[Doc, ...] = (
         },
         signatures=(("/s/ Travis Shrout, Attorney-in-Fact", "2022-12-14"),),
     ),
-    # A director's gift, a holding line held by his spouse, and an automatic RSU grant (Table II).
+    # A director's gift, a holding line held by the director's spouse, and an automatic RSU grant (Table II).
     Doc(
         "rust-sec-fetcher/AAPL_form4_levinson.xml.gz",
         doc_type="4", schema="X0508", period="2026-02-24",
@@ -608,7 +608,7 @@ DOCS: tuple[Doc, ...] = (
         accession="0001213900-26-110428",
         signatures=(("/s/ Jonathan Wolens, as attorney-in-fact", "2026-10-16"),),
     ),
-    # The chief executive buys American depositary shares through his company on two days, with the
+    # The chief executive buys American depositary shares through a company of their own on two days, with the
     # Rule 10b5-1 box ticked: plan purchases.
     Doc(
         "form4lens/0001493152-26-046736.txt",

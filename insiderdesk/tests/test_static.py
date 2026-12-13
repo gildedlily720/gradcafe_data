@@ -42,6 +42,24 @@ LEFTOVERS = re.compile(r"\bconsole\s*\.\s*(?:log|debug|info|trace|dir)\b|\bdebug
 JS_IMPORT = re.compile(r"""\bimport\s*(?:\(\s*|[^"'();]*?\bfrom\s*)?["']([^"']+)["']""", re.S)
 CSS_URL = re.compile(r"""url\(\s*["']?([^"')]+)["']?\s*\)|@import\s+["']([^"']+)["']""")
 ABSOLUTE_URL = re.compile(r"""(?:https?:)?//[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\s"'<>)]*""")
+# What is left of a script once its comments are gone (the lookbehind keeps "https://" whole).
+JS_COMMENT = re.compile(r"/\*.*?\*/|(?<![:\"'])//[^\n]*", re.S)
+# A sink spelled in pieces ("inner" + "HTML"), a policy that could let markup through, or the
+# Trusted Types API itself: no script needs any of them.
+SINK_PIECES = re.compile(r"HTML|srcdoc|createPolicy|trustedTypes")
+# Turning a number into text by hand: it can read "-5" or "$-5.95" (a hyphen for the minus sign) or
+# "NaN". format.js alone does it, with a dash for a missing value and a true minus sign (U+2212).
+HAND_FORMATTED = re.compile(
+    r"\.(?:toFixed|toPrecision|toLocaleString)\s*\(|\bIntl\s*\.\s*NumberFormat\b|\u2212"
+)
+PANELS = ("funnel", "bots", "tape", "signals", "briefs", "kills", "lag", "paper", "whales", "rubric")
+WAITING = "Waiting for the desk — nothing loaded yet."
+FILTERS = {"tape-source", "tape-q", "sig-kind", "sig-fate", "sig-history"}
+CSS_COLOUR = re.compile(r"--([a-z0-9-]+):\s*(#[0-9a-fA-F]{6})\s*;")
+# WCAG 2: text and the labels drawn inside fills need 4.5:1, graphic marks 3:1.
+TEXT_INKS = ("ink", "ink-2", "ink-3", "kept-ink", "attn-ink")
+MARKS = ("kept", "kept-dim", "killed", "attn", "track-edge")
+LABELS = (("ink", "kept-dim"), ("ink", "killed"), ("ink-on-fill", "kept"), ("ink-on-attn", "attn"))
 
 
 class _Page(HTMLParser):
@@ -126,6 +144,33 @@ def _references() -> dict[str, set[str]]:
     return refs
 
 
+def _theme_colours() -> dict[str, dict[str, str]]:
+    """The hex colour tokens of each theme block in tokens.css."""
+    css = (STATIC_DIR / "css" / "tokens.css").read_text(encoding="utf-8")
+
+    def block(selector: str) -> dict[str, str]:
+        start = css.index(selector + " {")
+        return dict(CSS_COLOUR.findall(css[start : css.index("}", start)]))
+
+    return {
+        "dark": block(":root"),
+        "light": block(':root[data-theme="light"]'),
+        "system light": block(':root:where(:not([data-theme="dark"]))'),
+    }
+
+
+def _contrast(first: str, second: str) -> float:
+    """The WCAG 2 contrast ratio of two #rrggbb colours."""
+
+    def luminance(colour: str) -> float:
+        channels = [int(colour[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    high, low = sorted((luminance(first), luminance(second)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
 @pytest.fixture
 def client(settings, store):
     return TestClient(create_app(settings, store))
@@ -196,6 +241,42 @@ def test_scripts_never_turn_strings_into_markup_or_code(name):
     assert not offenders, f"{name} appears in {offenders}"
 
 
+def test_no_script_spells_a_sink_in_pieces():
+    """Bracket notation hides a sink from the patterns above (el["inner" + "HTML"]). The page's
+    Trusted Types policy makes such a sink throw at run time; no script needs those words at all."""
+    offenders = [
+        f"{_url_of(js)}: {match.group(0)}"
+        for js in _files(".js")
+        for match in SINK_PIECES.finditer(JS_COMMENT.sub("", js.read_text(encoding="utf-8")))
+    ]
+    assert not offenders, f"sink pieces in {offenders}"
+
+
+def test_numbers_become_text_only_in_format_js():
+    offenders = [
+        f"{_url_of(js)}: {match.group(0)}"
+        for js in _files(".js")
+        if js.name != "format.js"
+        for match in HAND_FORMATTED.finditer(JS_COMMENT.sub("", js.read_text(encoding="utf-8")))
+    ]
+    assert not offenders, f"numbers formatted outside format.js: {offenders}"
+
+
+def test_the_page_requires_trusted_types_before_any_script_runs():
+    page = _page()
+    policies = [
+        (i, attrs["content"])
+        for i, (tag, attrs) in enumerate(page.tags)
+        if tag == "meta" and attrs.get("http-equiv", "").lower() == "content-security-policy"
+    ]
+    assert len(policies) == 1, "index.html carries one policy of its own, in a meta element"
+    at, policy = policies[0]
+    directives = {part.split()[0]: part.split()[1:] for part in policy.split(";") if part.strip()}
+    assert directives == {"require-trusted-types-for": ["'script'"], "trusted-types": ["'none'"]}
+    first_script = next(i for i, (tag, _) in enumerate(page.tags) if tag == "script")
+    assert at < first_script, "the policy must be in force before the first script loads"
+
+
 def test_no_debugging_leftovers_in_the_static_files():
     for path in _files(*TEXT_SUFFIXES):
         found = LEFTOVERS.findall(path.read_text(encoding="utf-8"))
@@ -243,3 +324,68 @@ def test_tables_name_their_header_cells_and_only_the_announcer_is_live():
             assert attrs.get("scope") in {"col", "row"}, f"<th> without a scope: {attrs}"
     live = [attrs.get("id") for tag, attrs in page.tags if "aria-live" in attrs]
     assert live == ["announcer"]
+
+
+def test_every_panel_says_it_is_waiting_until_the_desk_answers():
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    for panel in PANELS:
+        start = html.index(f'id="{panel}"')
+        section = html[start : html.index("</section>", start)]
+        note = f'<p class="pnote" id="{panel}-note">{WAITING}</p>'
+        assert note in section, f"#{panel} has no waiting note of its own"
+
+
+def test_filters_stay_disabled_until_their_panel_has_loaded():
+    controls = [
+        attrs
+        for tag, attrs in _page().tags
+        if attrs.get("id") in FILTERS or (tag == "input" and attrs.get("name") == "tape-verdict")
+    ]
+    assert len(controls) == len(FILTERS) + 4, "five filters and the four verdict buttons"
+    live = [attrs.get("id") or attrs.get("value") or "all" for attrs in controls if "disabled" not in attrs]
+    assert not live, f"filters live before anything loaded: {live}"
+
+
+def test_the_funnel_starts_drawn_as_empty():
+    stages = next(attrs for _, attrs in _page().tags if attrs.get("id") == "stages")
+    assert "is-empty" in stages.get("class", "").split()
+
+
+def test_skip_links_lead_past_the_masthead_and_the_tape():
+    page = _page()
+    ids = {attrs["id"] for _, attrs in page.tags if "id" in attrs}
+    skips = [
+        attrs.get("href", "") for tag, attrs in page.tags if tag == "a" and "skip" in attrs.get("class", "")
+    ]
+    assert skips == ["#funnel", "#tape", "#signals"]
+    assert all(href[1:] in ids for href in skips)
+    first = next(attrs for tag, attrs in page.tags if tag in {"a", "button", "input", "select"})
+    assert first.get("class") == "skip", "the skip links are the first stops on the page"
+
+
+def test_the_sample_banner_and_the_connection_notice_are_named_regions():
+    by_id = {attrs["id"]: (tag, attrs) for tag, attrs in _page().tags if "id" in attrs}
+    for key in ("sample-banner", "connbar"):
+        tag, attrs = by_id[key]
+        assert tag == "section" and attrs.get("aria-label"), f"#{key} is not a named region"
+        assert "hidden" in attrs, f"#{key} shows before the desk has said anything"
+
+
+def test_the_light_theme_is_the_same_whether_chosen_or_followed():
+    colours = _theme_colours()
+    assert colours["light"] == colours["system light"]
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_text_marks_and_labels_clear_wcag_contrast(theme):
+    colours = _theme_colours()[theme]
+    pairs = [(ink, surface, 4.5) for ink in TEXT_INKS for surface in ("panel", "panel-2")]
+    pairs += [(mark, surface, 3.0) for mark in MARKS for surface in ("panel", "panel-2", "track")]
+    pairs += [(ink, fill, 4.5) for ink, fill in LABELS]
+    low = [
+        f"--{fg} on --{bg}: {ratio:.2f} < {need}"
+        for fg, bg, need in pairs
+        for ratio in [_contrast(colours[fg], colours[bg])]
+        if ratio < need
+    ]
+    assert not low, f"{theme}: {low}"

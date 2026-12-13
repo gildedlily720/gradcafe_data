@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 import respx
@@ -405,3 +407,131 @@ def test_a_webhook_token_echoed_by_the_server_is_scrubbed(tmp_path):
     error = HTTPError(404, webhook, "Unknown Webhook TOKEN-abcdefghijklmnop")
     assert "TOKEN-abcdefghijklmnop" not in str(error)
     assert "<redacted>" in str(error)
+
+
+# --- redirects: one site only, identity per hop ------------------------------------------------------
+def _moved(status: int, location: str) -> httpx.Response:
+    return httpx.Response(status, headers={"Location": location})
+
+
+@respx.mock
+def test_a_redirect_off_sec_gov_is_refused_and_the_contact_never_leaves(settings: Settings):
+    respx.get("https://www.sec.gov/cgi-bin/browse-edgar").mock(
+        return_value=_moved(302, "https://cdn.example.net/feed.xml")
+    )
+    elsewhere = respx.get("https://cdn.example.net/feed.xml").mock(return_value=httpx.Response(200, text="x"))
+
+    async def go():
+        async with make(settings) as http:
+            with pytest.raises(
+                HTTPError,
+                match=r"redirect to https://cdn\.example\.net/feed\.xml is not followed: it leaves www\.sec\.gov",
+            ) as caught:
+                await http.get("https://www.sec.gov/cgi-bin/browse-edgar")
+            return caught.value
+
+    error = run(go())
+    assert error.status == 302 and not elsewhere.called
+    assert "ops@example.org" not in str(error)
+
+
+@respx.mock
+def test_redirects_inside_one_site_are_followed_and_each_hop_is_identified_by_its_host(settings: Settings):
+    respx.get("https://www.sec.gov/a").mock(return_value=_moved(301, "https://data.sec.gov/b"))
+    data = respx.get("https://data.sec.gov/b").mock(return_value=_moved(307, "/c"))
+    final = respx.get("https://data.sec.gov/c").mock(return_value=httpx.Response(200, text="done"))
+    respx.get("https://data-api.polymarket.com/v2/x").mock(return_value=_moved(308, "/v2/y"))
+    poly = respx.get("https://data-api.polymarket.com/v2/y").mock(return_value=httpx.Response(200, json=[]))
+
+    async def go():
+        async with make(settings) as http:
+            first = await http.get("https://www.sec.gov/a")
+            second = await http.get("https://data-api.polymarket.com/v2/x")
+            return first, second, http.total_requests
+
+    first, second, total = run(go())
+    assert (first.status, first.text, first.url) == (200, "done", "https://data.sec.gov/c")
+    assert second.status == 200 and total == 5  # every hop is a request of its own
+    assert data.calls[0].request.headers["User-Agent"] == SEC_CONTACT
+    assert final.calls[0].request.headers["User-Agent"] == SEC_CONTACT
+    assert poly.calls[0].request.headers["User-Agent"] == settings.user_agent
+
+
+@pytest.mark.parametrize(
+    ("method", "status", "location", "refusal"),
+    [
+        ("GET", 302, "http://data-api.polymarket.com/v2/y", "it drops https"),
+        ("POST", 302, "https://data-api.polymarket.com/v2/y", "it would turn the POST into a GET"),
+        ("POST", 303, "https://data-api.polymarket.com/v2/y", "it would turn the POST into a GET"),
+        ("GET", 302, "https://polymarket.com.example.org/v2/y", "it leaves data-api.polymarket.com"),
+        ("GET", 302, "https://gamma-api.polymarket.com/v2/y", "it leaves data-api.polymarket.com"),
+    ],
+)
+@respx.mock
+def test_a_redirect_that_changes_the_request_is_refused(
+    settings: Settings, method, status, location, refusal
+):
+    respx.route(method=method, url="https://data-api.polymarket.com/v2/x").mock(
+        return_value=_moved(status, location)
+    )
+    target = respx.route(url__regex=r".*/v2/y$").mock(return_value=httpx.Response(200, json=[]))
+
+    async def go():
+        async with make(settings) as http:
+            with pytest.raises(HTTPError, match=refusal):
+                await http.request(method, "https://data-api.polymarket.com/v2/x", json_body={"a": 1})
+
+    run(go())
+    assert not target.called
+
+
+@respx.mock
+def test_a_post_moved_with_307_is_sent_again_with_its_body_and_discords_two_names_are_one_site(
+    settings: Settings,
+):
+    old = "https://discordapp.com/api/webhooks/1/abc"
+    respx.post(old).mock(return_value=_moved(307, "https://discord.com/api/webhooks/1/abc"))
+    new = respx.post("https://discord.com/api/webhooks/1/abc").mock(return_value=httpx.Response(204))
+
+    async def go():
+        async with make(settings) as http:
+            return await http.post(old, json_body={"content": "hello"})
+
+    assert run(go()).status == 204
+    sent = new.calls[0].request
+    assert (sent.method, json.loads(sent.content)) == ("POST", {"content": "hello"})
+
+
+@respx.mock
+def test_a_sixth_redirect_is_refused_and_follow_redirects_false_returns_the_redirect(settings: Settings):
+    for i in range(7):
+        respx.get(f"https://data-api.polymarket.com/r{i}").mock(
+            return_value=_moved(302, f"https://data-api.polymarket.com/r{i + 1}")
+        )
+
+    async def go():
+        async with make(settings) as http:
+            with pytest.raises(HTTPError, match="it is redirect number 6"):
+                await http.get("https://data-api.polymarket.com/r0")
+            return await http.get("https://data-api.polymarket.com/r0", follow_redirects=False)
+
+    kept = run(go())
+    assert kept.status == 302 and kept.headers["Location"] == "https://data-api.polymarket.com/r1"
+
+
+@pytest.mark.parametrize("offset", [0, 150, 190, 199, 470, 495, 499])
+@respx.mock
+def test_the_sec_contact_echoed_in_an_error_never_reaches_the_message_or_the_body(settings: Settings, offset):
+    """Wherever the echo falls, also across the 200- and 500-character cuts, no piece of it survives."""
+    text = "x" * offset + f"blocked: {SEC_CONTACT} " + "y" * 600
+    respx.get("https://www.sec.gov/z").mock(return_value=httpx.Response(404, text=text))
+
+    async def go():
+        async with make(settings) as http:
+            with pytest.raises(HTTPError) as caught:
+                await http.get("https://www.sec.gov/z")
+            return caught.value
+
+    error = run(go())
+    for leaked in ("ops@example", "ops@", "@example.org", "Test Operator ops"):
+        assert leaked not in str(error) and leaked not in error.body

@@ -91,7 +91,7 @@ def insider_cluster(
     Eligible rows are code-P acquisitions that were either kept or killed only for being under the
     dollar threshold: a smaller co-buyer still counts toward a cluster, a 10b5-1 or offering
     purchase does not. Two reporting owners that disclose the *same* purchase (identical date,
-    share count and price - a director and the fund he controls, joint filers) count once.
+    share count and price - a director and a fund the director controls, joint filers) count once.
     The signal's own insider is always a member, whatever its size.
     """
     since, until = _window(event_date, window_days)

@@ -239,9 +239,9 @@ class MemberMatch:
 
     All five fields are part of the contract with CONGRESS RADAR (``bots/congress.py``): it stores
     ``status``, ``how``, ``rules`` and ``provisional`` with the filing, uses ``member`` for every
-    status but ``unknown`` and ``ambiguous``, and holds a report whose answer is ``provisional``
-    open (asking again while the roster changes, for up to five days) instead of recording its
-    rows as "not a member"."""
+    status but ``unknown`` and ``ambiguous``, and holds a report whose answer is ``unknown``,
+    ``ambiguous`` or ``provisional`` open, asking again each time the roster is refreshed and for
+    as long as the answer stays undecided, instead of recording its rows as "not a member"."""
 
     status: str  # one of MATCH_STATUSES
     member: Member | None  # set for MATCH_SITTING and MATCH_FORMER
@@ -369,7 +369,7 @@ _NICKNAMES: tuple[frozenset[str], ...] = tuple(
 # entry rests on an official record that prints the name for that legislator's own seat, and a
 # match that needed one is labelled RULE_ALIAS.
 _GIVEN_ALIASES: dict[str, frozenset[str]] = {
-    # Jake Ellzey (TX-6): the Clerk's 2025 disclosure index prints his TX06 filings as
+    # Jake Ellzey (TX-6): the Clerk's 2025 disclosure index prints the TX06 filings as
     # "Hon. Ellzey, John Kevin, Sr" (tests/fixtures/house/index/2025FD.zip, documents 10075218
     # and 30026875); the data set publishes the first name "Jake".
     "E000071": frozenset({"john"}),
@@ -581,7 +581,9 @@ def slim_legislator(record: Any) -> Any:
     ident, name = record.get("id"), record.get("name")
     slim: dict[str, Any] = {
         "id": {"bioguide": ident.get("bioguide")} if isinstance(ident, Mapping) else ident,
-        "name": {key: name[key] for key in _NAME_KEYS if name.get(key)} if isinstance(name, Mapping) else name,
+        "name": {key: name[key] for key in _NAME_KEYS if name.get(key)}
+        if isinstance(name, Mapping)
+        else name,
         "terms": _slim_parts(record.get("terms"), _TERM_KEYS, keep_falsy=True),
     }
     others = _slim_parts(record.get("other_names"), ("first", "middle", "last"), drop_empty=True)
@@ -1425,7 +1427,7 @@ class Roster:
 
     def _seat_rivals(self, seat: tuple[str, int], fit: _Fit, filer: _Filer) -> list[_Fit]:
         """Other legislators who held ``seat`` at any time and fit the report at least as well as
-        its holder on the filing date: a parent and a child, or a widow succeeding her husband,
+        its holder on the filing date: a parent and a child, or a spouse succeeding a late spouse,
         can share a seat and a surname, and a former member files reports after leaving."""
         rivals: list[_Fit] = []
         for person, _term in self._by_seat.get(seat, ()):
@@ -1551,6 +1553,11 @@ class Roster:
         seats that cover the sector the answer is: specific before broad, chair or ranking
         member before plain member, a subcommittee before its own full committee, then the
         order of the roster. Which committee covers what is the map's judgement, not computed.
+
+        ``chair_or_ranking`` and ``title`` are those of the chosen seat. A chair or ranking member
+        of a subcommittee the map does not list is not counted as one, because the map does not say
+        what that subcommittee covers; when the chosen seat is in the same committee and carries no
+        such title, ``why`` names the uncounted title.
         """
         label = SECTORS.get(sector or "", sector or "")
         answer: dict[str, Any] = {
@@ -1600,6 +1607,20 @@ class Roster:
             )
             return answer
         _order, seat, entry, why = min(found, key=lambda item: item[0])
+        if not _chair_or_ranking(seat.title):
+            # A chair or ranking title on a subcommittee the map does not list is not counted (the
+            # map does not say what that subcommittee covers), but the answer names it.
+            family = seat.parent or seat.code
+            for other in member.seats:
+                if (
+                    other.parent == family
+                    and _chair_or_ranking(other.title)
+                    and committee_map.get(other.code) is None
+                ):
+                    why += (
+                        f" {member.name} is also {other.title} of {other.name}, which this map does not list, "
+                        "so that title is not counted."
+                    )
         answer.update(
             level=entry.level,
             committee=seat.code,

@@ -71,9 +71,11 @@ class Bot(ABC):
 
 `run_once` counts each newly scanned filing with `RunStats.count(filing)`, sets `stats.signals` to
 the number of new signals, and puts a short human note in `stats.note`. A failure of one item is
-recorded as an `error` filing plus `stats.errors += 1`; the pass continues. Raise
-`http.ConfigurationError` when a required setting is missing and `http.HostBlocked` propagates on
-its own when a host is cooling down: the engine handles both.
+recorded as an `error` filing plus `stats.errors += 1`; the pass continues. A failure of an item
+that is history (`is_backfill`) may be stored as history instead: it then stays out of
+`stats.errors`, as it stays out of the funnel. Raise `http.ConfigurationError` when a required
+setting is missing and `http.HostBlocked` propagates on its own when a host is cooling down: the
+engine handles both.
 
 Use `self.ctx.now()` for the current time (tests pin the clock).
 
@@ -93,14 +95,14 @@ One signal per Form 4 that contains at least one kept open-market purchase.
 | Field | Value |
 | --- | --- |
 | `key`* | accession number, `0001234567-26-000123` (for an amendment: the amendment's own accession) |
-| `subject`* | issuer ticker, upper case; `CIK<10 digits>` when the issuer has no trading symbol |
+| `subject`* | issuer ticker, upper case. When the filing gives no trading symbol and EDGAR lists exactly one ticker for the issuer, that ticker; `CIK<10 digits>` when there is none to use |
 | `subject_name`* | issuer name |
-| `actor`* | reporting owner name (first owner; `"A and 2 others"` style when several) |
+| `actor`* | name of the lead owner, the owner whose role decides `role_class` and who comes first in `details.owners` (`"A and 2 others"` style when several) |
 | `actor_role` | human title: the officer title when there is one, else `Director`, `10% Owner`, ... |
 | `direction`* | `buy` |
 | `amount_usd`* | sum of shares x price over the kept purchase rows |
 | `quantity`* | sum of shares over the kept purchase rows |
-| `entry_price`* | volume-weighted average price of the kept rows |
+| `entry_price`* | volume-weighted average price of the kept rows (when they are rows of different securities, say common and preferred stock, it mixes their prices: see `details.security_titles`) |
 | `event_time`* | date of the last kept purchase, `YYYY-MM-DD` |
 | `published_at`* | EDGAR acceptance time, UTC ISO |
 | `official_url`* | the filing index page on www.sec.gov |
@@ -114,11 +116,15 @@ kept purchase rows), `first_tx_date`*, `last_tx_date`*, `shares_after` (shares o
 kept row, same ownership line), `holding_increase_pct` (purchased shares as a percentage of the
 holding before them; `None` when unknown), `new_position`* (nothing was held before the purchases),
 `business_days_to_file`* (from the last kept purchase to the filing date), `late`* (`True` when
-that exceeds 2, `None` when unknown), `footnote_flags`* (list drawn from `offering_hint`,
-`plan_hint`, `price_range`, `indirect`), `sic`, `sector`, `amends` (accession of the original, for
-a `4/A`).
+that exceeds 2, `None` when unknown; computed from the dates, while the filer's own timeliness
+mark, `E` or `L`, is read but not used), `footnote_flags`* (list drawn from `offering_hint`,
+`plan_hint`, `price_range`, `indirect`), `sic`, `sector`, `security_titles`* (the titles of the
+kept rows' securities as filed: Table I can carry preferred stock, units or notes as well as common
+stock), `equity_swap`* (`True` when a kept row says an equity swap was involved), `amends` (for a
+`4/A`: the accession of the original when exactly one matching Form 4 is on file, else `None`).
 
-Row dispositions (kill reason codes are in `models.KILL_REASONS`):
+Row dispositions (kill reason codes are in `models.KILL_REASONS`), in the order the rules apply;
+the first that fires decides:
 
 | Row | Result |
 | --- | --- |
@@ -132,17 +138,31 @@ Row dispositions (kill reason codes are in `models.KILL_REASONS`):
 | code `P` with acquired/disposed = `D` | `f4_disposition` |
 | code `P`, filing or row marked as made under a Rule 10b5-1 plan | `f4_plan_10b5_1` |
 | code `P`, footnotes state it was bought in an offering, private placement, DRIP or employee plan | `f4_not_open_market` |
+| code `P` in an issuer with no trading symbol in the filing and no ticker listed by EDGAR, unless the footnotes or remarks say it was bought in the open market | `f4_not_open_market` |
 | code `P` with no usable share count or price (price 0 or missing) | `f4_no_price` |
+| code `P` already stored from the other half of an amendment pair: a `4/A` repeating its original (same owner, date, shares, price), or an original whose `4/A` was stored first | `f4_amendment_duplicate` |
 | code `P`, valid, but the filing's valid purchases total less than `FORM4_MIN_USD` | `f4_below_threshold` |
 | code `P`, valid, total at or above the threshold | **kept** |
 | filing with no transaction rows at all | filing-level `f4_no_transactions` |
-| a `4/A` whose purchases repeat (same owner, date, shares, price) ones already stored | `f4_amendment_duplicate` |
+
+A filing with a kept row is kept. Otherwise its reason is the one most of its rows share; a tie goes
+to the reason that explains what happened to a purchase (`f4_below_threshold`, `f4_plan_10b5_1`,
+`f4_not_open_market`, `f4_no_price`, `f4_amendment_duplicate`, `f4_disposition`, in that order),
+then to the earliest row's. A filing that cannot be read, or whose host still fails after repeated
+attempts once it is days old, is stored as `unparsed` with `f4_unreadable`.
+
+A purchase of a security other than common stock in Table I (preferred stock, units, notes) is
+kept like any other purchase and alerts under the issuer's ticker; `details.security_titles` and
+`details.equity_swap` say what was bought, and the brief repeats them.
 
 Every Form 4 row is stored as a `Transaction` with `tx_code` = the SEC code, `direction` (`buy` for
 acquisitions with code P, `sell` for S, else `other`), `actor` / `actor_id` (owner name / owner
 CIK), `actor_role`, `ticker`, `asset_name` (security title), `tx_date`, `shares`, `price`, `value`
 (shares x price when both exist), `owner` (`D` or `I`), and `details["issuer_cik"]`.
 Cluster evidence counts code-P buy rows that are kept **or** killed only as `f4_below_threshold`.
+A filing with such a row makes the bot read the issuer's other Form 4s of the cluster window once:
+those accepted within `ALERT_MAX_AGE_HOURS` are news (in the funnel, able to alert); older ones are
+context (`is_backfill`: outside the funnel, never alerted).
 
 ### `congress_trade` (CONGRESS RADAR)
 
@@ -155,7 +175,7 @@ One signal per kept PTR row.
 | `subject_name`* | asset name as reported (trimmed of the ticker and type suffix) |
 | `actor`* | member name |
 | `actor_role`* | `Rep. CA-11 (D)` / `Sen. GA (R)` |
-| `direction`* | `buy` or `sell` |
+| `direction`* | `buy` or `sell`: the side the trade takes on the stock. A purchase of stock or of a call, or the sale of a put, is `buy`; a sale of stock or of a call, or the purchase of a put, is `sell` (a judgement: a put bought is a bet that the stock falls) |
 | `amount_min`*, `amount_max` | the disclosed range (`amount_max` `None` = open-ended) |
 | `event_time`* | transaction date |
 | `published_at`* | the chamber's own filing stamp, UTC ISO (House e-filings: the report's `Last-Modified`, which is the filing instant; otherwise the filing date at 00:00 Eastern) |
@@ -173,24 +193,47 @@ staleness rule a day of slack), `visible_at` (UTC ISO, optional: when the report
 in the chamber's public list, as seen between two consecutive polls. The House Clerk's lists are
 refreshed in batches, so a report can become visible days after its filing stamp; when
 `visible_at` is present the staleness rule counts age from it instead of `published_at`),
-`amendment` (number, when the report is an amendment),
-`ref_price` (`{date, close, last, source}`, optional context from the price helper).
+`amendment` (number, when the report is an amendment), `filing_status` (the House prints
+`Amended` under a row of a report it numbers as no amendment; the word is copied and no number is
+invented), `option_kind` (`call` or `put` for an option row; a kept option row always has one),
+`history_why` (why a kept row is history and never alerted, for example an amendment's row that
+restates a report not on file), `ticker_from` (where the ticker came from when the report's ticker
+field is empty), `ref_price` (`{date, close, last, source}`, optional context from the price
+helper).
 
-Row dispositions: `ptr_non_equity_asset`, `ptr_fund_or_etf`, `ptr_exchange`,
+Row dispositions: `ptr_non_equity_asset` (the report types the asset as neither a stock nor an
+option: bonds, Treasuries, private companies, crypto, and funds the report types as funds, such as
+the House codes `EF`, `MF`, `HE` and `HN`), `ptr_fund_or_etf` (typed as a stock or an option, but a
+fund: by its name or ticker, the issuer's SEC industry code or registered name, or the price
+data's instrument type; the Senate reports read while building this typed ETFs and a mutual fund
+as `Stock`), `ptr_exchange`,
 `ptr_below_min_amount` (range tops out below `CONGRESS_MIN_USD`), `ptr_no_ticker`,
 `ptr_not_member` (the filer was not a member of Congress on the transaction date: the roster
 decides, per row, so a departed member's report about trades made while in office still counts),
-`ptr_amendment_duplicate`, `ptr_unreadable_row` (the row's transaction type, date or amount could
-not be read, or contradict each other; it is counted and linked, never guessed); filing level:
-`ptr_paper_unparsed` (disposition `unparsed`), `ptr_no_transactions`.
+`ptr_amendment_duplicate` (an amendment and the report it amends tell of the same trade, repeated
+or corrected: the copy read second gives way, and what an amendment changes is kept in
+`differs`), `ptr_unreadable_row` (the row's transaction type, date or amount could not be read, or
+contradict each other, or an option row does not say call or put; it is counted and linked, never
+guessed); filing level: `ptr_paper_unparsed` (disposition `unparsed`), `ptr_no_transactions`.
 
 Row rules are applied in this order and the first that fires decides: not a member, unreadable
 row, exchange, non-equity asset, fund or ETF, no ticker, below the minimum amount, amendment
-duplicate; otherwise the row is kept.
+duplicate; otherwise the row is kept. The fund rule fires again on what is learnt later: the
+issuer's SEC reference data once the ticker is known, and the price data for a row about to be
+kept.
+
+A report whose filer the roster cannot place (unknown, ambiguous, or listed as serving without a
+published term covering the filing date), or that was filed too long after the roster was last
+confirmed, is not judged and never recorded as "not a member": it is stored as an `error`
+placeholder whose payload says what it waits for (`waiting_for`), and read again whenever the
+roster changes, for as long as the chamber lists it.
 
 `Transaction` rows: `tx_code` = `purchase` / `sale_full` / `sale_partial` / `exchange`,
-`actor_id` = bioguide id, `actor_role` as above, `amount_min` / `amount_max`, `owner`, and
-`details` carrying at least `bioguide` and `committee_match` (the overlap evidence reads it).
+`direction` as above, `actor_id` = bioguide id, `actor_role` as above, `amount_min` /
+`amount_max`, `owner`, and `details` carrying at least `bioguide` and `committee_match` (the
+overlap evidence reads it), plus, when they apply, `option_kind`, `fund_why`, `date_problem`,
+`duplicate_of` and `differs` (the report a duplicate repeats, and what an amendment changes),
+`history_why`, `unreadable_why`, `ticker_from` and `ticker_why`.
 
 Source modules implement `sources.ptr.PtrSource` and return `ReportRef` / `PtrReport` / `PtrRow`.
 The bot isolates sources from one another: a refusal by one chamber's site must not stop the other.
@@ -286,6 +329,13 @@ Fill dispositions (`whale_trades.disposition` / `kill_reason`), exactly one per 
 | a buy of a cluster rejected because its market is a recurring intraday market or ends within one window | `killed` / `pm_excluded_market` |
 | a fill the chain contradicts | `error` |
 
+A row of the feed that cannot be read at all (a field the schema of 2026-12-13 does not have, a
+malformed value, another wallet's row, an outcome that cannot be determined) is not a fill and is
+not stored as one: nothing in it can be trusted. It is recorded once, by a stable key, in
+`unreadable_rows` with the reason the parser gave, and the funnel counts it as scanned and
+`unparsed` (`pm_unreadable_row`), so that a change of format shows up as unreadable rows rather
+than as a feed that has gone quiet. `insiderdesk doctor` totals them by reason.
+
 ## CONVERGENCE and BRIEF
 
 `scoring/score.py` holds one pure function per signal kind; `data/scoring.yaml` holds every weight.
@@ -297,8 +347,8 @@ brief, the terminal and `insiderdesk explain <id>`. A signal ends as `killed`
 ## Storage
 
 `store.py` owns the schema. Bots use the typed methods (`save_filing`, `known_filing_ids`,
-`kept_rows`, `upsert_signal`, `mark_rescore`, `save_whale_trades`, `put_entities`,
-`replace_members`, `kv_get` / `kv_set`, ...). The key-value table holds cursors and the Senate
+`kept_rows`, `upsert_signal`, `mark_rescore`, `save_whale_trades`, `save_unreadable_rows`,
+`put_entities`, `replace_members`, `kv_get` / `kv_set`, ...). The key-value table holds cursors and the Senate
 session; it is never exposed by the API.
 
 ## Tests

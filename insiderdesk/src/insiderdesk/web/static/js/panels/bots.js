@@ -3,7 +3,7 @@
 // under Settings, and totals for the chosen window.
 
 import { byId, fill, h, reconcile, setAttr, setText } from "../dom.js";
-import { DASH, ago, duration, etParts, etStamp, every, humanize, int, interval, isNum, isText, nextRun, parseTs, usd } from "../format.js";
+import { DASH, ago, duration, etParts, etStamp, every, humanize, int, interval, isNum, isText, nextRun, parseTs, price, usd } from "../format.js";
 
 /** What each RunStats field means for each kind of bot. */
 const TOTALS = {
@@ -29,7 +29,6 @@ const TOTALS = {
 
 const PERIODS = { all: "all-time", month: "past month", week: "past week", day: "past day" };
 const days = (v) => (isNum(v) ? `${int(v)} ${v === 1 ? "day" : "days"}` : DASH);
-const cents = (v) => (isNum(v) ? `$${v.toFixed(2)}` : DASH);
 const unit = (word) => (v) => (isNum(v) ? `${int(v)} ${word}` : DASH);
 
 /** Every setting a bot reports, in words with its unit. Keys missing here are shown humanized. */
@@ -45,7 +44,7 @@ const SETTINGS = {
   discovery: ["Discovery", (v) => v],
   period: ["Profit board", (v) => PERIODS[v] || v],
   top_n: ["Wallets taken from the board", int],
-  min_profit_ratio: ["Profit per share traded, at least", cents],
+  min_profit_ratio: ["Profit per share traded, at least", price],
   active_days: ["Traded within the last", days],
   window_seconds: ["A cluster forms within", interval],
   min_wallets: ["Wallets in a cluster, at least", int],
@@ -238,7 +237,8 @@ function update(li, bot, overview, ctx) {
     for (const [key, label] of TOTALS[kind]) {
       parts.push(h("span", { class: "tot" }, h("b", null, int(totals[key])), ` ${label}`));
     }
-    const joined = parts.flatMap((part, i) => (i ? [h("span", { class: "tot-sep", "aria-hidden": "true" }, " · "), part] : [part]));
+    // A real separator, read and copied with the numbers so they never run together.
+    const joined = parts.flatMap((part, i) => (i ? [h("span", { class: "tot-sep" }, " · "), part] : [part]));
     fill(totalsEl, h("span", { class: "k" }, "In this window"), " ", ...joined);
     totalsEl.hidden = false;
   } else {
