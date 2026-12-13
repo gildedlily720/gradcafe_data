@@ -94,8 +94,8 @@ congress_trade:
     joint: 2
     spouse: 0
     child: 0
-  option: 5                     # an option position rather than stock (purchases only)
-  insider_overlap: 10           # an insider at the issuer bought on the open market within 30 days (purchases only)
+  option: 5                     # a call option bought: a leveraged bet on a rise (not a put, not an option sold)
+  insider_overlap: 10           # an insider at the issuer bought on the open market within 30 days (buy side only: a purchase, or a put sold)
 
 # ------------------------------------------------------------------------------------------------
 # WHALE TRACKER: at least WHALE_MIN_WALLETS of the tracked wallets bought the same outcome of the
@@ -124,3 +124,4 @@ whale_cluster:
   opposing: {per_wallet: -8, floor: -20}       # tracked wallets selling this outcome / buying the other side
   thin_market: {below_liquidity_usd: 10000, points: -10}
   dissolved: {points: -100}                    # wallets sold out again: fewer net buyers left than a cluster needs
+  contradicted_on_chain: {points: -100}        # the chain contradicts fills of a cluster emitted unconfirmed

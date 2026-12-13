@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from factories import ISSUER_CIK, congress_signal, form4_filing, house_filing, insider_signal
-from insiderdesk.models import DIR_BUY, KILLED
+from insiderdesk.models import DIR_BUY, DIR_SELL, KILLED
 from insiderdesk.scoring.evidence import congress_members, gather, insider_cluster
 
 
@@ -164,6 +164,23 @@ def test_gather_for_a_congress_trade_finds_members_and_insider_overlap(store, se
     sale_id, _ = store.upsert_signal(congress_signal(doc_id="20039007", direction="sell"))
     sale = gather(store.get_signal(sale_id), store, settings)
     assert [m.name for m in sale.cluster] == ["Hon. Seller"] and sale.overlap == []
+
+
+def test_gather_says_when_a_congress_cluster_includes_a_put(store, settings):
+    store.save_filing(
+        house_filing(doc_id="20039007", member="Hon. Seller", bioguide="S000904", tx_code="sale_full")
+    )
+    put = house_filing(doc_id="20039008", member="Hon. Luis Ortega", bioguide="O000902")
+    put.transactions[0].direction = DIR_SELL  # a put bought takes the sell side of the stock
+    put.transactions[0].details["option_kind"] = "put"
+    store.save_filing(put)
+    store.save_filing(house_filing())
+    sale_id, _ = store.upsert_signal(congress_signal(doc_id="20039007", direction=DIR_SELL))
+    sale = gather(store.get_signal(sale_id), store, settings)
+    assert {m.name for m in sale.cluster} == {"Hon. Seller", "Hon. Luis Ortega"} and sale.cluster_has_puts
+    buy_id, _ = store.upsert_signal(congress_signal())
+    buy = gather(store.get_signal(buy_id), store, settings)
+    assert [m.name for m in buy.cluster] == ["Hon. Dana Whitfield"] and not buy.cluster_has_puts
 
 
 def test_gather_for_a_whale_cluster_needs_no_store_evidence(store, settings):

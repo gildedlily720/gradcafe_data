@@ -229,7 +229,7 @@ function update(tr, item, today, ctx) {
   setText(button, candidateName(item));
   const label = `${item.kind_label || "Signal"} ${candidateName(item)}: open the full reasoning`;
   setAttr(button, "aria-label", label);
-  const sub = [item.kind_label, item.kind === "insider_buy" ? "" : item.direction, item.kind === "whale_cluster" ? "" : item.subject_name].filter(isText);
+  const sub = [item.kind_label, item.kind === "insider_buy" ? "" : isText(item.trade) ? item.trade : item.direction, item.kind === "whale_cluster" ? "" : item.subject_name].filter(isText);
   if (item.is_backfill === true) sub.push("history");
   setText(cells[3].lastChild, sub.join(" · "));
 

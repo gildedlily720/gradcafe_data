@@ -15,6 +15,7 @@ from ..models import (
     KIND_WHALE_CLUSTER,
     Score,
     ScoreComponent,
+    ptr_trade,
 )
 from .evidence import Evidence
 from .rubric import Rubric
@@ -207,13 +208,16 @@ def score_insider_buy(signal: dict[str, Any], evidence: Evidence, rubric: Rubric
 def score_congress_trade(signal: dict[str, Any], evidence: Evidence, rubric: Rubric) -> Score:
     r = rubric.congress_trade
     d = signal.get("details") or {}
+    # ``direction`` is the side the trade takes on the stock (a put bought is a sell); the words
+    # say what the member actually did.
     is_buy = signal.get("direction") == DIR_BUY
-    verb = "purchase" if is_buy else "sale"
+    bought, instrument, bet = ptr_trade(d, signal.get("direction"))
+    act = ("purchase" if bought else "sale") + (f" ({bet})" if bet else "")
     out: list[ScoreComponent] = [
         ScoreComponent(
             "base",
             float(r["base"].get("buy" if is_buy else "sell", 0)),
-            f"stock/option {verb} by a member of Congress, from the official report",
+            f"{instrument} {act} by a member of Congress, from the official report",
         )
     ]
 
@@ -261,14 +265,13 @@ def score_congress_trade(signal: dict[str, Any], evidence: Evidence, rubric: Rub
     n = evidence.cluster_size
     tier = _tier_min(r["cluster"], n)
     if tier:
-        direction = "bought" if is_buy else "sold"
-        out.append(
-            ScoreComponent(
-                "cluster",
-                float(tier["points"]),
-                f"{n} members {direction} within {evidence.cluster_window_days} days: {_names(evidence.cluster)}",
-            )
-        )
+        days, names = evidence.cluster_window_days, _names(evidence.cluster)
+        if evidence.cluster_has_puts:
+            side = "a purchase, or a put sold" if is_buy else "a sale, or a put bought"
+            what = f"{n} members on the same side within {days} days ({side}): {names}"
+        else:
+            what = f"{n} members {'bought' if is_buy else 'sold'} within {days} days: {names}"
+        out.append(ScoreComponent("cluster", float(tier["points"]), what))
 
     lag = d.get("lag_days")
     if lag is not None:
@@ -289,8 +292,12 @@ def score_congress_trade(signal: dict[str, Any], evidence: Evidence, rubric: Rub
     if owner in r["owner"]:
         out.append(ScoreComponent("owner", float(r["owner"][owner]), f"owner: {owner}"))
 
-    if is_buy and d.get("asset_type") == "option":
-        out.append(ScoreComponent("option", float(r.get("option", 0)), "option position (leveraged)"))
+    if bought and instrument == "call option":
+        out.append(
+            ScoreComponent(
+                "option", float(r.get("option", 0)), "call option bought (a leveraged bet on a rise)"
+            )
+        )
 
     if is_buy and evidence.overlap:
         who = _names(evidence.overlap, show=lambda m: f"{m.name} {money(m.usd)}")
@@ -440,6 +447,19 @@ def score_whale_cluster(signal: dict[str, Any], evidence: Evidence, rubric: Rubr
                 "dissolved",
                 float(dissolved["points"]),
                 f"only {n} wallet(s) are still net buyers; a cluster needs {int(needed)}",
+            )
+        )
+
+    # The chain contradicted the fills after the signal was emitted unconfirmed. WHALE TRACKER keeps
+    # the facts the signal was emitted with and records onchain_verified=false; the signal can never
+    # be briefed (one already briefed keeps its alert, with this score on record).
+    contradicted = r.get("contradicted_on_chain") or {}
+    if contradicted and d.get("onchain_verified") is False:
+        out.append(
+            ScoreComponent(
+                "contradicted_on_chain",
+                float(contradicted["points"]),
+                "the Polygon chain contradicts the fills this cluster was built from",
             )
         )
     return _finish(out, rubric)

@@ -541,6 +541,9 @@ class Find:
     fills: list[dict[str, Any]] = field(default_factory=list)
     signals: list[Signal] = field(default_factory=list)
     pipeline: str = "full"  # how far the pipeline gets afterwards: "full", "score" (no BRIEF) or "none"
+    # The chain contradicts a cluster signalled earlier: the fills it was built from and why. The fills
+    # become errors and the run counts one error, as WHALE TRACKER does.
+    contradicted: tuple[list[str], str] | None = None
 
 
 # Row recipes for Form 4 noise: (SEC code, table, acquired/disposed, kill reason).
@@ -860,6 +863,7 @@ class Records:
                         "row": str(seq),
                         "bioguide": member.bioguide if member else None,
                         "asset_type": kind,
+                        **({"option_kind": row["option_kind"]} if row.get("option_kind") else {}),
                         "committee_match": committee_match(member, issuer),
                         "issuer_cik": issuer.cik if issuer else None,
                         "sic": issuer.sic if issuer else None,
@@ -938,6 +942,8 @@ class Records:
             }  # fmt: skip
             if filing.payload["amendment"]:
                 details["amendment"] = filing.payload["amendment"]
+            if row.details.get("option_kind"):
+                details["option_kind"] = row.details["option_kind"]
             signals.append(
                 Signal(
                     kind=KIND_CONGRESS_TRADE,
@@ -1219,6 +1225,7 @@ class Desk:
         self._ptr_reasons = itertools.cycle(PTR_FILING_REASONS)
         self.finds: dict[tuple[str, datetime], list[Find]] = {}  # (bot, run start) -> what that run finds
         self._windows: list[tuple[str, str, str]] = []  # (condition id, from, to) around each cluster
+        self._cluster_fills: dict[str, list[str]] = {}  # signal key -> ext ids of the cluster's buy fills
         # Rows stamped by the wall clock when they are stored, and the moment of the story they belong to.
         self._filing_stamps: list[tuple[str, int]] = []
         self._fill_stamps: list[tuple[str, int]] = []
@@ -1302,6 +1309,7 @@ class Desk:
         polls = 2 if bot == BOT_CONGRESS and index % 2 == 0 else 1
         stats = RunStats(requests=polls)
         tally: dict[str, list[int]] = {}  # source -> [new, kept, older, not read]
+        contradicted = 0  # signals that now record a contradiction by the chain
         depth = ""
         for find in self.finds.pop((bot, at), []):
             filing = find.filing
@@ -1349,7 +1357,11 @@ class Desk:
                 self._flag_neighbours(signal, signal_id)
                 shallowest = min(PIPELINE_DEPTHS.index(depth or "full"), PIPELINE_DEPTHS.index(find.pipeline))
                 depth = PIPELINE_DEPTHS[shallowest]
-        stats.note = self._note(bot, index, tally)
+            if find.contradicted is not None:
+                self._record_contradiction(find.signals[0].key, *find.contradicted)
+                stats.errors += 1
+                contradicted += 1
+        stats.note = self._note(bot, index, tally, contradicted=contradicted)
         self.store.finish_run(run_id, stats, ok=True)
         return depth
 
@@ -1363,7 +1375,18 @@ class Desk:
         since = date.fromisoformat(signal.event_time[:10]) - timedelta(days=int(days))
         self.store.mark_rescore(signal.kind, signal.subject, since=since.isoformat(), exclude_id=signal_id)
 
-    def _note(self, bot: str, index: int, tally: dict[str, list[int]]) -> str:
+    def _record_contradiction(self, key: str, ext_ids: list[str], why: str) -> None:
+        """What WHALE TRACKER stores when the chain contradicts a cluster it has already signalled:
+        each fill the cluster was built from becomes an error, with a note saying why."""
+        marks = ",".join("?" * len(ext_ids))
+        found = self.store.query(f"SELECT id FROM whale_trades WHERE ext_id IN ({marks})", tuple(ext_ids))
+        ids = [int(row["id"]) for row in found]
+        assert len(ids) == len(ext_ids), (key, ext_ids)
+        self.store.set_whale_trade_disposition(ids, ERROR, None)
+        for fill_id in ids:
+            self.store.set_whale_trade_details(fill_id, {"cluster_note": f"cluster {key} not emitted: {why}"})
+
+    def _note(self, bot: str, index: int, tally: dict[str, list[int]], *, contradicted: int = 0) -> str:
         """The run note, worded like the notes the source bots write."""
 
         def sentence(key: str) -> str:
@@ -1379,7 +1402,10 @@ class Desk:
             return ", ".join(parts) or "nothing new"
 
         if bot != BOT_CONGRESS:
-            return sentence(SRC_FORM4 if bot == BOT_FORM4 else BOT_WHALES)
+            note = sentence(SRC_FORM4 if bot == BOT_FORM4 else BOT_WHALES)
+            if contradicted:
+                note += f"; {contradicted} signal{'' if contradicted == 1 else 's'} marked contradicted by the chain"
+            return note
         wait = float(self.settings.senate_poll_seconds) - float(self.settings.house_poll_seconds)
         senate = sentence(SRC_SENATE) if index % 2 == 0 else f"next poll in {wait:.0f} s"
         return f"House: {sentence(SRC_HOUSE)}; Senate: {senate}"
@@ -1606,6 +1632,9 @@ class Desk:
         # No stray fill may share the window, nor open an earlier window that would take it in.
         window = timedelta(seconds=float(self.settings.whale_window_seconds) + WINDOW_MARGIN_SECONDS)
         self._windows.append((where.condition_id, iso(first_at - window), iso(first_at + window)))
+        self._cluster_fills[signal.key] = [
+            row["ext_id"] for row in fills if row["side"] == "BUY" and row["outcome_index"] == outcome
+        ]
         self.add(session, BOT_WHALES, last, Find(fills=fills, signals=[signal], pipeline=pipeline))
         return signal
 
@@ -1621,6 +1650,22 @@ class Desk:
                                   other, at, reason="pm_no_cluster")  # fmt: skip
         remaining = [w for w in details["wallets"] if w is not leaving]
         self.add(session, BOT_WHALES, at, Find(fills=[hedge], signals=[with_wallets(signal, remaining, at)]))
+
+    def contradict(self, session: Session, signal: Signal, place: int, at: datetime) -> None:
+        """WHALE TRACKER emitted ``signal`` while the node had no receipt yet for the fill of the
+        wallet in ``place``. A later round, with the window still open, finds the receipt, and it
+        contradicts that fill. A signal cannot be withdrawn: it keeps every fact it was emitted with
+        and records ``onchain_verified`` false and why, which flags it for re-scoring (the rubric's
+        veto; a brief already sent keeps its alert). The cluster's fills become errors and the run
+        counts one error (bots/whales.py, docs/ARCHITECTURE.md)."""
+        details = signal.details
+        wrong = next(w for w in details["wallets"] if w["list_rank"] == place)
+        first = (f"no OrderFilled log of {wrong['address']} in this transaction fits; the closest, log 212, "
+                 f"differs in shares (chain {round(wrong['shares'] / 10, 2)}, feed {wrong['shares']})")  # fmt: skip
+        fills = self._cluster_fills[signal.key]
+        why = f"the chain contradicts 1 of {len(fills)} fill(s); first: {first}"
+        doubted = replace(signal, details={**details, "onchain_verified": False, "onchain_reason": why})
+        self.add(session, BOT_WHALES, at, Find(signals=[doubted], contradicted=(fills, why)))
 
     def fill_noise(self, session: Session, moments: list[datetime], *, backfill: bool = False) -> None:
         """One fill per moment that belongs to no cluster."""
@@ -1710,7 +1755,7 @@ class Desk:
         e1, e2, e3, e4, e5, e6 = earlier
         # 1: a chief executive adds half again to a holding (90: briefed; the position has since closed).
         self.insider(e1, e1.at(50), "EXMPL", 1, "ceo", 1_250_000, increase=50.0)
-        # 2: a member buys in an industry her committee oversees (85), a lone director buys (55).
+        # 2: a member buys in an industry their committee oversees (85), a lone director buys (55).
         self.report(e2, e2.at(40), SRC_HOUSE, "placeholder", [("purchase", "PLCH", 4, 7)])
         self.insider(e2, e2.at(120), "SPECM", 2, "director", 300_000)
         # 3: a committee chair sells (85: briefed, but the ledger is long-only); a party whip sells (64).
@@ -1736,7 +1781,11 @@ class Desk:
                                                    (44, 5_500, 0.35, 610)])  # fmt: skip
         # 6: a member buys options (85: briefed, but a PTR gives no strike or expiry to price);
         #    three wallets buy an outcome already priced as certain (32).
-        calls = {"kind": "option", "asset": "Placeholder Energy Partners LP (PLCH) call options"}
+        calls = {
+            "kind": "option",
+            "option_kind": "call",
+            "asset": "Placeholder Energy Partners LP (PLCH) call options",
+        }
         self.report(e6, e6.at(60), SRC_HOUSE, "placeholder", [("purchase", "PLCH", 3, 7, calls)])
         self.cluster(
             e6,
@@ -1872,6 +1921,15 @@ class Desk:
         parade = self.cluster(today, today.at(960), "parade", 0, [(19, 2_600, 0.27, 0), (34, 1_900, 0.27, 120),
                                                                   (46, 1_400, 0.28, 230)])  # fmt: skip
         self.dissolve(today, parade, 34, today.at(966))
+        # Four wallets load one outcome (briefed). The node had no receipt yet for one of the fills; two
+        # rounds later it has, and the receipt contradicts that fill. The alert stands, the signal records
+        # the contradiction and is re-scored to 0 by the veto, and the cluster's fills become errors.
+        doubted = self.cluster(today, today.at(1110), "census", 1, [(8, 52_000, 0.55, 0), (17, 38_000, 0.55, 45),
+                                                                    (26, 24_000, 0.56, 110), (41, 17_000, 0.56, 200)])  # fmt: skip
+        doubted.details["onchain_reason"] = (
+            "1 of 4 fill(s) could not be checked; first: the node has no receipt for this transaction (yet)"
+        )
+        self.contradict(today, doubted, 26, today.at(1110) + timedelta(seconds=320))
         # Nine hours ago: four wallets, two of them in the top ten (92: briefed; the price has
         # risen since). Five hours later six more buy the same outcome (90): inside the cool-down.
         self.cluster(today, now - timedelta(hours=9), "cup", 0, [(3, 190_000, 0.41, 0), (9, 150_000, 0.41, 150),

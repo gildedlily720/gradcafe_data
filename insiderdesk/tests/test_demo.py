@@ -162,15 +162,31 @@ def text_cells(store: Store) -> list[tuple[str, str]]:
     return out
 
 
+def contradicted_fills(store: Store, since: str | None) -> tuple[int, int]:
+    """The fills of clusters the chain contradicted after their signal was emitted (stored ``since``),
+    and the number of those clusters. The run that stored the fills counted them kept, the run that
+    found the contradiction counted one error, and the records now hold the fills as errors."""
+    where = (
+        "disposition = 'error' AND is_backfill = 0 AND details LIKE '%not emitted: the chain contradicts%'"
+    )
+    notes = column(store, f"SELECT details FROM whale_trades WHERE {where}" + (" AND observed_at >= ?" if since else ""),
+                   *([since] if since else []))  # fmt: skip
+    return len(notes), len({note["cluster_note"].split(" not emitted:")[0] for note in notes})
+
+
 def funnel_matches_runs(store: Store, since: str | None) -> None:
-    """The funnel (counted from stored records) equals the totals the bot runs recorded."""
+    """The funnel (counted from stored records) equals the totals the bot runs recorded, once the
+    fills of a contradicted cluster are moved back to where the runs counted them."""
     funnel = store.funnel(since)
     runs = store.bot_status(since)
+    moved, clusters = contradicted_fills(store, since)
     for bot in (BOT_FORM4, BOT_CONGRESS, BOT_WHALES):
         sources = [s for s in SOURCES if SOURCE_BOT[s] == bot]
         totals = runs.get(bot, {}).get("totals") or {}
         for counted, recorded in FUNNEL_FIELDS:
             stored = sum(int(funnel["by_source"][s][counted]) for s in sources)
+            if bot == BOT_WHALES:
+                stored += {"kept": moved, "error": clusters - moved}.get(counted, 0)
             assert stored == int(totals.get(recorded) or 0), (since, bot, counted)
     emitted = sum(int((runs.get(bot, {}).get("totals") or {}).get("signals") or 0)
                   for bot in (BOT_FORM4, BOT_CONGRESS, BOT_WHALES))  # fmt: skip
@@ -362,7 +378,14 @@ def test_signals_in_every_status_and_kind(desk, sample):
     assert len(errors) == 1 and errors[0]["score"] is None
     scores = [float(s["score"]) for s in live if s["score"] is not None]
     assert {int(score // 10) for score in scores} >= {3, 4, 5, 6, 7, 8, 9}, "scores from the 30s to the 90s"
-    assert all(s["score"] >= threshold for s in live if s["status"] in ("passed", "briefed", "suppressed"))
+    assert all(s["score"] >= threshold for s in live if s["status"] in ("passed", "suppressed"))
+    # Every brief went out at a passing score. A briefed signal keeps its alert when a later re-score
+    # falls: only the cluster the chain contradicted after its brief.
+    briefed = [s for s in live if s["status"] == "briefed"]
+    sent = {r["signal_id"]: r["score"] for r in rows(sample, "SELECT signal_id, score FROM alerts")}
+    assert briefed and all(sent[s["id"]] >= threshold for s in briefed)
+    fallen = [s for s in briefed if s["score"] < threshold]
+    assert len(fallen) == 1 and fallen[0]["details"]["onchain_verified"] is False
     assert all(s["score"] < threshold for s in below)
 
 
@@ -391,6 +414,25 @@ def test_stored_scores_show_every_component_the_scorer_supports(sample):
             "thin_market", "price_room"} <= penalties  # fmt: skip
     assert len(points["price_room"]) >= 3, "an open outcome, a near certainty and a long shot"
     assert len(points["committee"]) >= 2, "a committee with jurisdiction, and a broad one"
+
+
+def test_a_briefed_cluster_the_chain_contradicts_keeps_its_alert_and_is_vetoed(sample):
+    doubted = [s for s in live_signals(sample) if s["details"].get("onchain_verified") is False]
+    assert len(doubted) == 1 and doubted[0]["kind"] == KIND_WHALE_CLUSTER
+    signal = doubted[0]
+    assert signal["details"]["onchain_reason"].startswith("the chain contradicts 1 of 4 fill(s); first: ")
+    assert signal["status"] == "briefed", "a brief already sent keeps its alert"
+    assert sample.scalar("SELECT COUNT(*) FROM alerts WHERE signal_id = ?", (signal["id"],)) == 1
+    veto = [c for c in components(signal) if c["code"] == "contradicted_on_chain"]
+    assert len(veto) == 1 and veto[0]["points"] == -100 and signal["score_detail"]["vetoed"] is True
+    assert web._signal_view(signal)["veto"] == veto[0]["reason"]
+    fills = column(sample, "SELECT disposition FROM whale_trades WHERE details LIKE ?",
+                   f"%cluster {signal['key']} not emitted: the chain contradicts%")  # fmt: skip
+    assert fills == ["error"] * 4
+    runs = rows(
+        sample, "SELECT errors FROM bot_runs WHERE note LIKE '%1 signal marked contradicted by the chain%'"
+    )
+    assert runs == [{"errors": 1}]
 
 
 def test_briefs_delivered_to_the_console_and_one_that_failed(sample):

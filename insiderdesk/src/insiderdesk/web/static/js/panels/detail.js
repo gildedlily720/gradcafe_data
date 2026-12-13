@@ -231,7 +231,13 @@ function verdict(sig, ctx) {
   const lines = [];
   const alert = sig.alert && typeof sig.alert === "object" ? sig.alert : null;
   if (sig.status === "briefed") {
-    lines.push(`Scored ${score(sig.score)}, at or above the threshold of ${score(t)}.`);
+    if (has && s < t) {
+      // A brief already sent keeps its alert when a later re-score falls below the threshold.
+      const veto = isText(sig.veto) ? `, vetoed: ${sig.veto}` : "";
+      lines.push(`Scored again after its brief: ${score(sig.score)}, below the threshold of ${score(t)}${veto}. The brief that went out stands.`);
+    } else {
+      lines.push(`Scored ${score(sig.score)}, at or above the threshold of ${score(t)}.`);
+    }
     if (alert) {
       lines.push(`A brief went out ${etStamp(alert.created_at)}${delivery(alert)}`);
       if (isNum(alert.score) && has && Math.round(alert.score) !== s) {
@@ -292,6 +298,9 @@ function delivery(alert) {
 
 function killedBecause(sig, ctx, s, t) {
   const code = sig.kill_reason;
+  if (code === "score_below_threshold" && isText(sig.veto)) {
+    return `Vetoed: ${sig.veto}. A veto kills a signal whatever else it scores, so it was not briefed.`;
+  }
   if (code === "score_below_threshold" && s !== null) {
     return `Scored ${score(s)}: ${int(t - s)} ${t - s === 1 ? "point" : "points"} short of the threshold of ${score(t)}, so it was not briefed.`;
   }
@@ -445,6 +454,12 @@ function facts(sig) {
 
 function insiderFacts(sig, d, add) {
   if (isNum(sig.quantity)) add("Bought", `${int(sig.quantity)} shares at ${price(sig.entry_price)} average`);
+  // Table I can carry preferred stock, units or notes: say what was bought, as filed.
+  const titles = Array.isArray(d.security_titles) ? d.security_titles.filter(isText) : [];
+  if (titles.length) {
+    const swap = d.equity_swap === true ? "; an equity swap was involved" : "";
+    add(titles.length === 1 ? "Security" : "Securities", `${titles.join("; ")}${swap}`);
+  }
   const first = eventDate(d.first_tx_date || sig.event_time);
   const last = isText(d.last_tx_date) && d.last_tx_date !== d.first_tx_date ? `–${d.last_tx_date}` : "";
   add("Traded", `${first}${last}`, true);
@@ -488,7 +503,13 @@ function congressFacts(sig, d, add) {
   if (isText(d.visible_at)) add("Appeared on the official list", etStamp(d.visible_at, { seconds: true }));
   const tx = [isText(d.tx_type) ? humanize(d.tx_type) : "", isText(d.owner) ? `owner: ${d.owner}` : ""].filter(Boolean);
   add("Transaction", tx.join("; "));
-  if (isText(d.asset_type)) add("Asset type", isText(d.asset_type_raw) ? `${d.asset_type} (${d.asset_type_raw})` : d.asset_type);
+  if (isText(d.asset_type)) {
+    const typed = isText(d.asset_type_raw) ? `${d.asset_type} (${d.asset_type_raw})` : d.asset_type;
+    // A put bought takes the sell side of the stock; say which side the option bets on.
+    const bought = d.tx_type === "purchase";
+    const bet = d.option_kind === "put" ? `: a bet ${bought ? "on" : "against"} a fall` : d.option_kind === "call" ? `: a bet ${bought ? "on" : "against"} a rise` : "";
+    add("Asset type", isText(d.option_kind) ? `${typed}, a ${d.option_kind}${bet}` : typed);
+  }
   const match = d.committee_match && typeof d.committee_match === "object" ? d.committee_match : null;
   if (match && isText(match.committee_name)) {
     const title = isText(match.title) ? `, ${match.title}` : "";
@@ -498,7 +519,9 @@ function congressFacts(sig, d, add) {
   if (Array.isArray(d.committees) && d.committees.length) add("Committees", d.committees.filter(isText).join(", "));
   add("Leadership", text(d.leadership, ""));
   add("Sector", sectorText(d));
-  add("Report", isText(d.report_id) ? `${d.report_id}${isText(d.row) ? `, row ${d.row}` : ""}` : "");
+  const amended = isNum(d.amendment) && d.amendment > 0 ? `, amendment ${int(d.amendment)}` : isText(d.filing_status) ? `, row marked ${d.filing_status}` : "";
+  add("Report", isText(d.report_id) ? `${d.report_id}${isText(d.row) ? `, row ${d.row}` : ""}${amended}` : "");
+  add("History", text(d.history_why, ""));
 }
 
 function whaleFacts(sig, d, add) {
@@ -530,8 +553,10 @@ function whaleFacts(sig, d, add) {
     if (isNum(market.volume)) bits.push(`volume ${usd(market.volume)}`);
     add("Market", bits.join("; "));
   }
-  const chain = d.onchain_verified === true ? "fills confirmed on chain" : d.onchain_verified === false ? "fills not found on chain" : "not checked on chain";
-  add("On-chain check", chain);
+  // false only when a later round found the receipts and one contradicts a fill; the reason says which
+  const why = isText(d.onchain_reason) ? d.onchain_reason : "";
+  const unchecked = why ? `not checked on chain: ${why}` : "not checked on chain";
+  add("On-chain check", d.onchain_verified === true ? "fills confirmed on chain" : d.onchain_verified === false ? why || "the chain contradicts these fills" : unchecked);
   add("Market page", recordLink(d.market_url, "market"));
 }
 

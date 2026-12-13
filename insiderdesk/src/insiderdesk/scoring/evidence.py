@@ -44,6 +44,7 @@ class Evidence:
     cluster_window_days: int = 0
     overlap: list[ClusterMember] = field(default_factory=list)  # corroboration from another source
     overlap_committee_match: bool = False
+    cluster_has_puts: bool = False  # a congressional cluster includes a put (its side is not "bought")
 
     @property
     def cluster_size(self) -> int:
@@ -250,6 +251,12 @@ def gather(
                 )  # fmt: skip
                 m.usd = (m.usd or 0.0) + float(r.get("value") or 0.0)
             overlap = sorted(by_actor.values(), key=lambda m: -(m.usd or 0.0))
-        return Evidence(cluster=cluster, cluster_window_days=settings.congress_cluster_days, overlap=overlap)
+        puts = any((r.get("details") or {}).get("option_kind") == "put" for r in rows)
+        return Evidence(
+            cluster=cluster,
+            cluster_window_days=settings.congress_cluster_days,
+            overlap=overlap,
+            cluster_has_puts=puts,
+        )
 
     return Evidence()

@@ -1444,8 +1444,8 @@ class WhaleTracker(Bot):
         so the stored signal keeps every fact it was last emitted with (wallets, dollars, price) and
         only records the contradiction: ``onchain_verified`` false and ``onchain_reason``. The write
         goes through ``store.upsert_signal``, which flags the signal for re-scoring; nothing is written
-        when it already records this reason. Judgement: docs/ARCHITECTURE.md lists only true and null
-        for an emitted signal, because it does not foresee a contradiction after the emission."""
+        when it already records this reason. CONVERGENCE then re-scores it with the rubric's
+        ``contradicted_on_chain`` veto; a brief already sent keeps its alert (docs/ARCHITECTURE.md)."""
         stored = self.store.find_signal(KIND_WHALE_CLUSTER, key)
         if stored is None:
             return

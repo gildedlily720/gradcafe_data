@@ -76,17 +76,17 @@ moving the same way.
 
 | Component | Points | Fires when |
 |---|---:|---|
-| base | 20 / 10 | purchase / sale by someone who was a member of Congress on the trade date, read from the official report |
+| base | 20 / 10 | buy side / sell side of the stock by someone who was a member of Congress on the trade date, read from the official report. A put bought is on the sell side, a put sold on the buy side; the reason says what was done ("put option purchase (a bet on a fall)") |
 | amount | 5 to 25 | lower bound of the range: $15,001 5; $50,001 10; $100,001 15; $250,001 20; $500,001 23; $1,000,001 25 |
 | committee | 25 / 8 | the member sits on a committee whose jurisdiction covers the issuer's sector / only on an economy-wide committee |
 | committee rank | 5 | ... and chairs that committee or is its ranking member |
 | leadership | 8 | Speaker, floor leader or whip |
-| cluster | 12 / 20 / 25 | 2 / 3 / 4 or more members traded the ticker the same way within `CONGRESS_CLUSTER_DAYS` (30) either side |
+| cluster | 12 / 20 / 25 | 2 / 3 / 4 or more members were on the same side of the ticker within `CONGRESS_CLUSTER_DAYS` (30) either side (a put counts on the side it takes) |
 | freshness | 15 / 10 / 5 / 0 | disclosed within 7 / 15 / 30 / 45 days of the trade |
 | late | -5 | disclosed after the 45 days the STOCK Act allows |
 | owner | 5 / 2 / 0 | the member / joint / spouse or dependent child |
-| option | 5 | an option position (purchases only) |
-| insider overlap | 10 | an insider of the issuer bought on the open market within 30 days (purchases only) |
+| option | 5 | a call option bought: a leveraged bet on a rise (not a put, and not an option sold) |
+| insider overlap | 10 | an insider of the issuer bought on the open market within 30 days (buy side only: a purchase, or a put sold) |
 
 Worked examples:
 
@@ -115,6 +115,7 @@ terminal has a panel for it.
 | opposing | -8 each, floor -20 | tracked wallets sold this outcome or bought the other side in the window |
 | thin market | -10 | the market has under $10,000 of liquidity |
 | dissolved | -100, veto | wallets sold out (or hedged with the other outcome) while the window was still open, and fewer than `WHALE_MIN_WALLETS` net buyers are left. The signal stays on record and is killed |
+| contradicted on chain | -100, veto | the signal was emitted before its fills could be checked on Polygon, and the chain later contradicted them (`details.onchain_verified` is `false`). The signal keeps the facts it was emitted with, stays on record and is killed; one already briefed keeps its alert |
 
 A **veto** means the signal's claim no longer holds. It holds the total at 0, and the signal fails
 whatever the threshold or the other components. The -100 alone would not be enough: a very strong

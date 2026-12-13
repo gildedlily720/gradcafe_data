@@ -93,6 +93,7 @@ def test_signals_show_score_components_and_fate(client):
     weak = by_kind["congress_trade"]
     assert weak["status"] == "killed" and weak["kill_reason"] == "score_below_threshold"
     assert weak["kill_reason_label"] == "Convergence score below the threshold"
+    assert insider["veto"] is None and weak["veto"] is None
     killed_only = client.get("/api/signals?status=killed").json()["items"]
     assert [i["kind"] for i in killed_only] == ["congress_trade"]
     assert client.get("/api/signals?kind=whale_cluster").json()["items"][0]["kind_label"] == "Whale cluster"

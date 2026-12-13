@@ -1603,8 +1603,9 @@ def test_a_contradicted_cluster_that_grows_is_never_published_with_its_new_numbe
     """Hand-built fills; receipts constructed from the raw taker receipt. The signal is emitted
     unconfirmed (node 503); then the chain contradicts B's fill while three more wallets join with
     200,000 shares each. The contradicted cluster is not emitted: the stored signal keeps the numbers
-    it was emitted with and only records the contradiction, so the real CONVERGENCE decides as it did
-    before and BRIEF alerts nothing. The same contradiction at the next run writes nothing."""
+    it was emitted with and only records the contradiction, so the real CONVERGENCE re-scores it with
+    the rubric's contradicted_on_chain veto (0, killed) and BRIEF alerts nothing. The same contradiction
+    at the next run writes nothing."""
     desk.settings.polygon_rpc_url = ""
     wallets = (A, B, C, D, E, addr(6))
     desk.service.board = board_of(*wallets)
@@ -1636,7 +1637,10 @@ def test_a_contradicted_cluster_that_grows_is_never_published_with_its_new_numbe
     assert [row["disposition"] for row in desk.rows()] == [ERROR] * 6
     run(convergence.run_once())
     again = desk.store.get_signal(first["id"])
-    assert (again["score"], again["status"]) == (scored["score"], scored["status"])
+    assert (scored["score"], scored["status"]) == (63.0, "killed")
+    assert (again["score"], again["status"], again["kill_reason"]) == (0.0, "killed", "score_below_threshold")
+    assert again["score_detail"]["vetoed"] is True
+    assert "contradicted_on_chain" in {c["code"] for c in again["score_detail"]["components"]}
     run(Brief(desk.ctx).run_once())
     assert desk.store.recent_alerts() == []
     later = desk.run(after=60)  # still contradicted, nothing new: the signal is not written again

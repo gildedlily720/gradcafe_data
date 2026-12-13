@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from factories import ARMED_SERVICES_MATCH, as_row, congress_signal, insider_signal, wallet, whale_signal
-from insiderdesk.models import DIR_SELL
+from insiderdesk.models import DIR_BUY, DIR_SELL
 from insiderdesk.scoring import load_rubric, score_signal
 from insiderdesk.scoring.evidence import ClusterMember, Evidence
 from insiderdesk.scoring.rubric import DEFAULT_RUBRIC_PATH, RubricError, validate
@@ -245,7 +245,14 @@ def test_congress_sale_scores_lower_and_never_gets_buy_only_bonuses(rubric):
 def test_congress_committee_rank_leadership_broad_and_option(rubric):
     chair = dict(ARMED_SERVICES_MATCH, chair_or_ranking=True, title="Chair")
     ranked = score_signal(
-        as_row(congress_signal(committee_match=chair, leadership="House Majority Whip", asset_type="option")),
+        as_row(
+            congress_signal(
+                committee_match=chair,
+                leadership="House Majority Whip",
+                asset_type="option",
+                option_kind="call",
+            )
+        ),
         Evidence(),
         rubric,
     )
@@ -262,6 +269,66 @@ def test_congress_committee_rank_leadership_broad_and_option(rubric):
     }
     wide = score_signal(as_row(congress_signal(committee_match=broad)), Evidence(), rubric)
     assert points(wide, "committee") == 8 and points(wide, "committee_rank") is None
+
+
+def reason(score, code: str) -> str:
+    return next(c.reason for c in score.components if c.code == code)
+
+
+def test_congress_base_says_what_the_member_did_in_the_reports_own_terms(rubric):
+    stock = score_signal(as_row(congress_signal()), Evidence(), rubric)
+    assert reason(stock, "base") == "stock purchase by a member of Congress, from the official report"
+    kind_unknown = score_signal(as_row(congress_signal(asset_type="option")), Evidence(), rubric)
+    assert reason(kind_unknown, "base").startswith("option purchase by a member")
+    # A record without call or put gets no option points: the side of the bet cannot be read.
+    assert points(kind_unknown, "option") is None
+
+
+def test_a_put_bought_is_a_bet_on_a_fall_and_never_earns_the_buy_side_points(rubric):
+    insider = ClusterMember("0001700001", "Vance Eleanor R.", "CEO", 1_200_000.0, None, None)
+    put = congress_signal(direction=DIR_SELL, tx_type="purchase", asset_type="option", option_kind="put")
+    score = score_signal(as_row(put), Evidence(overlap=[insider]), rubric)
+    assert points(score, "base") == 10
+    assert reason(score, "base") == (
+        "put option purchase (a bet on a fall) by a member of Congress, from the official report"
+    )
+    assert points(score, "option") is None and points(score, "insider_overlap") is None
+
+
+def test_a_put_sold_is_on_the_buy_side_but_is_not_a_leveraged_bet(rubric):
+    insider = ClusterMember("0001700001", "Vance Eleanor R.", "CEO", 1_200_000.0, None, None)
+    put = congress_signal(direction=DIR_BUY, tx_type="sale_full", asset_type="option", option_kind="put")
+    score = score_signal(as_row(put), Evidence(overlap=[insider]), rubric)
+    assert points(score, "base") == 20 and points(score, "insider_overlap") == 10
+    assert reason(score, "base").startswith("put option sale (a bet against a fall)")
+    assert points(score, "option") is None
+
+
+def test_only_a_call_bought_earns_the_option_points(rubric):
+    call = congress_signal(asset_type="option", option_kind="call")
+    score = score_signal(as_row(call), Evidence(), rubric)
+    assert points(score, "option") == 5
+    assert reason(score, "option") == "call option bought (a leveraged bet on a rise)"
+    sold = congress_signal(direction=DIR_SELL, asset_type="option", option_kind="call")
+    assert points(score_signal(as_row(sold), Evidence(), rubric), "option") is None
+
+
+def test_a_cluster_with_puts_in_it_is_described_by_side_not_as_buying(rubric):
+    cluster = [
+        ClusterMember(f"M{i}", f"Member {i}", None, None, "2026-12-01", "2026-12-03") for i in range(3)
+    ]
+    plain = score_signal(as_row(congress_signal()), Evidence(cluster=cluster, cluster_window_days=30), rubric)
+    assert reason(plain, "cluster").startswith("3 members bought within 30 days: ")
+    mixed = Evidence(cluster=cluster, cluster_window_days=30, cluster_has_puts=True)
+    buy_side = score_signal(as_row(congress_signal()), mixed, rubric)
+    assert reason(buy_side, "cluster").startswith(
+        "3 members on the same side within 30 days (a purchase, or a put sold): "
+    )
+    sell_side = score_signal(as_row(congress_signal(direction=DIR_SELL)), mixed, rubric)
+    assert reason(sell_side, "cluster").startswith(
+        "3 members on the same side within 30 days (a sale, or a put bought): "
+    )
+    assert points(buy_side, "cluster") == points(plain, "cluster") == 20
 
 
 def test_congress_open_ended_range_and_missing_amount(rubric):
@@ -346,6 +413,24 @@ def test_a_cluster_that_fell_below_the_minimum_is_killed_whatever_else_it_scores
     assert (
         points(score_signal(as_row(whale_signal(wallets=wallets)), Evidence(), rubric), "dissolved") is None
     )
+
+
+def test_a_cluster_the_chain_contradicts_is_killed_whatever_else_it_scores(rubric):
+    wallets = [wallet(rank, 300_000) for rank in (1, 2, 3, 4, 5, 6)]
+    strong = score_signal(as_row(whale_signal(wallets=wallets)), Evidence(), rubric)
+    assert strong.passed and points(strong, "contradicted_on_chain") is None
+    contradicted = whale_signal(wallets=wallets, onchain_verified=False, onchain_reason="no such fill")
+    score = score_signal(as_row(contradicted), Evidence(), rubric)
+    assert points(score, "contradicted_on_chain") == -100 and score.total == 0 and not score.passed
+    assert score.vetoed and score.to_dict()["vetoed"] is True
+    # The veto holds whatever the threshold: even a rubric that passes everything cannot brief it.
+    assert not score_signal(as_row(contradicted), Evidence(), replace(rubric, threshold=0.0)).passed
+    # Not checked (null) and confirmed (true) are not contradictions.
+    for verdict in (None, True):
+        unchecked = score_signal(
+            as_row(whale_signal(wallets=wallets, onchain_verified=verdict)), Evidence(), rubric
+        )
+        assert points(unchecked, "contradicted_on_chain") is None
 
 
 def test_near_certain_outcome_is_not_information(rubric):

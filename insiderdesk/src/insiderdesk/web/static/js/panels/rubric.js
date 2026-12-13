@@ -32,8 +32,8 @@ const SIMPLE = {
   congress_trade: {
     leadership: ["Leadership", "the member is Speaker, a floor leader or a whip"],
     late: ["Disclosed late", "after the 45-day limit"],
-    option: ["Option", "an option position rather than stock (purchases only)"],
-    insider_overlap: ["Insider overlap", "an insider at the issuer bought on the open market within 30 days (purchases only)"],
+    option: ["Option", "a call option bought: a leveraged bet on a rise (not a put, and not an option sold)"],
+    insider_overlap: ["Insider overlap", "an insider at the issuer bought on the open market within 30 days (buy side only: a purchase, or a put sold)"],
   },
   whale_cluster: {
     base: ["Base", "enough tracked wallets bought the same outcome inside the window"],

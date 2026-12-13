@@ -26,6 +26,7 @@ from ..models import (
     BOT_TITLES,
     BOTS,
     KILL_REASONS,
+    KIND_CONGRESS_TRADE,
     SOURCE_LABELS,
     SOURCES,
     SRC_FORM4,
@@ -33,10 +34,12 @@ from ..models import (
     SRC_POLYMARKET,
     SRC_SENATE,
     kill_label,
+    ptr_trade,
 )
 from ..paper import BENCHMARK, position_view, summarize
 from ..scoring import load_rubric
 from ..scoring.rubric import RubricError
+from ..scoring.score import VETO_CODES
 from ..store import Store
 from ..timeutil import iso, utcnow
 
@@ -81,6 +84,24 @@ def _pct(part: int, whole: int) -> float | None:
     return round(100.0 * part / whole, 1) if whole else None
 
 
+def _trade(row: dict[str, Any]) -> str | None:
+    """What a member of Congress did, as the report says it ("bought", "sold puts", ...): a put
+    bought takes the sell side of the stock, so ``direction`` alone would call it a sale."""
+    if row["kind"] != KIND_CONGRESS_TRADE:
+        return None
+    bought, instrument, _bet = ptr_trade(row.get("details") or {}, row["direction"])
+    verb = "bought" if bought else "sold"
+    return f"{verb} {instrument.split()[0]}s" if instrument in ("call option", "put option") else verb
+
+
+def _veto(detail: dict[str, Any]) -> str | None:
+    """Why a veto failed the signal whatever else it scored (dissolved, contradicted on chain)."""
+    if detail.get("vetoed") is not True:
+        return None
+    parts = (c for c in detail.get("components") or [] if isinstance(c, dict))
+    return next((str(c.get("reason") or c["code"]) for c in parts if c.get("code") in VETO_CODES), None)
+
+
 def _signal_view(row: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
     detail = row.get("score_detail") or {}
     out = {
@@ -93,6 +114,7 @@ def _signal_view(row: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
         "actor": row["actor"],
         "actor_role": row["actor_role"],
         "direction": row["direction"],
+        "trade": _trade(row),
         "amount_usd": row["amount_usd"],
         "amount_min": row["amount_min"],
         "amount_max": row["amount_max"],
@@ -107,6 +129,7 @@ def _signal_view(row: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
         "score": row["score"],
         "threshold": detail.get("threshold"),
         "components": detail.get("components") or [],
+        "veto": _veto(detail),
         "is_backfill": bool(row["is_backfill"]),
         "created_at": row["created_at"],
         "scored_at": row["scored_at"],
