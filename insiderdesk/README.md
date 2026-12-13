@@ -127,6 +127,18 @@ the text as the site shows it today; if you accept it for your use, set
 off until you have read the new one. Whether your use fits those limits is your call, and this
 tool is not legal advice. See [docs/SENATE_AGREEMENT.md](docs/SENATE_AGREEMENT.md).
 
+**The House reports come with the same limits, without the click.** The Clerk's search page
+states them, and they apply to anyone who uses the reports:
+
+> It is unlawful to use the information contained in these Financial Disclosure Statements for
+> (A) any unlawful purpose, (B) any commercial purpose, other than by news and communications media
+> for dissemination to the general public, (C) determining or establishing the credit rating of any
+> individual, or (D) use, directly or indirectly, in the solicitation of money for any political,
+> charitable, or other purpose. See 5 U.S.C. app. § 105(c)(1),(2).
+
+Reading your own alerts is one thing; reselling a "Congress trades" feed is another. Which side of
+that line your use is on is, again, your call.
+
 insiderdesk is a polite client: it identifies itself, paces its requests well under each
 service's published limits, uses conditional requests, backs off when a host refuses it, and never
 works around a refusal.
@@ -156,9 +168,10 @@ Every command takes `--db PATH` to use another database file.
 
 `insiderdesk run` serves a read-only dashboard: the funnel for the window you choose, the state of
 the five bots, a tape of every record scanned with its verdict, every scored signal with its full
-reasoning, the briefs as sent, why things died, the measured disclosure lag of each source, the
-paper ledger and the tracked wallets. It has no login and binds to `127.0.0.1`; keep it there, or
-put your own authenticating proxy in front of it.
+reasoning, the briefs as sent, why things died, the measured disclosure lag of each source (trade
+to publication, and how long a report takes to show up after its filing stamp), the paper ledger
+and the tracked wallets. It has no login and binds to `127.0.0.1`; keep it there, or put your own
+authenticating proxy in front of it.
 
 ## The paper ledger
 
@@ -240,7 +253,7 @@ All settings are environment variables, read from the real environment first and
 | Setting | Default | What it does |
 |---|---|---|
 | `PRICE_PROVIDER` | `yahoo` | 'yahoo' (keyless, unofficial quote API used only for context lines and the paper ledger) or 'none'. |
-| `POLYGON_RPC_URL` | *(empty)* | Optional Polygon JSON-RPC endpoint used to verify whale fills on-chain. Empty = packaged default. |
+| `POLYGON_RPC_URL` | *(empty)* | Optional Polygon JSON-RPC endpoint used to verify whale fills on-chain (treated as a secret: such addresses usually contain an API key). Empty = a keyless public endpoint. |
 | `PAPER_STAKE_USD` | `100` | Notional stake per alert in the paper ledger (it never places a real order). 0 = ledger off. |
 | `PAPER_HOLD_DAYS` | `90` | The paper ledger closes a stock position this many calendar days after entry. 0 = never close. |
 
@@ -273,6 +286,12 @@ All settings are environment variables, read from the real environment first and
 In short: each source bot fetches official records, gives every one a verdict (kept, or killed with
 a reason, or unreadable) and stores it; kept records become signals; CONVERGENCE scores signals
 from stored evidence; BRIEF delivers; the ledger and the terminal read the same database.
+
+There is **no language model anywhere in the pipeline**. The "bots" are ordinary programs: every
+number in a brief is parsed by deterministic code from the official record it links to, every
+verdict comes from a written rule with a named reason, and the same input always gives the same
+output. A chat model summarising these feeds can misread a filing; a parser that is tested against
+real filings either reads the field or reports that it could not.
 
 ```bash
 .venv/bin/pip install -e '.[dev]'

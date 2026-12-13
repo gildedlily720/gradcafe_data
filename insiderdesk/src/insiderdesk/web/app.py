@@ -154,6 +154,8 @@ def overview(
                 "lag_days": store.lag_stats(key, limit_days=LAG_LIMIT_DAYS.get(key))
                 if key in LAG_SOURCES
                 else None,
+                # Filing stamp -> first sighting by this desk, for reports seen to appear between polls.
+                "visibility": store.visibility_stats(key) if key in LAG_SOURCES else None,
             }
         )
 

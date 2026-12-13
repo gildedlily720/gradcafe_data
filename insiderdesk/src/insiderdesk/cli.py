@@ -900,6 +900,9 @@ async def _senate_agreement(settings: Settings) -> int:
         out(
             "SENATE_EFD_ACCEPT_AGREEMENT=true: the desk accepts this agreement on your behalf when it needs a session."
         )
+    elif settings.senate_accept_agreement:
+        out("The Senate feed is OFF although SENATE_EFD_ACCEPT_AGREEMENT=true: your acceptance covered the")
+        out("earlier text only. If you accept the text above as well, set the fingerprint shown above.")
     else:
         out(
             "The Senate feed is OFF. To turn it on, set SENATE_EFD_ACCEPT_AGREEMENT=true. That is your statement"

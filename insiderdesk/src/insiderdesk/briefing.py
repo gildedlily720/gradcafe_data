@@ -159,8 +159,17 @@ def brief_congress_trade(s: dict[str, Any]) -> list[str]:
     if d.get("asset_type") == "option":
         size += "; option"
     lag = d.get("lag_days")
-    lag_txt = "" if lag is None else f" ({lag} days after)"
+    if d.get("date_problem"):
+        # The report's own dates do not add up (a trade dated after the filing, say). The brief
+        # repeats them as written and says so instead of printing a lag that cannot be right.
+        lag_txt = f" (dates as written; {esc(str(d['date_problem']))[:120]})"
+    elif lag is None:
+        lag_txt = ""
+    else:
+        lag_txt = f" ({lag} day{'s' if lag != 1 else ''} after)"
     filed = d.get("filing_date") or (s.get("published_at") or "")[:10] or "n/a"
+    if d.get("amendment"):
+        filed += " in an amended report"
     return [
         f"**CONGRESS {verb} · {esc(s['subject'])}** - {esc(s['subject_name'])} · score **{_score(s)}**/100",
         f"WHO: {who}",

@@ -14,6 +14,10 @@ Every network call a bot makes goes through :class:`Http`, which guarantees:
   ``Retry-After``. A refusal (403, or 429 after retries) puts the host in a cool-down instead of
   being hammered: SEC, for one, blocks an address for ten minutes when it is pushed.
 
+* **No credentials in logs.** Addresses that are credentials in themselves (a Discord webhook, a
+  keyed RPC endpoint) and credential-like query parameters are redacted in every log line and
+  error message (:func:`redact_url`, :func:`scrub`).
+
 Tests mock the network with ``respx``; nothing here needs the real internet.
 """
 
@@ -26,7 +30,7 @@ import random
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 import httpx
 
@@ -64,8 +68,10 @@ SEC_SUFFIX = "sec.gov"
 
 
 class HTTPError(RuntimeError):
+    """A request failed. ``str(exc)`` is safe to log or store; ``url`` and ``body`` are the raw values."""
+
     def __init__(self, status: int, url: str, body: str = ""):
-        super().__init__(f"HTTP {status} for {redact_url(url)}: {body[:200]!r}")
+        super().__init__(f"HTTP {status} for {redact_url(url)}: {scrub(body[:200])!r}")
         self.status = status
         self.url = url
         self.body = body
@@ -98,17 +104,105 @@ def is_sec_host(host: str) -> bool:
     return host == SEC_SUFFIX or host.endswith("." + SEC_SUFFIX)
 
 
+# Query parameters whose value is a credential on one API or another. Never logged.
+SECRET_PARAMS = frozenset(
+    {
+        "key",
+        "apikey",
+        "api_key",
+        "api-key",
+        "token",
+        "access_token",
+        "auth",
+        "secret",
+        "signature",
+        "sig",
+        "password",
+    }
+)
+
+# Hosts on which the whole address is a credential (a keyed JSON-RPC endpoint looks like
+# https://host/v2/<api key>), and the secret pieces of such addresses. Filled by hide_urls_of().
+_SECRET_HOSTS: set[str] = set()
+_SECRET_TEXT: set[str] = set()
+_MIN_SECRET_LENGTH = 12
+
+
+def remember_secret_url(url: str) -> None:
+    """Never let the long path or query pieces of ``url`` (tokens, API keys) through :func:`scrub`."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return
+    pieces = [piece for piece in parts.path.split("/") if piece]
+    for pair in parts.query.split("&"):
+        pieces.append(pair.partition("=")[2])
+    if parts.password:
+        pieces.append(parts.password)
+    for piece in pieces:
+        if len(piece) >= _MIN_SECRET_LENGTH:
+            _SECRET_TEXT.add(piece)
+
+
+def hide_urls_of(url: str) -> None:
+    """Treat every address on the host of ``url`` as a credential: logs and errors name only the host."""
+    host = host_of(url)
+    if host:
+        _SECRET_HOSTS.add(host)
+        remember_secret_url(url)
+
+
+def scrub(text: str) -> str:
+    """Blank out any remembered secret that a server echoed back in an error body."""
+    for secret in _SECRET_TEXT:
+        if secret in text:
+            text = text.replace(secret, "<redacted>")
+    return text
+
+
+def _redact_query(query: str) -> str:
+    out = []
+    for pair in query.split("&"):
+        name, sep, _value = pair.partition("=")
+        if sep and unquote_plus(name).lower() in SECRET_PARAMS:
+            out.append(f"{name}=<redacted>")
+        else:
+            out.append(pair)
+    return "&".join(out)
+
+
 def redact_url(url: str) -> str:
-    """Drop the secret part of URLs that embed a credential (Discord webhooks) before logging."""
-    parts = urlsplit(url)
-    if (
-        parts.hostname
-        and parts.hostname.endswith(("discord.com", "discordapp.com"))
-        and "/webhooks/" in parts.path
-    ):
+    """Remove credentials from a URL before it reaches a log line, an error message or the database.
+
+    * a Discord webhook: everything after ``/webhooks/`` (the rest of the path is the token);
+    * a host registered with :func:`hide_urls_of` (a user-supplied RPC endpoint normally carries
+      its API key in the path): everything after the host;
+    * any other URL: ``user:password@`` and the values of query parameters such as ``apikey`` or
+      ``token``. A URL with none of these is returned unchanged.
+    """
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return "<unreadable url>"
+    if not host:
+        return url
+    origin = f"{parts.scheme}://{host}{port}"
+    if host in _SECRET_HOSTS:
+        return f"{origin}/<redacted>"
+    if host.endswith(("discord.com", "discordapp.com")) and "/webhooks/" in parts.path:
         head = parts.path.split("/webhooks/")[0]
-        return f"{parts.scheme}://{parts.hostname}{head}/webhooks/<redacted>"
-    return url
+        return f"{origin}{head}/webhooks/<redacted>"
+    query = _redact_query(parts.query) if parts.query else ""
+    if query == parts.query and parts.username is None and parts.password is None:
+        return url
+    rebuilt = origin + parts.path
+    if query:
+        rebuilt += "?" + query
+    if parts.fragment:
+        rebuilt += "#" + parts.fragment
+    return rebuilt
 
 
 @dataclass
@@ -186,6 +280,11 @@ class Http:
         self._next_slot: dict[str, float] = {}
         self.stats: dict[str, HostStats] = {}
         self.total_requests = 0
+        # Addresses that are credentials in themselves never reach a log line or an error message.
+        if settings.discord_webhook_url:
+            remember_secret_url(settings.discord_webhook_url)
+        if settings.polygon_rpc_url:
+            hide_urls_of(settings.polygon_rpc_url)
 
     async def aclose(self) -> None:
         await self._client.aclose()

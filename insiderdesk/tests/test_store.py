@@ -309,6 +309,52 @@ def test_lag_uses_the_eastern_filing_day_and_reports_late_and_impossible_rows(st
     assert (stats["limit_days"], stats["over_limit"], stats["over_limit_pct"]) == (45, 1, 33.3)
 
 
+def test_the_median_is_exact_and_the_percentile_is_an_observed_value(store: Store):
+    def ptr(ext, tx_date):
+        return Filing(source=SRC_HOUSE, ext_id=ext, url="u", actor="Rep X", disposition=KEPT, form_type="PTR",
+                      published_at="2026-12-11T15:00:00Z",
+                      transactions=[Transaction(seq=0, tx_code="purchase", direction=DIR_BUY, disposition=KEPT,
+                                                ticker="ACME", tx_date=tx_date)])  # fmt: skip
+
+    for ext, day in (("1", "2026-12-10"), ("2", "2026-12-07"), ("3", "2026-12-01"), ("4", "2026-11-11")):
+        store.save_filing(ptr(ext, day))  # 1, 4, 10 and 30 days
+    stats = store.lag_stats(SRC_HOUSE)
+    assert stats["median"] == 7  # the mean of the two middle values, 4 and 10
+    assert stats["p90"] == 30 and stats["mean"] == 11.2
+    store.save_filing(ptr("5", "2026-12-06"))  # 5 days: the middle values are now 4, 5, 10
+    assert store.lag_stats(SRC_HOUSE)["median"] == 5
+    store.save_filing(ptr("6", "2026-12-05"))  # 6 days: 5 and 6 in the middle
+    assert store.lag_stats(SRC_HOUSE)["median"] == 5.5
+
+
+def test_visibility_delay_is_measured_only_for_reports_seen_to_appear(store: Store):
+    def ptr(ext, published, **payload):
+        return Filing(source=SRC_HOUSE, ext_id=ext, url="u", actor="Rep X", disposition=KILLED,
+                      kill_reason="ptr_no_transactions", form_type="PTR", published_at=published,
+                      payload=payload)  # fmt: skip
+
+    assert store.visibility_stats(SRC_HOUSE) is None
+    store.save_filing(ptr("1", "2026-12-10T15:00:00Z"))  # in the list at first sync: no sighting time
+    assert store.visibility_stats(SRC_HOUSE) is None
+    store.save_filing(ptr("2", "2026-12-10T15:00:00Z", visible_at="2026-12-11T14:30:00Z"))  # 23.5 h
+    store.save_filing(ptr("3", "2026-12-08T21:00:00Z", visible_at="2026-12-11T14:00:00Z"))  # 65 h
+    store.save_filing(ptr("4", "2026-12-11T13:00:00Z", visible_at="2026-12-11T14:00:00Z"))  # 1 h
+    # A date-only stamp: filed on the 9th, first seen on the 11th (US Eastern) -> 2 days.
+    store.save_filing(
+        ptr(
+            "5",
+            "2026-12-09T05:00:00Z",
+            visible_at="2026-12-11T14:00:00Z",
+            published_precision="date",
+            filing_date="2026-12-09",
+        )  # fmt: skip
+    )
+    stats = store.visibility_stats(SRC_HOUSE)
+    assert stats["n"] == 4
+    assert stats["timed"] == {"n": 3, "median_hours": 23.5, "p90_hours": 65.0, "max_hours": 65.0}
+    assert stats["dated"] == {"n": 1, "median_days": 2, "p90_days": 2, "max_days": 2}
+
+
 def test_paper_positions(store: Store):
     sid, _ = store.upsert_signal(signal())
     aid, _ = store.create_alert(sid, kind=KIND_INSIDER_BUY, subject="ACME", score=90, brief="b")

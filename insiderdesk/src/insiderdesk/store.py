@@ -11,6 +11,7 @@ web layer; schema changes belong here, behind ``SCHEMA_VERSION``.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import threading
 import uuid
@@ -273,6 +274,22 @@ def _now() -> str:
 
 def _dumps(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True, default=str)
+
+
+def _median(values: Sequence[float]) -> float | int:
+    """The median of a sorted, non-empty sequence: the middle value, or the mean of the two
+    middle values. A whole number is returned as an ``int`` so it prints as ``24``, not ``24.0``."""
+    n = len(values)
+    mid = n // 2
+    value = values[mid] if n % 2 else (values[mid - 1] + values[mid]) / 2
+    return int(value) if float(value).is_integer() else value
+
+
+def _nearest_rank(values: Sequence[Any], p: float) -> Any:
+    """The nearest-rank percentile of a sorted, non-empty sequence: the smallest value with at
+    least ``p`` of the values at or below it. Always one of the observed values."""
+    n = len(values)
+    return values[min(n - 1, max(0, math.ceil(p * n) - 1))]
 
 
 def _filing_day(stamp: str | None) -> date | None:
@@ -1219,20 +1236,66 @@ class Store:
             return None
         lags.sort()
         n = len(lags)
-
-        def pct(p: float) -> int:
-            return lags[min(n - 1, int(round(p * (n - 1))))]
-
         out: dict[str, Any] = {
             "n": n,
             "min": lags[0],
-            "median": pct(0.5),
+            "median": _median(lags),
             "mean": round(sum(lags) / n, 1),
-            "p90": pct(0.9),
+            "p90": _nearest_rank(lags, 0.9),
             "max": lags[-1],
             "negative": negative,
         }
         if limit_days is not None:
             over = sum(1 for lag in lags if lag > limit_days)
             out.update(limit_days=limit_days, over_limit=over, over_limit_pct=round(100.0 * over / n, 1))
+        return out
+
+    def visibility_stats(self, source: str) -> dict[str, Any] | None:
+        """How long after its filing stamp a report became visible to this desk.
+
+        Only a report that was seen to appear between two consecutive polls carries
+        ``payload["visible_at"]``, so only those are measured: the delay runs from the filing
+        stamp (``published_at``) to that first sighting, and is therefore long by up to one poll
+        interval. Reports whose stamp is a calendar date rather than a time
+        (``payload["published_precision"] == "date"``) are measured in whole days, from the
+        filing day to the US Eastern day of the sighting. ``None`` when nothing was measured yet.
+        """
+        hours: list[float] = []
+        days: list[int] = []
+        rows = self.query(
+            "SELECT published_at, payload FROM filings WHERE source = ? AND published_at IS NOT NULL "
+            "AND payload LIKE '%visible_at%'",
+            (source,),
+        )
+        for r in rows:
+            payload = r["payload"] if isinstance(r["payload"], dict) else {}
+            seen = parse_iso(payload.get("visible_at"))
+            stamp = parse_iso(r["published_at"])
+            if seen is None or stamp is None:
+                continue
+            if payload.get("published_precision") == "date":
+                filed = parse_date(payload.get("filing_date")) or _filing_day(r["published_at"])
+                if filed is not None:
+                    days.append(max(0, (to_eastern(seen).date() - filed).days))
+            else:
+                hours.append(max(0.0, (seen - stamp).total_seconds() / 3600.0))
+        if not hours and not days:
+            return None
+        hours.sort()
+        days.sort()
+        out: dict[str, Any] = {"n": len(hours) + len(days)}
+        if hours:
+            out["timed"] = {
+                "n": len(hours),
+                "median_hours": round(float(_median(hours)), 1),
+                "p90_hours": round(_nearest_rank(hours, 0.9), 1),
+                "max_hours": round(hours[-1], 1),
+            }
+        if days:
+            out["dated"] = {
+                "n": len(days),
+                "median_days": _median(days),
+                "p90_days": _nearest_rank(days, 0.9),
+                "max_days": days[-1],
+            }
         return out

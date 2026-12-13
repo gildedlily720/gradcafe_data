@@ -89,6 +89,28 @@ def test_congress_brief_with_reference_price_and_sale():
     assert lines[2].endswith("; option")
 
 
+def test_congress_brief_repeats_impossible_dates_as_written_instead_of_a_lag():
+    signal = congress_signal(
+        event_time="2026-12-20",
+        lag_days=None,
+        date_problem="the trade date is after the filing date",
+        amendment=1,
+    )
+    signal.actor_role = "former Rep. TX-07 (R)"
+    lines = build_brief(scored(signal)).split("\n")
+    assert lines[1].startswith("WHO: Hon. Dana Whitfield (former Rep. TX-07 (R))")
+    assert lines[3].endswith(
+        "| traded 2026-12-20, disclosed 2026-12-08 in an amended report "
+        "(dates as written; the trade date is after the filing date)"
+    )
+    assert "days after" not in lines[3]
+
+
+def test_congress_brief_counts_one_day_in_the_singular():
+    lines = build_brief(scored(congress_signal(lag_days=1))).split("\n")
+    assert lines[3].endswith("disclosed 2026-12-08 (1 day after)")
+
+
 def test_whale_brief_lists_wallets_by_rank_and_links_the_chain():
     wallets = [wallet(14, 35_000), wallet(3, 40_000, name="Theo4"), wallet(22, 30_000), wallet(41, 15_000)]
     lines = build_brief(scored(whale_signal(wallets=wallets))).split("\n")

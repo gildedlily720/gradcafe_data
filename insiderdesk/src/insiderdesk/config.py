@@ -106,7 +106,8 @@ ENV_VARS: dict[str, tuple[str, str]] = {
     ),
     "POLYGON_RPC_URL": (
         "",
-        "Optional Polygon JSON-RPC endpoint used to verify whale fills on-chain. Empty = packaged default.",
+        "Optional Polygon JSON-RPC endpoint used to verify whale fills on-chain (treated as a secret: "
+        "such addresses usually contain an API key). Empty = a keyless public endpoint.",
     ),
     "PAPER_STAKE_USD": (
         "100",
@@ -128,7 +129,8 @@ ENV_VARS: dict[str, tuple[str, str]] = {
     "INSIDERDESK_LOG_LEVEL": ("INFO", "Logging level."),
 }
 
-SENSITIVE = {"SEC_USER_AGENT", "DISCORD_WEBHOOK_URL"}
+# Values that are credentials or personal: shown only as "(set)" / "(not set)".
+SENSITIVE = {"SEC_USER_AGENT", "DISCORD_WEBHOOK_URL", "POLYGON_RPC_URL"}
 WHALE_PERIODS = ("all", "month", "week", "day")
 _TRUE = {"1", "true", "yes", "on", "y"}
 
@@ -381,6 +383,7 @@ class Settings:
             "convergence_threshold": self.convergence_threshold,
             "alert_max_age_hours": self.alert_max_age_hours,
             "price_provider": self.price_provider,
+            "polygon_rpc_custom": bool(self.polygon_rpc_url),
             "paper_stake_usd": self.paper_stake_usd,
             "paper_hold_days": self.paper_hold_days,
             "bots": list(self.bots),

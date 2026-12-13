@@ -229,3 +229,57 @@ def test_settings_repr_never_leaks_secrets(tmp_path):
     text = repr(s) + str(s.public_view())
     assert "ops@example.org" not in text and "SECRET" not in text
     assert s.public_view()["sec_user_agent_set"] is True and s.public_view()["discord_webhook_set"] is True
+
+
+def test_credentials_in_urls_never_reach_a_log_line():
+    # Query parameters that carry a key on one API or another lose their value, nothing else changes.
+    assert redact_url("https://api.example.org/v1/x?apikey=abc123&page=2") == (
+        "https://api.example.org/v1/x?apikey=<redacted>&page=2"
+    )
+    assert redact_url("https://api.example.org/v1/x?page=2&Token=abc") == (
+        "https://api.example.org/v1/x?page=2&Token=<redacted>"
+    )
+    # user:password@ is dropped, the rest of the address stays readable.
+    assert redact_url("https://user:hunter2@rpc.example.org:8443/path?a=1#frag") == (
+        "https://rpc.example.org:8443/path?a=1#frag"
+    )
+    # An address without credentials is returned exactly as it came in.
+    plain = "https://data-api.polymarket.com/v2/activity?user=0xabc&limit=50"
+    assert redact_url(plain) is plain
+    assert redact_url("not a url") == "not a url"
+    assert redact_url("https://[bad") == "<unreadable url>"
+
+
+@respx.mock
+def test_a_custom_rpc_address_is_treated_as_a_secret(tmp_path):
+    rpc = "https://polygon-rpc.example.net/v2/SECRETKEY1234567890"
+    settings = Settings(polygon_rpc_url=rpc, db_path=tmp_path / "x.db")
+    respx.post(rpc).mock(return_value=httpx.Response(401, text="invalid key SECRETKEY1234567890"))
+
+    async def go():
+        async with make(settings) as http:
+            await http.post(rpc, json_body={"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber"})
+
+    with pytest.raises(HTTPError) as caught:
+        run(go())
+    message = str(caught.value)
+    assert "SECRETKEY" not in message  # neither from the address nor from the echoed body
+    assert "https://polygon-rpc.example.net/<redacted>" in message
+    assert redact_url(rpc + "?x=1") == "https://polygon-rpc.example.net/<redacted>"
+    # The settings screen says only that a custom endpoint is in use.
+    assert settings.public_view()["polygon_rpc_custom"] is True
+    assert "SECRETKEY" not in repr(settings) + str(settings.public_view())
+
+
+def test_a_webhook_token_echoed_by_the_server_is_scrubbed(tmp_path):
+    webhook = "https://discord.com/api/webhooks/123456789012345678/TOKEN-abcdefghijklmnop"
+    settings = Settings(discord_webhook_url=webhook, db_path=tmp_path / "x.db")
+
+    async def build():
+        async with make(settings):
+            pass
+
+    run(build())
+    error = HTTPError(404, webhook, "Unknown Webhook TOKEN-abcdefghijklmnop")
+    assert "TOKEN-abcdefghijklmnop" not in str(error)
+    assert "<redacted>" in str(error)
