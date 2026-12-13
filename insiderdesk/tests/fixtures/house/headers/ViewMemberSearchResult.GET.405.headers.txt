@@ -1,0 +1,10 @@
+HTTP/1.1 200 Connection Established
+
+HTTP/2 405 
+content-type: text/html; charset=utf-8
+strict-transport-security: max-age=31536000; includeSubDomains; preload
+expires: Sun, 13 Dec 2026 04:14:09 GMT
+cache-control: max-age=0, no-cache, no-store
+pragma: no-cache
+date: Sun, 13 Dec 2026 04:14:09 GMT
+

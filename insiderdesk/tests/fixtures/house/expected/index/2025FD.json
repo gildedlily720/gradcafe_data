@@ -1,0 +1,434 @@
+{
+  "fixture": "index/2025FD.zip",
+  "zip_members": [
+    {
+      "name": "2025FD.txt",
+      "size": 155215
+    },
+    {
+      "name": "2025FD.xml",
+      "size": 810360
+    }
+  ],
+  "txt": {
+    "member": "2025FD.txt",
+    "encoding": "utf-8",
+    "bom": false,
+    "line_ending": "CRLF",
+    "delimiter": "TAB",
+    "header": [
+      "Prefix",
+      "Last",
+      "First",
+      "Suffix",
+      "FilingType",
+      "StateDst",
+      "Year",
+      "FilingDate",
+      "DocID"
+    ],
+    "data_rows": 2981
+  },
+  "xml": {
+    "member": "2025FD.xml",
+    "encoding": "utf-8",
+    "bom": true,
+    "root": "FinancialDisclosure",
+    "row_element": "Member",
+    "row_elements": 2981
+  },
+  "distinct_doc_ids": 2976,
+  "duplicated_doc_ids": {
+    "10072224": 3,
+    "10072657": 2,
+    "10073290": 2,
+    "10078188": 2
+  },
+  "filing_type_counts": {
+    "A": 133,
+    "B": 2,
+    "C": 934,
+    "D": 135,
+    "E": 5,
+    "G": 5,
+    "H": 3,
+    "O": 432,
+    "P": 515,
+    "T": 53,
+    "W": 50,
+    "X": 714
+  },
+  "rows_with_empty_filing_date": 15,
+  "rows_with_empty_state_dst": 15,
+  "filing_date_year_counts": {
+    "": 15,
+    "2025": 1826,
+    "2026": 1140
+  },
+  "ptr": {
+    "rows": 515,
+    "electronic_8_digit_doc_id": 449,
+    "paper_7_digit_doc_id": 66,
+    "paper_share_pct": 12.8,
+    "distinct_filers_by_last_first_statedst": 108,
+    "min_filing_date": "2025-01-01",
+    "max_filing_date": "2026-01-16",
+    "by_filing_month": {
+      "2025-01": {
+        "total": 28,
+        "electronic": 27,
+        "paper": 1
+      },
+      "2025-02": {
+        "total": 43,
+        "electronic": 33,
+        "paper": 10
+      },
+      "2025-03": {
+        "total": 46,
+        "electronic": 40,
+        "paper": 6
+      },
+      "2025-04": {
+        "total": 55,
+        "electronic": 49,
+        "paper": 6
+      },
+      "2025-05": {
+        "total": 43,
+        "electronic": 37,
+        "paper": 6
+      },
+      "2025-06": {
+        "total": 38,
+        "electronic": 35,
+        "paper": 3
+      },
+      "2025-07": {
+        "total": 45,
+        "electronic": 40,
+        "paper": 5
+      },
+      "2025-08": {
+        "total": 53,
+        "electronic": 48,
+        "paper": 5
+      },
+      "2025-09": {
+        "total": 33,
+        "electronic": 29,
+        "paper": 4
+      },
+      "2025-10": {
+        "total": 47,
+        "electronic": 42,
+        "paper": 5
+      },
+      "2025-11": {
+        "total": 40,
+        "electronic": 34,
+        "paper": 6
+      },
+      "2025-12": {
+        "total": 39,
+        "electronic": 35,
+        "paper": 4
+      },
+      "2026-01": {
+        "total": 5,
+        "electronic": 0,
+        "paper": 5
+      }
+    }
+  },
+  "sample_rows": [
+    {
+      "case": "e-filed PTR filed 2025-01-01",
+      "DocID": "20026489",
+      "FilingType": "P",
+      "StateDst": "GA10",
+      "Year": "2025",
+      "FilingDate": "1/1/2025",
+      "filing_date_iso": "2025-01-01",
+      "ptr_is_paper": false,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2025/20026489.pdf",
+      "pdf_url_evidence": "HEAD 200 on 2026-12-13"
+    },
+    {
+      "case": "e-filed PTR (amended rows inside the PDF; index type is still P)",
+      "DocID": "20030594",
+      "FilingType": "P",
+      "StateDst": "IL10",
+      "Year": "2025",
+      "FilingDate": "7/2/2025",
+      "filing_date_iso": "2025-07-02",
+      "ptr_is_paper": false,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2025/20030594.pdf",
+      "pdf_url_evidence": "HEAD 200 on 2026-12-13"
+    },
+    {
+      "case": "PAPER PTR filed 2026-01-06 but listed in 2025FD and served from ptr-pdfs/2025/",
+      "DocID": "8221285",
+      "FilingType": "P",
+      "StateDst": "CA17",
+      "Year": "2025",
+      "FilingDate": "1/6/2026",
+      "filing_date_iso": "2026-01-06",
+      "ptr_is_paper": true,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2025/8221285.pdf",
+      "pdf_url_evidence": "HEAD 200 on 2026-12-13"
+    },
+    {
+      "case": "paper PTR filed in Jan 2026, Year=2025",
+      "DocID": "8221287",
+      "FilingType": "P",
+      "StateDst": "NY11",
+      "Year": "2025",
+      "FilingDate": "1/7/2026",
+      "filing_date_iso": "2026-01-07",
+      "ptr_is_paper": true,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2025/8221287.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "paper PTR filed in Jan 2026, Year=2025",
+      "DocID": "8221297",
+      "FilingType": "P",
+      "StateDst": "WI08",
+      "Year": "2025",
+      "FilingDate": "1/9/2026",
+      "filing_date_iso": "2026-01-09",
+      "ptr_is_paper": true,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2025/8221297.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "paper PTR filed in Jan 2026, Year=2025",
+      "DocID": "8221302",
+      "FilingType": "P",
+      "StateDst": "TX10",
+      "Year": "2025",
+      "FilingDate": "1/15/2026",
+      "filing_date_iso": "2026-01-15",
+      "ptr_is_paper": true,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2025/8221302.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "paper PTR filed in Jan 2026, Year=2025",
+      "DocID": "8221310",
+      "FilingType": "P",
+      "StateDst": "KY05",
+      "Year": "2025",
+      "FilingDate": "1/16/2026",
+      "filing_date_iso": "2026-01-16",
+      "ptr_is_paper": true,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2025/8221310.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "e-filed PTR present in index (PDF exists) but missing from the member search result for 2025",
+      "DocID": "20029046",
+      "FilingType": "P",
+      "StateDst": "NC06",
+      "Year": "2025",
+      "FilingDate": "4/21/2025",
+      "filing_date_iso": "2025-04-21",
+      "ptr_is_paper": false,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2025/20029046.pdf",
+      "pdf_url_evidence": "HEAD 200 on 2026-12-13"
+    },
+    {
+      "case": "DocID present 3 times (identical rows)",
+      "DocID": "10072224",
+      "FilingType": "C",
+      "StateDst": "AZ01",
+      "Year": "2025",
+      "FilingDate": "8/16/2025",
+      "filing_date_iso": "2025-08-16",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/10072224.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "DocID present twice",
+      "DocID": "10072657",
+      "FilingType": "C",
+      "StateDst": "DC00",
+      "Year": "2025",
+      "FilingDate": "12/11/2025",
+      "filing_date_iso": "2025-12-11",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/10072657.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "DocID present twice",
+      "DocID": "10073290",
+      "FilingType": "C",
+      "StateDst": "NY13",
+      "Year": "2025",
+      "FilingDate": "2/7/2026",
+      "filing_date_iso": "2026-02-07",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/10073290.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "DocID present twice",
+      "DocID": "10078188",
+      "FilingType": "O",
+      "StateDst": "AZ03",
+      "Year": "2025",
+      "FilingDate": "8/13/2026",
+      "filing_date_iso": "2026-08-13",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/10078188.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "type B (meaning not established)",
+      "DocID": "8220735",
+      "FilingType": "B",
+      "StateDst": "MN03",
+      "Year": "2025",
+      "FilingDate": "1/23/2025",
+      "filing_date_iso": "2025-01-23",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/8220735.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "type E (Term. Exemption)",
+      "DocID": "8220720",
+      "FilingType": "E",
+      "StateDst": "IN03",
+      "Year": "2025",
+      "FilingDate": "1/7/2025",
+      "filing_date_iso": "2025-01-07",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/8220720.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "type G (Gift Waiver)",
+      "DocID": "8220832",
+      "FilingType": "G",
+      "StateDst": "PA08",
+      "Year": "2025",
+      "FilingDate": "4/14/2025",
+      "filing_date_iso": "2025-04-14",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/8220832.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "type O (FD Original) filed in 2026 for Year 2025",
+      "DocID": "10077643",
+      "FilingType": "O",
+      "StateDst": "NC12",
+      "Year": "2025",
+      "FilingDate": "5/12/2026",
+      "filing_date_iso": "2026-05-12",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/10077643.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "non-state jurisdiction AS00 (district 00)",
+      "DocID": "10076091",
+      "FilingType": "O",
+      "StateDst": "AS00",
+      "Year": "2025",
+      "FilingDate": "5/5/2026",
+      "filing_date_iso": "2026-05-05",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/10076091.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "non-state jurisdiction GU00 (district 00)",
+      "DocID": "10076785",
+      "FilingType": "O",
+      "StateDst": "GU00",
+      "Year": "2025",
+      "FilingDate": "5/14/2026",
+      "filing_date_iso": "2026-05-14",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/10076785.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "non-state jurisdiction MP00 (district 00)",
+      "DocID": "10077466",
+      "FilingType": "O",
+      "StateDst": "MP00",
+      "Year": "2025",
+      "FilingDate": "5/13/2026",
+      "filing_date_iso": "2026-05-13",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/10077466.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "non-state jurisdiction PR00 (district 00)",
+      "DocID": "30022492",
+      "FilingType": "X",
+      "StateDst": "PR00",
+      "Year": "2025",
+      "FilingDate": "1/31/2025",
+      "filing_date_iso": "2025-01-31",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/30022492.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "non-state jurisdiction VI00 (district 00)",
+      "DocID": "10082756",
+      "FilingType": "O",
+      "StateDst": "VI00",
+      "Year": "2025",
+      "FilingDate": "8/31/2026",
+      "filing_date_iso": "2026-08-31",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/10082756.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "non-state jurisdiction DC00 (district 00)",
+      "DocID": "10073199",
+      "FilingType": "C",
+      "StateDst": "DC00",
+      "Year": "2025",
+      "FilingDate": "1/14/2026",
+      "filing_date_iso": "2026-01-14",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/10073199.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "unvalidated StateDst CA00",
+      "DocID": "8162",
+      "FilingType": "W",
+      "StateDst": "CA00",
+      "Year": "2025",
+      "FilingDate": "11/3/2026",
+      "filing_date_iso": "2026-11-03",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/8162.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    },
+    {
+      "case": "unvalidated StateDst PA35",
+      "DocID": "40003731",
+      "FilingType": "D",
+      "StateDst": "PA35",
+      "Year": "2025",
+      "FilingDate": "3/3/2025",
+      "filing_date_iso": "2025-03-03",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2025/40003731.pdf",
+      "pdf_url_evidence": "pattern only, not requested"
+    }
+  ]
+}

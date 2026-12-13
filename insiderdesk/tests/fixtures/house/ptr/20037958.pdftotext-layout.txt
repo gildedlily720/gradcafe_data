@@ -1,0 +1,44 @@
+                                                                                                                             Filing ID #20037958
+
+                           P                               T                                             R
+               Clerk of the House of Representatives • Legislative Resource Center • B81 Cannon Building • Washington, DC 20515
+
+
+F          I
+Name:                 Hon. Sam T. Liccardo
+Status:               Member
+State/District: CA16
+
+
+T
+ID         Owner Asset                                            Transaction Date                 Notification Amount                   Cap.
+                                                                  Type                             Date                                  Gains >
+                                                                                                                                         $200?
+
+                       Federal Home Loan Bank bonds [GS] P                          11/30/2026 11/30/2026            $15,001 - $50,000
+
+                       F      S      : New
+                       S            O : Schwab > Schwab IRA -- Sam Liccardo
+                       D           : Maturity Date: 12/03/46
+
+* For the complete list of asset type abbreviations, please visit https://fd.house.gov/reference/asset-type-codes.aspx.
+
+
+I                      V               D
+     Schwab
+     L      : US
+
+     Schwab ⇒ Schwab IRA -- Sam Liccardo
+
+
+
+I               P           O
+     Yes        No
+
+
+C                                  S
+    I CERTIFY that the statements I have made on the attached Periodic Transaction Report are true, complete, and correct to the best of
+my knowledge and belief. Further, I CERTIFY that I have disclosed all transactions as required by the STOCK Act.
+
+Digitally Signed: Hon. Sam T. Liccardo , 12/03/2026
+

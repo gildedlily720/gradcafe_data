@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!-- SYNTHETIC fixture, not a capture. Written from the published format of the EDGAR "latest filings"
+     Atom feed (www.sec.gov could not be contacted when this was made). Every name, CIK and accession
+     number is made up. See MANIFEST.md in this folder. -->
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>Latest Filings - Thu, 10 Dec 2026 17:32:00 EST</title>
+<link rel="alternate" href="/cgi-bin/browse-edgar?action=getcurrent"/>
+<link rel="self" href="/cgi-bin/browse-edgar?action=getcurrent"/>
+<id>https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent</id>
+<author><name>Webmaster</name><email>webmaster@example.org</email></author>
+<updated>2026-12-10T17:32:00-05:00</updated>
+<entry>
+<title>4 - Okafor Daniel T (0001700003) (Reporting)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/1700003/000099900126000012/0000999001-26-000012-index.htm"/>
+<summary type="html">
+ &lt;b&gt;Filed:&lt;/b&gt; 2026-12-10 &lt;b&gt;AccNo:&lt;/b&gt; 0000999001-26-000012 &lt;b&gt;Size:&lt;/b&gt; 9 KB
+</summary>
+<updated>2026-12-10T17:31:45-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000999001-26-000012</id>
+</entry>
+<entry>
+<title>4 - Okafor Family Trust (0001700004) (Reporting)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/1700004/000099900126000012/0000999001-26-000012-index.htm"/>
+<summary type="html">
+ &lt;b&gt;Filed:&lt;/b&gt; 2026-12-10 &lt;b&gt;AccNo:&lt;/b&gt; 0000999001-26-000012 &lt;b&gt;Size:&lt;/b&gt; 9 KB
+</summary>
+<updated>2026-12-10T17:31:45-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000999001-26-000012</id>
+</entry>
+<entry>
+<title>4 - Example Robotics Inc (0000999001) (Issuer)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/999001/000099900126000012/0000999001-26-000012-index.htm"/>
+<summary type="html">
+ &lt;b&gt;Filed:&lt;/b&gt; 2026-12-10 &lt;b&gt;AccNo:&lt;/b&gt; 0000999001-26-000012 &lt;b&gt;Size:&lt;/b&gt; 9 KB
+</summary>
+<updated>2026-12-10T17:31:45-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000999001-26-000012</id>
+</entry>
+<entry>
+<title>424B2 - Example Capital Corp (0000999003) (Filer)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/999003/000099900326000041/0000999003-26-000041-index.htm"/>
+<summary type="html">
+ &lt;b&gt;Filed:&lt;/b&gt; 2026-12-10 &lt;b&gt;AccNo:&lt;/b&gt; 0000999003-26-000041 &lt;b&gt;Size:&lt;/b&gt; 412 KB
+</summary>
+<updated>2026-12-10T17:20:10-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="424B2"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000999003-26-000041</id>
+</entry>
+<entry>
+<title>4 - Vance Eleanor R (0001700001) (Reporting)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/1700001/000099900126000010/0000999001-26-000010-index.htm"/>
+<summary type="html">
+ &lt;b&gt;Filed:&lt;/b&gt; 2026-12-10 &lt;b&gt;AccNo:&lt;/b&gt; 0000999001-26-000010 &lt;b&gt;Size:&lt;/b&gt; 5 KB
+</summary>
+<updated>2026-12-10T16:05:00-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000999001-26-000010</id>
+</entry>
+<entry>
+<title>4 - Example Robotics Inc (0000999001) (Issuer)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/999001/000099900126000010/0000999001-26-000010-index.htm"/>
+<summary type="html">
+ &lt;b&gt;Filed:&lt;/b&gt; 2026-12-10 &lt;b&gt;AccNo:&lt;/b&gt; 0000999001-26-000010 &lt;b&gt;Size:&lt;/b&gt; 5 KB
+</summary>
+<updated>2026-12-10T16:05:00-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000999001-26-000010</id>
+</entry>
+<entry>
+<title>4/A - Harbor (Cayman) Partners Ltd (0001700006) (Reporting)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/1700006/000099900226000007/0000999002-26-000007-index.htm"/>
+<summary type="html">
+ &lt;b&gt;Filed:&lt;/b&gt; 2026-12-10 &lt;b&gt;AccNo:&lt;/b&gt; 0000999002-26-000007 &lt;b&gt;Size:&lt;/b&gt; 11 KB
+</summary>
+<updated>2026-12-10T15:40:12-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4/A"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000999002-26-000007</id>
+</entry>
+<entry>
+<title>4/A - Harbor GP LLC (0001700010) (Reporting)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/1700010/000099900226000007/0000999002-26-000007-index.htm"/>
+<summary type="html">
+ &lt;b&gt;Filed:&lt;/b&gt; 2026-12-10 &lt;b&gt;AccNo:&lt;/b&gt; 0000999002-26-000007 &lt;b&gt;Size:&lt;/b&gt; 11 KB
+</summary>
+<updated>2026-12-10T15:40:12-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4/A"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000999002-26-000007</id>
+</entry>
+<entry>
+<title>4/A - Example Biotech Corp (0000999002) (Issuer)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/999002/000099900226000007/0000999002-26-000007-index.htm"/>
+<summary type="html">
+ &lt;b&gt;Filed:&lt;/b&gt; 2026-12-10 &lt;b&gt;AccNo:&lt;/b&gt; 0000999002-26-000007 &lt;b&gt;Size:&lt;/b&gt; 11 KB
+</summary>
+<updated>2026-12-10T15:40:12-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4/A"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000999002-26-000007</id>
+</entry>
+<entry>
+<title>4 - Brightwater Holdings LLC (0001700005) (Reporting)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/1700005/000099900226000003/0000999002-26-000003-index.htm"/>
+<summary type="html">
+ &lt;b&gt;Filed:&lt;/b&gt; 2026-12-10 &lt;b&gt;AccNo:&lt;/b&gt; 0000999002-26-000003 &lt;b&gt;Size:&lt;/b&gt; 6 KB
+</summary>
+<updated>2026-12-10T09:15:30-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4"/>
+</entry>
+<entry>
+<title>4 - Example Biotech Corp (0000999002) (Issuer)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/999002/000099900226000003/0000999002-26-000003-index.htm"/>
+<summary type="html">
+ &lt;b&gt;Filed:&lt;/b&gt; 2026-12-10 &lt;b&gt;AccNo:&lt;/b&gt; 0000999002-26-000003 &lt;b&gt;Size:&lt;/b&gt; 6 KB
+</summary>
+<updated>2026-12-10T09:15:30-05:00</updated>
+<id>urn:tag:sec.gov,2008:accession-number=0000999002-26-000003</id>
+</entry>
+<entry>
+<title>4 - Lindqvist Marta (0001700008) (Reporting)</title>
+<summary type="html">
+ &lt;b&gt;Filed:&lt;/b&gt; 2026-12-10 &lt;b&gt;AccNo:&lt;/b&gt; 0000999004-26-000002 &lt;b&gt;Size:&lt;/b&gt; 4 KB
+</summary>
+<updated>2026-12-10T06:02:11-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4"/>
+</entry>
+</feed>

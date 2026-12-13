@@ -1,0 +1,77 @@
+{
+ "fixture": "ptr_exchange_row.html",
+ "report_id": "5ecc9b5c-07c1-4ec1-bd4a-2db759eff299",
+ "search_row": [
+  "Ron L",
+  "Wyden",
+  "Wyden, Ron (Senator)",
+  "<a href=\"/search/view/ptr/5ecc9b5c-07c1-4ec1-bd4a-2db759eff299/\" target=\"_blank\">Periodic Transaction Report for 08/09/2026</a>",
+  "08/08/2026"
+ ],
+ "ref": {
+  "source": "senate_ptr",
+  "report_id": "5ecc9b5c-07c1-4ec1-bd4a-2db759eff299",
+  "url": "https://efdsearch.senate.gov/search/view/ptr/5ecc9b5c-07c1-4ec1-bd4a-2db759eff299/",
+  "filer_name": "Ron L Wyden",
+  "filing_date": "2026-08-08",
+  "first_name": "Ron L",
+  "last_name": "Wyden",
+  "state_district": null,
+  "amendment": 0,
+  "original_report_date": null,
+  "paper": false,
+  "extra": {
+   "office": "Wyden, Ron (Senator)",
+   "link_text": "Periodic Transaction Report for 08/09/2026",
+   "link_date": "2026-08-09",
+   "raw_first": "Ron L",
+   "raw_last": "Wyden"
+  }
+ },
+ "report": {
+  "filer_name": "Ron L Wyden",
+  "filed_at": "2026-08-09T00:05:00Z",
+  "filed_precision": "minute",
+  "rows": [
+   {
+    "row": "1",
+    "tx_date": "2025-04-30",
+    "owner": "spouse",
+    "owner_raw": "Spouse",
+    "ticker": "AMCR",
+    "asset_name": "BERY - Berry Global Group, Inc. (Exchanged) / Amcor plc Ordinary Shares (Received)",
+    "asset_type": "stock",
+    "asset_type_raw": "Stock",
+    "tx_type": "exchange",
+    "tx_type_raw": "Exchange",
+    "amount_min": 100001.0,
+    "amount_max": 250000.0,
+    "amount_raw": "$100,001 - $250,000",
+    "notified_date": null,
+    "comment": null,
+    "details": {
+     "tickers": [
+      null,
+      "AMCR"
+     ],
+     "assets": [
+      "BERY - Berry Global Group, Inc. (Exchanged)",
+      "Amcor plc Ordinary Shares (Received)"
+     ]
+    }
+   }
+  ],
+  "paper": false,
+  "warnings": [],
+  "extra": {
+   "report_title": "Periodic Transaction Report for 08/08/2026",
+   "report_date": "2026-08-08",
+   "amendment": 0,
+   "filer_heading": "The Honorable Ron L Wyden (Wyden, Ron)",
+   "courtesy_title": "The Honorable",
+   "filer_last_first": "Wyden, Ron",
+   "filed_text": "Filed 08/08/2026 @ 8:05 PM",
+   "stated_total": 1
+  }
+ }
+}

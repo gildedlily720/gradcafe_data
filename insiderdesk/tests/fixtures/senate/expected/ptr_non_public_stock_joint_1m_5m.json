@@ -1,0 +1,71 @@
+{
+ "fixture": "ptr_non_public_stock_joint_1m_5m.html",
+ "report_id": "374c35de-6615-4f76-85b9-7f8922bdcc37",
+ "search_row": [
+  "M. Michael",
+  "Rounds",
+  "Rounds, Mike (Senator)",
+  "<a href=\"/search/view/ptr/374c35de-6615-4f76-85b9-7f8922bdcc37/\" target=\"_blank\">Periodic Transaction Report for 05/06/2026</a>",
+  "05/06/2026"
+ ],
+ "ref": {
+  "source": "senate_ptr",
+  "report_id": "374c35de-6615-4f76-85b9-7f8922bdcc37",
+  "url": "https://efdsearch.senate.gov/search/view/ptr/374c35de-6615-4f76-85b9-7f8922bdcc37/",
+  "filer_name": "M. Michael Rounds",
+  "filing_date": "2026-05-06",
+  "first_name": "M. Michael",
+  "last_name": "Rounds",
+  "state_district": null,
+  "amendment": 0,
+  "original_report_date": null,
+  "paper": false,
+  "extra": {
+   "office": "Rounds, Mike (Senator)",
+   "link_text": "Periodic Transaction Report for 05/06/2026",
+   "link_date": "2026-05-06",
+   "raw_first": "M. Michael",
+   "raw_last": "Rounds"
+  }
+ },
+ "report": {
+  "filer_name": "M. Michael Rounds",
+  "filed_at": "2026-05-06T21:09:00Z",
+  "filed_precision": "minute",
+  "rows": [
+   {
+    "row": "1",
+    "tx_date": "2025-10-10",
+    "owner": "joint",
+    "owner_raw": "Joint",
+    "ticker": null,
+    "asset_name": "Aeronics, Inc.",
+    "asset_type": "other",
+    "asset_type_raw": "Non-Public Stock",
+    "tx_type": "sale_full",
+    "tx_type_raw": "Sale (Full)",
+    "amount_min": 1000001.0,
+    "amount_max": 5000000.0,
+    "amount_raw": "$1,000,001 - $5,000,000",
+    "notified_date": null,
+    "comment": "Publicly disclosed when information became available.",
+    "details": {
+     "company": "Aeronics, Inc. (Austin, TX)",
+     "description": "Equipment Manufacturing"
+    }
+   }
+  ],
+  "paper": false,
+  "warnings": [],
+  "extra": {
+   "report_title": "Periodic Transaction Report for 05/06/2026",
+   "report_date": "2026-05-06",
+   "amendment": 0,
+   "filer_heading": "Mr. M. Michael Rounds (Rounds, Mike)",
+   "courtesy_title": "Mr.",
+   "filer_last_first": "Rounds, Mike",
+   "filed_text": "Filed 05/06/2026 @ 5:09 PM",
+   "stated_total": 1
+  }
+ }
+}

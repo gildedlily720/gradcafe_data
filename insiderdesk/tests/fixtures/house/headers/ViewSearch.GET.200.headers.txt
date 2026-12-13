@@ -1,0 +1,19 @@
+HTTP/1.1 200 Connection Established
+
+HTTP/2 200 
+content-type: text/html; charset=utf-8
+vary: Accept-Encoding, Cookie
+x-frame-options: DENY
+strict-transport-security: max-age=31536000; includeSubDomains; preload
+content-security-policy: default-src 'self'; connect-src 'self' *.house.gov bam.nr-data.net *.surveymonkey.com www.google-analytics.com; script-src 'self' *.googletagmanager.com 'nonce-B2yPHKaXnvFWtRChIbabYmUBFZdVfKKXHbWtWidDVF8' *.newrelic.com bam.nr-data.net www.google-analytics.com 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' www.google-analytics.com; block-all-mixed-content
+x-content-security-policy: default-src 'self'; connect-src 'self' *.house.gov bam.nr-data.net *.surveymonkey.com www.google-analytics.com; script-src 'self' *.googletagmanager.com 'nonce-B2yPHKaXnvFWtRChIbabYmUBFZdVfKKXHbWtWidDVF8' *.newrelic.com bam.nr-data.net www.google-analytics.com 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' www.google-analytics.com; block-all-mixed-content
+x-xss-protection: 1; mode=block
+x-content-type-options: nosniff
+referrer-policy: no-referrer
+content-length: 13741
+expires: Sun, 13 Dec 2026 04:09:40 GMT
+cache-control: max-age=0, no-cache, no-store
+pragma: no-cache
+date: Sun, 13 Dec 2026 04:09:40 GMT
+set-cookie: .AspNetCore.Antiforgery.irol_7OdSko=REDACTED; path=/; samesite=strict; httponly
+

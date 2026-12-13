@@ -1,0 +1,47 @@
+{
+  "fixture": "search/member_2026_CA16.html",
+  "request": {
+    "method": "POST",
+    "path": "/FinancialDisclosure/ViewMemberSearchResult",
+    "form": {
+      "LastName": "",
+      "FilingYear": "2026",
+      "State": "CA",
+      "District": "16"
+    }
+  },
+  "rows": [
+    {
+      "href": "public_disc/ptr-pdfs/2026/20034736.pdf",
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20034736.pdf",
+      "pdf_dir": "ptr-pdfs",
+      "url_year": 2026,
+      "doc_id": "20034736",
+      "office": "CA16",
+      "filing_year": "2026",
+      "filing": "PTR Original"
+    },
+    {
+      "href": "public_disc/ptr-pdfs/2026/9116426.pdf",
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/9116426.pdf",
+      "pdf_dir": "ptr-pdfs",
+      "url_year": 2026,
+      "doc_id": "9116426",
+      "office": "CA16",
+      "filing_year": "2026",
+      "filing": "PTR Original"
+    },
+    {
+      "href": "public_disc/ptr-pdfs/2026/20037958.pdf",
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20037958.pdf",
+      "pdf_dir": "ptr-pdfs",
+      "url_year": 2026,
+      "doc_id": "20037958",
+      "office": "CA16",
+      "filing_year": "2026",
+      "filing": "PTR Original"
+    }
+  ],
+  "row_count": 3,
+  "note": "Name anchor text intentionally omitted from this golden; see the raw fixture."
+}

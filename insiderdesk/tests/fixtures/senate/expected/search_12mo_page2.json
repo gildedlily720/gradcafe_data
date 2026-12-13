@@ -1,0 +1,1127 @@
+{
+ "fixture": "search_12mo_page2.json",
+ "records_total": 156,
+ "warnings": [],
+ "refs": [
+  {
+   "source": "senate_ptr",
+   "report_id": "88c765c5-6550-47af-a81d-2e052c1c1b7e",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/88c765c5-6550-47af-a81d-2e052c1c1b7e/",
+   "filer_name": "John Boozman",
+   "filing_date": "2026-04-14",
+   "first_name": "John",
+   "last_name": "Boozman",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Boozman, John (Senator)",
+    "link_text": "Periodic Transaction Report for 04/14/2026",
+    "link_date": "2026-04-14",
+    "raw_first": "John",
+    "raw_last": "Boozman"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "aa38bdb0-5847-4bec-8e36-80d6ffc90837",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/aa38bdb0-5847-4bec-8e36-80d6ffc90837/",
+   "filer_name": "Shelley M Capito",
+   "filing_date": "2026-04-12",
+   "first_name": "Shelley M",
+   "last_name": "Capito",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Capito, Shelley Moore (Senator)",
+    "link_text": "Periodic Transaction Report for 04/12/2026",
+    "link_date": "2026-04-12",
+    "raw_first": "Shelley M",
+    "raw_last": "Capito"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "853d0789-28db-4789-9654-a73cff7740d7",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/853d0789-28db-4789-9654-a73cff7740d7/",
+   "filer_name": "Sheldon Whitehouse",
+   "filing_date": "2026-04-08",
+   "first_name": "Sheldon",
+   "last_name": "Whitehouse",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Whitehouse, Sheldon (Senator)",
+    "link_text": "Periodic Transaction Report for 04/08/2026",
+    "link_date": "2026-04-08",
+    "raw_first": "Sheldon",
+    "raw_last": "Whitehouse"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "e5e9e7aa-ffd0-4414-8d2e-1cb7592b9797",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/e5e9e7aa-ffd0-4414-8d2e-1cb7592b9797/",
+   "filer_name": "Susan M Collins",
+   "filing_date": "2026-04-08",
+   "first_name": "Susan M",
+   "last_name": "Collins",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Collins, Susan M. (Senator)",
+    "link_text": "Periodic Transaction Report for 04/08/2026",
+    "link_date": "2026-04-08",
+    "raw_first": "Susan M",
+    "raw_last": "Collins"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "f028d2ce-4ab7-41a8-a67a-91675b6941d7",
+   "url": "https://efdsearch.senate.gov/search/view/paper/f028d2ce-4ab7-41a8-a67a-91675b6941d7/",
+   "filer_name": "RICHARD BLUMENTHAL",
+   "filing_date": "2026-04-08",
+   "first_name": "RICHARD",
+   "last_name": "BLUMENTHAL",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": true,
+   "extra": {
+    "office": "Senator",
+    "link_text": "Periodic Transaction Report for 04/08/2026",
+    "link_date": "2026-04-08",
+    "raw_first": "RICHARD ",
+    "raw_last": "BLUMENTHAL"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "ab712d8d-1afd-4f09-b29e-f1b65bba50b8",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/ab712d8d-1afd-4f09-b29e-f1b65bba50b8/",
+   "filer_name": "Shelley M Capito",
+   "filing_date": "2026-04-04",
+   "first_name": "Shelley M",
+   "last_name": "Capito",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Capito, Shelley Moore (Senator)",
+    "link_text": "Periodic Transaction Report for 04/04/2026",
+    "link_date": "2026-04-04",
+    "raw_first": "Shelley M",
+    "raw_last": "Capito"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "8d93e30a-19a8-43a9-93d8-e95d629b1039",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/8d93e30a-19a8-43a9-93d8-e95d629b1039/",
+   "filer_name": "John Fetterman",
+   "filing_date": "2026-04-03",
+   "first_name": "John",
+   "last_name": "Fetterman",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Fetterman, John (Senator)",
+    "link_text": "Periodic Transaction Report for 04/03/2026",
+    "link_date": "2026-04-03",
+    "raw_first": "John",
+    "raw_last": "Fetterman"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "5a00d807-84f1-409b-9cb0-566e59553e38",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/5a00d807-84f1-409b-9cb0-566e59553e38/",
+   "filer_name": "Tina Smith",
+   "filing_date": "2026-04-02",
+   "first_name": "Tina",
+   "last_name": "Smith",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Smith, Tina (Senator)",
+    "link_text": "Periodic Transaction Report for 04/02/2026",
+    "link_date": "2026-04-02",
+    "raw_first": "Tina",
+    "raw_last": "Smith"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "b7c1a149-760f-4a4e-96a7-e2d689bccd2e",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/b7c1a149-760f-4a4e-96a7-e2d689bccd2e/",
+   "filer_name": "David H McCormick",
+   "filing_date": "2026-03-28",
+   "first_name": "David H",
+   "last_name": "McCormick",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "McCormick, David H. (Senator)",
+    "link_text": "Periodic Transaction Report for 03/28/2026",
+    "link_date": "2026-03-28",
+    "raw_first": "David H",
+    "raw_last": "McCormick"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "1e345459-9cbe-4434-99ed-eaca63641fb3",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/1e345459-9cbe-4434-99ed-eaca63641fb3/",
+   "filer_name": "David H McCormick",
+   "filing_date": "2026-03-25",
+   "first_name": "David H",
+   "last_name": "McCormick",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "McCormick, David H. (Senator)",
+    "link_text": "Periodic Transaction Report for 03/26/2026",
+    "link_date": "2026-03-26",
+    "raw_first": "David H",
+    "raw_last": "McCormick"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "f6e2adb6-d995-4d21-ad04-5325892a0bf9",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/f6e2adb6-d995-4d21-ad04-5325892a0bf9/",
+   "filer_name": "Susan M Collins",
+   "filing_date": "2026-03-25",
+   "first_name": "Susan M",
+   "last_name": "Collins",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Collins, Susan M. (Senator)",
+    "link_text": "Periodic Transaction Report for 03/25/2026",
+    "link_date": "2026-03-25",
+    "raw_first": "Susan M",
+    "raw_last": "Collins"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "09b9c1ed-1d73-4f17-b6f8-7b2d92021c5b",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/09b9c1ed-1d73-4f17-b6f8-7b2d92021c5b/",
+   "filer_name": "Angus S King, Jr.",
+   "filing_date": "2026-03-24",
+   "first_name": "Angus S",
+   "last_name": "King, Jr.",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "King, Angus (Senator)",
+    "link_text": "Periodic Transaction Report for 03/24/2026",
+    "link_date": "2026-03-24",
+    "raw_first": "Angus S",
+    "raw_last": "King, Jr."
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "8ee57a8c-076d-4e8b-bf04-061edaf0724e",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/8ee57a8c-076d-4e8b-bf04-061edaf0724e/",
+   "filer_name": "A. Mitchell McConnell, Jr.",
+   "filing_date": "2026-03-19",
+   "first_name": "A. Mitchell",
+   "last_name": "McConnell, Jr.",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "McConnell, A. Mitchell Jr. (Senator)",
+    "link_text": "Periodic Transaction Report for 03/19/2026",
+    "link_date": "2026-03-19",
+    "raw_first": "A. Mitchell",
+    "raw_last": "McConnell, Jr."
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "d337c392-e0aa-428e-be93-44a327b90d08",
+   "url": "https://efdsearch.senate.gov/search/view/paper/d337c392-e0aa-428e-be93-44a327b90d08/",
+   "filer_name": "RICHARD BLUMENTHAL",
+   "filing_date": "2026-03-13",
+   "first_name": "RICHARD",
+   "last_name": "BLUMENTHAL",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": true,
+   "extra": {
+    "office": "Senator",
+    "link_text": "Periodic Transaction Report for 03/13/2026",
+    "link_date": "2026-03-13",
+    "raw_first": "RICHARD ",
+    "raw_last": "BLUMENTHAL"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "f586922d-6083-44e5-8a32-769290389416",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/f586922d-6083-44e5-8a32-769290389416/",
+   "filer_name": "Markwayne Mullin",
+   "filing_date": "2026-03-10",
+   "first_name": "Markwayne",
+   "last_name": "Mullin",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Mullin, Markwayne (Senator)",
+    "link_text": "Periodic Transaction Report for 03/10/2026",
+    "link_date": "2026-03-10",
+    "raw_first": "Markwayne",
+    "raw_last": "Mullin"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "2b56957f-6859-43e2-a447-898509c7f142",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/2b56957f-6859-43e2-a447-898509c7f142/",
+   "filer_name": "John Boozman",
+   "filing_date": "2026-03-06",
+   "first_name": "John",
+   "last_name": "Boozman",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Boozman, John (Senator)",
+    "link_text": "Periodic Transaction Report for 03/06/2026",
+    "link_date": "2026-03-06",
+    "raw_first": "John",
+    "raw_last": "Boozman"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "141ea86c-9411-4d3f-ae9b-ce6e5e8065d1",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/141ea86c-9411-4d3f-ae9b-ce6e5e8065d1/",
+   "filer_name": "John Boozman",
+   "filing_date": "2026-03-06",
+   "first_name": "John",
+   "last_name": "Boozman",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Boozman, John (Senator)",
+    "link_text": "Periodic Transaction Report for 03/06/2026",
+    "link_date": "2026-03-06",
+    "raw_first": "John",
+    "raw_last": "Boozman"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "4ce4bf43-4f25-4cc0-b084-4ab230a1b080",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/4ce4bf43-4f25-4cc0-b084-4ab230a1b080/",
+   "filer_name": "Sheldon Whitehouse",
+   "filing_date": "2026-03-06",
+   "first_name": "Sheldon",
+   "last_name": "Whitehouse",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Whitehouse, Sheldon (Senator)",
+    "link_text": "Periodic Transaction Report for 03/06/2026",
+    "link_date": "2026-03-06",
+    "raw_first": "Sheldon",
+    "raw_last": "Whitehouse"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "f7a22ac4-87ea-46e3-9303-c84d8b1ed6e0",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/f7a22ac4-87ea-46e3-9303-c84d8b1ed6e0/",
+   "filer_name": "John Fetterman",
+   "filing_date": "2026-03-05",
+   "first_name": "John",
+   "last_name": "Fetterman",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Fetterman, John (Senator)",
+    "link_text": "Periodic Transaction Report for 03/05/2026",
+    "link_date": "2026-03-05",
+    "raw_first": "John",
+    "raw_last": "Fetterman"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "a27cbd70-4bc0-4e69-a444-387de64d14f8",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/a27cbd70-4bc0-4e69-a444-387de64d14f8/",
+   "filer_name": "David H McCormick",
+   "filing_date": "2026-03-04",
+   "first_name": "David H",
+   "last_name": "McCormick",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "McCormick, David H. (Senator)",
+    "link_text": "Periodic Transaction Report for 03/05/2026",
+    "link_date": "2026-03-05",
+    "raw_first": "David H",
+    "raw_last": "McCormick"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "31980453-e298-4f21-9134-5d0b1a0e6491",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/31980453-e298-4f21-9134-5d0b1a0e6491/",
+   "filer_name": "John W Hickenlooper",
+   "filing_date": "2026-03-04",
+   "first_name": "John W",
+   "last_name": "Hickenlooper",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Hickenlooper, John (Senator)",
+    "link_text": "Periodic Transaction Report for 03/04/2026",
+    "link_date": "2026-03-04",
+    "raw_first": "John W",
+    "raw_last": "Hickenlooper"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "29828a0d-22e7-4acf-b0e4-2a340947b79e",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/29828a0d-22e7-4acf-b0e4-2a340947b79e/",
+   "filer_name": "Shelley M Capito",
+   "filing_date": "2026-03-04",
+   "first_name": "Shelley M",
+   "last_name": "Capito",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Capito, Shelley Moore (Senator)",
+    "link_text": "Periodic Transaction Report for 03/04/2026",
+    "link_date": "2026-03-04",
+    "raw_first": "Shelley M",
+    "raw_last": "Capito"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "12848a78-c94a-4813-9051-5b3063c718a9",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/12848a78-c94a-4813-9051-5b3063c718a9/",
+   "filer_name": "William F Hagerty, IV",
+   "filing_date": "2026-03-02",
+   "first_name": "William F",
+   "last_name": "Hagerty, IV",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Hagerty, Bill (Senator)",
+    "link_text": "Periodic Transaction Report for 03/02/2026",
+    "link_date": "2026-03-02",
+    "raw_first": "William F",
+    "raw_last": "Hagerty, IV"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "315cd41e-0e2e-492b-9fc6-32bb92100734",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/315cd41e-0e2e-492b-9fc6-32bb92100734/",
+   "filer_name": "Markwayne Mullin",
+   "filing_date": "2026-03-02",
+   "first_name": "Markwayne",
+   "last_name": "Mullin",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Mullin, Markwayne (Senator)",
+    "link_text": "Periodic Transaction Report for 03/02/2026",
+    "link_date": "2026-03-02",
+    "raw_first": "Markwayne",
+    "raw_last": "Mullin"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "f3dc67af-1a91-4d58-a98f-f5adec91ecd7",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/f3dc67af-1a91-4d58-a98f-f5adec91ecd7/",
+   "filer_name": "William F Hagerty, IV",
+   "filing_date": "2026-02-23",
+   "first_name": "William F",
+   "last_name": "Hagerty, IV",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Hagerty, Bill (Senator)",
+    "link_text": "Periodic Transaction Report for 02/23/2026",
+    "link_date": "2026-02-23",
+    "raw_first": "William F",
+    "raw_last": "Hagerty, IV"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "f977c281-48c1-4de0-af95-6765127f4720",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/f977c281-48c1-4de0-af95-6765127f4720/",
+   "filer_name": "David H McCormick",
+   "filing_date": "2026-02-22",
+   "first_name": "David H",
+   "last_name": "McCormick",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "McCormick, David H. (Senator)",
+    "link_text": "Periodic Transaction Report for 02/23/2026",
+    "link_date": "2026-02-23",
+    "raw_first": "David H",
+    "raw_last": "McCormick"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "bd886067-927f-48a8-9d43-8ab6fa713f98",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/bd886067-927f-48a8-9d43-8ab6fa713f98/",
+   "filer_name": "John Boozman",
+   "filing_date": "2026-02-15",
+   "first_name": "John",
+   "last_name": "Boozman",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Boozman, John (Senator)",
+    "link_text": "Periodic Transaction Report for 02/15/2026",
+    "link_date": "2026-02-15",
+    "raw_first": "John",
+    "raw_last": "Boozman"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "135ebfe9-099e-4d58-ba46-f739b90d61da",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/135ebfe9-099e-4d58-ba46-f739b90d61da/",
+   "filer_name": "John Boozman",
+   "filing_date": "2026-02-15",
+   "first_name": "John",
+   "last_name": "Boozman",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Boozman, John (Senator)",
+    "link_text": "Periodic Transaction Report for 02/15/2026",
+    "link_date": "2026-02-15",
+    "raw_first": "John",
+    "raw_last": "Boozman"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "ab93dc59-4217-40a6-bee8-ba19deae027a",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/ab93dc59-4217-40a6-bee8-ba19deae027a/",
+   "filer_name": "Susan M Collins",
+   "filing_date": "2026-02-13",
+   "first_name": "Susan M",
+   "last_name": "Collins",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Collins, Susan M. (Senator)",
+    "link_text": "Periodic Transaction Report for 02/14/2026",
+    "link_date": "2026-02-14",
+    "raw_first": "Susan M",
+    "raw_last": "Collins"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "068274e1-4b7a-4453-a242-563dde4c10d8",
+   "url": "https://efdsearch.senate.gov/search/view/paper/068274e1-4b7a-4453-a242-563dde4c10d8/",
+   "filer_name": "RICHARD BLUMENTHAL",
+   "filing_date": "2026-02-12",
+   "first_name": "RICHARD",
+   "last_name": "BLUMENTHAL",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": true,
+   "extra": {
+    "office": "Senator",
+    "link_text": "Periodic Transaction Report for 02/12/2026",
+    "link_date": "2026-02-12",
+    "raw_first": "RICHARD ",
+    "raw_last": "BLUMENTHAL"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "83722654-25b1-499e-8ad5-4a1349d993a6",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/83722654-25b1-499e-8ad5-4a1349d993a6/",
+   "filer_name": "John W Hickenlooper",
+   "filing_date": "2026-02-06",
+   "first_name": "John W",
+   "last_name": "Hickenlooper",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Hickenlooper, John (Senator)",
+    "link_text": "Periodic Transaction Report for 02/06/2026",
+    "link_date": "2026-02-06",
+    "raw_first": "John W",
+    "raw_last": "Hickenlooper"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "863cb85f-ff3b-41b2-ac1b-7d82f427c7b4",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/863cb85f-ff3b-41b2-ac1b-7d82f427c7b4/",
+   "filer_name": "Shelley M Capito",
+   "filing_date": "2026-02-05",
+   "first_name": "Shelley M",
+   "last_name": "Capito",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Capito, Shelley Moore (Senator)",
+    "link_text": "Periodic Transaction Report for 02/05/2026",
+    "link_date": "2026-02-05",
+    "raw_first": "Shelley M",
+    "raw_last": "Capito"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "98b3317b-2632-48c3-b636-d5555c4680ca",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/98b3317b-2632-48c3-b636-d5555c4680ca/",
+   "filer_name": "Markwayne Mullin",
+   "filing_date": "2026-02-04",
+   "first_name": "Markwayne",
+   "last_name": "Mullin",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Mullin, Markwayne (Senator)",
+    "link_text": "Periodic Transaction Report for 02/04/2026",
+    "link_date": "2026-02-04",
+    "raw_first": "Markwayne",
+    "raw_last": "Mullin"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "d8dd8a6c-08c7-4432-8e62-5cd0ee9c4a8e",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/d8dd8a6c-08c7-4432-8e62-5cd0ee9c4a8e/",
+   "filer_name": "Sheldon Whitehouse",
+   "filing_date": "2026-02-04",
+   "first_name": "Sheldon",
+   "last_name": "Whitehouse",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Whitehouse, Sheldon (Senator)",
+    "link_text": "Periodic Transaction Report for 02/04/2026",
+    "link_date": "2026-02-04",
+    "raw_first": "Sheldon",
+    "raw_last": "Whitehouse"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "a8f2bab8-0feb-49cf-b80f-9826cb4a7a4c",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/a8f2bab8-0feb-49cf-b80f-9826cb4a7a4c/",
+   "filer_name": "Tina Smith",
+   "filing_date": "2026-01-30",
+   "first_name": "Tina",
+   "last_name": "Smith",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Smith, Tina (Senator)",
+    "link_text": "Periodic Transaction Report for 01/30/2026",
+    "link_date": "2026-01-30",
+    "raw_first": "Tina",
+    "raw_last": "Smith"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "37900303-65bf-467d-962b-76555d510b28",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/37900303-65bf-467d-962b-76555d510b28/",
+   "filer_name": "Katie Britt",
+   "filing_date": "2026-01-29",
+   "first_name": "Katie",
+   "last_name": "Britt",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Britt, Katie (Senator)",
+    "link_text": "Periodic Transaction Report for 01/29/2026",
+    "link_date": "2026-01-29",
+    "raw_first": "Katie",
+    "raw_last": "Britt"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "28e79480-3dcb-4793-86ed-48e7fd214587",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/28e79480-3dcb-4793-86ed-48e7fd214587/",
+   "filer_name": "Katie Britt",
+   "filing_date": "2026-01-26",
+   "first_name": "Katie",
+   "last_name": "Britt",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Britt, Katie (Senator)",
+    "link_text": "Periodic Transaction Report for 01/26/2026",
+    "link_date": "2026-01-26",
+    "raw_first": "Katie",
+    "raw_last": "Britt"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "d7cae837-f73c-4eb1-b9fb-e510f53d65de",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/d7cae837-f73c-4eb1-b9fb-e510f53d65de/",
+   "filer_name": "Angus S King, Jr.",
+   "filing_date": "2026-01-26",
+   "first_name": "Angus S",
+   "last_name": "King, Jr.",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "King, Angus (Senator)",
+    "link_text": "Periodic Transaction Report for 01/26/2026",
+    "link_date": "2026-01-26",
+    "raw_first": "Angus S",
+    "raw_last": "King, Jr."
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "5dfd6dd1-5c2f-4398-984b-79c88380fc84",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/5dfd6dd1-5c2f-4398-984b-79c88380fc84/",
+   "filer_name": "Gary C Peters",
+   "filing_date": "2026-01-20",
+   "first_name": "Gary C",
+   "last_name": "Peters",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Peters, Gary (Senator)",
+    "link_text": "Periodic Transaction Report for 01/20/2026",
+    "link_date": "2026-01-20",
+    "raw_first": "Gary C",
+    "raw_last": "Peters"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "f873aeb4-adbb-4934-a188-79416a2e4c76",
+   "url": "https://efdsearch.senate.gov/search/view/paper/f873aeb4-adbb-4934-a188-79416a2e4c76/",
+   "filer_name": "RICHARD BLUMENTHAL",
+   "filing_date": "2026-01-20",
+   "first_name": "RICHARD",
+   "last_name": "BLUMENTHAL",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": true,
+   "extra": {
+    "office": "Senator",
+    "link_text": "Periodic Transaction Report for 01/20/2026",
+    "link_date": "2026-01-20",
+    "raw_first": "RICHARD ",
+    "raw_last": "BLUMENTHAL"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "b195126e-7bb2-4d54-baf5-e6fc8e7a0165",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/b195126e-7bb2-4d54-baf5-e6fc8e7a0165/",
+   "filer_name": "Markwayne Mullin",
+   "filing_date": "2026-01-16",
+   "first_name": "Markwayne",
+   "last_name": "Mullin",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Mullin, Markwayne (Senator)",
+    "link_text": "Periodic Transaction Report for 01/16/2026",
+    "link_date": "2026-01-16",
+    "raw_first": "Markwayne",
+    "raw_last": "Mullin"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "5a8fc13a-c5aa-44b1-a72e-a68badbdd5f4",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/5a8fc13a-c5aa-44b1-a72e-a68badbdd5f4/",
+   "filer_name": "Mark R Warner",
+   "filing_date": "2026-01-16",
+   "first_name": "Mark R",
+   "last_name": "Warner",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Warner, Mark (Senator)",
+    "link_text": "Periodic Transaction Report for 01/16/2026",
+    "link_date": "2026-01-16",
+    "raw_first": "Mark R",
+    "raw_last": "Warner"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "b2bdf363-af39-43c8-ae93-13ed14aa3752",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/b2bdf363-af39-43c8-ae93-13ed14aa3752/",
+   "filer_name": "Thomas H Tuberville",
+   "filing_date": "2026-01-15",
+   "first_name": "Thomas H",
+   "last_name": "Tuberville",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Tuberville, Tommy (Senator)",
+    "link_text": "Periodic Transaction Report for 01/15/2026",
+    "link_date": "2026-01-15",
+    "raw_first": "Thomas H",
+    "raw_last": "Tuberville"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "7ab0d2fd-19ea-459d-a1d9-3701e2cc8e93",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/7ab0d2fd-19ea-459d-a1d9-3701e2cc8e93/",
+   "filer_name": "Markwayne Mullin",
+   "filing_date": "2026-01-13",
+   "first_name": "Markwayne",
+   "last_name": "Mullin",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Mullin, Markwayne (Senator)",
+    "link_text": "Periodic Transaction Report for 01/13/2026",
+    "link_date": "2026-01-13",
+    "raw_first": "Markwayne",
+    "raw_last": "Mullin"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "a71d2e2b-337a-4d0f-bf2f-a4c9a0c1f6dc",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/a71d2e2b-337a-4d0f-bf2f-a4c9a0c1f6dc/",
+   "filer_name": "A. Mitchell McConnell, Jr.",
+   "filing_date": "2026-01-13",
+   "first_name": "A. Mitchell",
+   "last_name": "McConnell, Jr.",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "McConnell, A. Mitchell Jr. (Senator)",
+    "link_text": "Periodic Transaction Report for 01/13/2026",
+    "link_date": "2026-01-13",
+    "raw_first": "A. Mitchell",
+    "raw_last": "McConnell, Jr."
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "d3daa40b-123d-4451-9974-02bf5a96d8da",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/d3daa40b-123d-4451-9974-02bf5a96d8da/",
+   "filer_name": "John Boozman",
+   "filing_date": "2026-01-13",
+   "first_name": "John",
+   "last_name": "Boozman",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Boozman, John (Senator)",
+    "link_text": "Periodic Transaction Report for 01/13/2026",
+    "link_date": "2026-01-13",
+    "raw_first": "John",
+    "raw_last": "Boozman"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "0677bd3f-167e-4cae-8f1d-05eb4340fcdc",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/0677bd3f-167e-4cae-8f1d-05eb4340fcdc/",
+   "filer_name": "John Boozman",
+   "filing_date": "2026-01-13",
+   "first_name": "John",
+   "last_name": "Boozman",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Boozman, John (Senator)",
+    "link_text": "Periodic Transaction Report for 01/13/2026",
+    "link_date": "2026-01-13",
+    "raw_first": "John",
+    "raw_last": "Boozman"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "de8efd52-6618-4e4f-bd3d-d3e32cccaa0c",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/de8efd52-6618-4e4f-bd3d-d3e32cccaa0c/",
+   "filer_name": "Bernie Moreno",
+   "filing_date": "2026-01-09",
+   "first_name": "Bernie",
+   "last_name": "Moreno",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Moreno, Bernardo (Senator)",
+    "link_text": "Periodic Transaction Report for 01/09/2026",
+    "link_date": "2026-01-09",
+    "raw_first": "Bernie",
+    "raw_last": "Moreno"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "0dbb004e-a36f-4554-986d-d8b1a9a4769a",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/0dbb004e-a36f-4554-986d-d8b1a9a4769a/",
+   "filer_name": "Gary C Peters",
+   "filing_date": "2026-01-07",
+   "first_name": "Gary C",
+   "last_name": "Peters",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Peters, Gary (Senator)",
+    "link_text": "Periodic Transaction Report for 01/07/2026",
+    "link_date": "2026-01-07",
+    "raw_first": "Gary C",
+    "raw_last": "Peters"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "abe1d99a-f229-49cd-af07-301511ecf0d1",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/abe1d99a-f229-49cd-af07-301511ecf0d1/",
+   "filer_name": "John W Hickenlooper",
+   "filing_date": "2026-01-06",
+   "first_name": "John W",
+   "last_name": "Hickenlooper",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Hickenlooper, John (Senator)",
+    "link_text": "Periodic Transaction Report for 01/06/2026",
+    "link_date": "2026-01-06",
+    "raw_first": "John W",
+    "raw_last": "Hickenlooper"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "3e408f48-f710-420d-ba46-d2269c689a8a",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/3e408f48-f710-420d-ba46-d2269c689a8a/",
+   "filer_name": "John Fetterman",
+   "filing_date": "2026-01-06",
+   "first_name": "John",
+   "last_name": "Fetterman",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Fetterman, John (Senator)",
+    "link_text": "Periodic Transaction Report for 01/06/2026",
+    "link_date": "2026-01-06",
+    "raw_first": "John",
+    "raw_last": "Fetterman"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "439c1ac8-2955-486b-9f9c-4f1c6524671a",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/439c1ac8-2955-486b-9f9c-4f1c6524671a/",
+   "filer_name": "Shelley M Capito",
+   "filing_date": "2026-01-06",
+   "first_name": "Shelley M",
+   "last_name": "Capito",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Capito, Shelley Moore (Senator)",
+    "link_text": "Periodic Transaction Report for 01/06/2026",
+    "link_date": "2026-01-06",
+    "raw_first": "Shelley M",
+    "raw_last": "Capito"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "89777dd7-42ff-4095-bc54-7204a14232d4",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/89777dd7-42ff-4095-bc54-7204a14232d4/",
+   "filer_name": "Lindsey Graham",
+   "filing_date": "2026-01-06",
+   "first_name": "Lindsey",
+   "last_name": "Graham",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Graham, Lindsey (Senator)",
+    "link_text": "Periodic Transaction Report for 01/06/2026",
+    "link_date": "2026-01-06",
+    "raw_first": "Lindsey",
+    "raw_last": "Graham"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "e337e1b4-ff0a-4b83-8a58-1d25a81ea26f",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/e337e1b4-ff0a-4b83-8a58-1d25a81ea26f/",
+   "filer_name": "David H McCormick",
+   "filing_date": "2025-12-26",
+   "first_name": "David H",
+   "last_name": "McCormick",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "McCormick, David H. (Senator)",
+    "link_text": "Periodic Transaction Report for 12/26/2025",
+    "link_date": "2025-12-26",
+    "raw_first": "David H",
+    "raw_last": "McCormick"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "13a0fc2a-bbbb-4c1b-b380-d315e198d2a3",
+   "url": "https://efdsearch.senate.gov/search/view/paper/13a0fc2a-bbbb-4c1b-b380-d315e198d2a3/",
+   "filer_name": "RICHARD BLUMENTHAL",
+   "filing_date": "2025-12-22",
+   "first_name": "RICHARD",
+   "last_name": "BLUMENTHAL",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": true,
+   "extra": {
+    "office": "Senator",
+    "link_text": "Periodic Transaction Report for 12/22/2025",
+    "link_date": "2025-12-22",
+    "raw_first": "RICHARD ",
+    "raw_last": "BLUMENTHAL"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "30986bcb-c94b-406a-8c4c-2927590e1d22",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/30986bcb-c94b-406a-8c4c-2927590e1d22/",
+   "filer_name": "A. Mitchell McConnell, Jr.",
+   "filing_date": "2025-12-19",
+   "first_name": "A. Mitchell",
+   "last_name": "McConnell, Jr.",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "McConnell, A. Mitchell Jr. (Senator)",
+    "link_text": "Periodic Transaction Report for 12/19/2025",
+    "link_date": "2025-12-19",
+    "raw_first": "A. Mitchell",
+    "raw_last": "McConnell, Jr."
+   }
+  }
+ ]
+}

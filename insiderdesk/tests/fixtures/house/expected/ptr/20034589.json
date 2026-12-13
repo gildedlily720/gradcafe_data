@@ -1,0 +1,46 @@
+{
+  "doc_id": "20034589",
+  "source": {
+    "pdf": "ptr/20034589.pdf",
+    "url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20034589.pdf",
+    "index_year": 2026,
+    "index_filing_type": "P",
+    "index_filing_date": "2026-05-20",
+    "index_state_dst": "TN09"
+  },
+  "page_count": 1,
+  "filer": {
+    "name": "Hon. Steve Cohen",
+    "status": "Member",
+    "state_district": "TN09"
+  },
+  "signed_name": "Hon. Steve Cohen",
+  "signed_date": "2026-05-20",
+  "ipo": false,
+  "document_comments": null,
+  "transactions": [
+    {
+      "n": 1,
+      "transaction_id": null,
+      "owner": null,
+      "asset_raw": "US Treas Bill Mat 10/29/2026 DTD 10/30/2025 [GS]",
+      "asset_name": "US Treas Bill Mat 10/29/2026 DTD 10/30/2025",
+      "ticker": null,
+      "asset_type": "GS",
+      "transaction_type": "P",
+      "transaction_date": "2026-05-04",
+      "notification_date": "2026-05-12",
+      "amount_raw": "$50,001 - $100,000",
+      "amount_kind": "range",
+      "amount_min": 50001,
+      "amount_max": 100000,
+      "amount_exact": null,
+      "cap_gains_over_200": false,
+      "filing_status": "New",
+      "subholding_of": "Stephens Advantage Account",
+      "location": null,
+      "description": null,
+      "comments": null
+    }
+  ]
+}

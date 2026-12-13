@@ -1,0 +1,14 @@
+HTTP/1.1 200 Connection Established
+
+HTTP/2 404 
+x-amzn-requestid: 72644b33-3d5b-4f05-b24e-db3b382810e6
+x-amz-apigw-id: IT1O3HtdIAMEH0A=
+x-amzn-trace-id: Root=1-6b1e3591-021d63398dc3b7f951499194
+content-type: application/json
+content-length: 317
+expires: Sun, 13 Dec 2026 06:05:05 GMT
+cache-control: max-age=0, no-cache, no-store
+pragma: no-cache
+date: Sun, 13 Dec 2026 06:05:05 GMT
+strict-transport-security: max-age=31536000 ; preload
+

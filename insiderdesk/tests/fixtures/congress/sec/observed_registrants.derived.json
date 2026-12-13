@@ -1,0 +1,1254 @@
+[
+ {
+  "cik": "4962",
+  "name": "AMERICAN EXPRESS CO",
+  "tickers": [
+   "AXP"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "6199",
+  "sicDescription": "Finance Services",
+  "ownerOrg": "02 Finance",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "12927",
+  "name": "BOEING CO",
+  "tickers": [
+   "BA",
+   "BA-PA"
+  ],
+  "exchanges": [
+   "NYSE",
+   "NYSE"
+  ],
+  "sic": "3721",
+  "sicDescription": "Aircraft",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "18230",
+  "name": "CATERPILLAR INC",
+  "tickers": [
+   "CAT"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "3531",
+  "sicDescription": "Construction Machinery & Equip",
+  "ownerOrg": "06 Technology",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "19617",
+  "name": "JPMORGAN CHASE & CO",
+  "tickers": [
+   "JPM",
+   "JPM-PC",
+   "AMJB",
+   "JPM-PD",
+   "JPM-PJ",
+   "JPM-PK",
+   "JPM-PL",
+   "JPM-PM",
+   "VYLD"
+  ],
+  "exchanges": [
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE"
+  ],
+  "sic": "6021",
+  "sicDescription": "National Commercial Banks",
+  "ownerOrg": "02 Finance",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "21344",
+  "name": "COCA COLA CO",
+  "tickers": [
+   "KO"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "2080",
+  "sicDescription": "Beverages",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "27904",
+  "name": "DELTA AIR LINES, INC.",
+  "tickers": [
+   "DAL"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "4512",
+  "sicDescription": "Air Transportation, Scheduled",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "34088",
+  "name": "EXXON MOBIL CORP",
+  "tickers": [],
+  "exchanges": [],
+  "sic": "2911",
+  "sicDescription": "Petroleum Refining",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "36104",
+  "name": "US BANCORP \\DE\\",
+  "tickers": [
+   "USB",
+   "USB-PA",
+   "USB-PH",
+   "USB-PP",
+   "USB-PQ",
+   "USB-PR",
+   "USB-PS"
+  ],
+  "exchanges": [
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE"
+  ],
+  "sic": "6021",
+  "sicDescription": "National Commercial Banks",
+  "ownerOrg": "02 Finance",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "40533",
+  "name": "GENERAL DYNAMICS CORP",
+  "tickers": [
+   "GD"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "3730",
+  "sicDescription": "Ship & Boat Building & Repairing",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "64803",
+  "name": "CVS HEALTH Corp",
+  "tickers": [
+   "CVS"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "5912",
+  "sicDescription": "Retail-Drug Stores and Proprietary Stores",
+  "ownerOrg": "07 Trade & Services",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "73309",
+  "name": "NUCOR CORP",
+  "tickers": [
+   "NUE"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "3312",
+  "sicDescription": "Steel Works, Blast Furnaces & Rolling Mills (Coke Ovens)",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "78003",
+  "name": "PFIZER INC",
+  "tickers": [
+   "PFE"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "2834",
+  "sicDescription": "Pharmaceutical Preparations",
+  "ownerOrg": "03 Life Sciences",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "80661",
+  "name": "PROGRESSIVE CORP/OH/",
+  "tickers": [
+   "PGR"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "6331",
+  "sicDescription": "Fire, Marine & Casualty Insurance",
+  "ownerOrg": "02 Finance",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "87347",
+  "name": "SLB LIMITED/NV",
+  "tickers": [
+   "SLB"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "1389",
+  "sicDescription": "Oil & Gas Field Services, NEC",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "97745",
+  "name": "THERMO FISHER SCIENTIFIC INC.",
+  "tickers": [
+   "TMO"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "3829",
+  "sicDescription": "Measuring & Controlling Devices, NEC",
+  "ownerOrg": "08 Industrial Applications and Services",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "100493",
+  "name": "TYSON FOODS, INC.",
+  "tickers": [
+   "TSN"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "2015",
+  "sicDescription": "Poultry Slaughtering and Processing",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "100885",
+  "name": "UNION PACIFIC CORP",
+  "tickers": [
+   "UNP"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "4011",
+  "sicDescription": "Railroads, Line-Haul Operating",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "101829",
+  "name": "RTX Corp",
+  "tickers": [
+   "RTX"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "3724",
+  "sicDescription": "Aircraft Engines & Engine Parts",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "202058",
+  "name": "L3HARRIS TECHNOLOGIES, INC. /DE/",
+  "tickers": [
+   "LHX"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "3812",
+  "sicDescription": "Search, Detection, Navigation, Guidance, Aeronautical Sys",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "310522",
+  "name": "FEDERAL NATIONAL MORTGAGE ASSOCIATION FANNIE MAE",
+  "tickers": [
+   "FNMA",
+   "FNMFN",
+   "FNMAM",
+   "FNMAN",
+   "FNMAI",
+   "FNMAT",
+   "FNMAK",
+   "FNMAL",
+   "FNMFM",
+   "FNMAO",
+   "FNMAG",
+   "FNMFO",
+   "FNMAH",
+   "FNMAJ",
+   "FNMAP",
+   "FNMAS"
+  ],
+  "exchanges": [
+   "OTC",
+   "OTC",
+   "OTC",
+   "OTC",
+   "OTC",
+   "OTC",
+   "OTC",
+   "OTC",
+   "OTC",
+   "OTC",
+   "OTC",
+   "OTC",
+   "OTC",
+   "OTC",
+   "OTC",
+   "OTC"
+  ],
+  "sic": "6111",
+  "sicDescription": "Federal & Federally-Sponsored Credit Agencies",
+  "ownerOrg": "02 Finance",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "315189",
+  "name": "DEERE & CO",
+  "tickers": [
+   "DE"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "3523",
+  "sicDescription": "Farm Machinery & Equipment",
+  "ownerOrg": "06 Technology",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "318154",
+  "name": "AMGEN INC",
+  "tickers": [
+   "AMGN"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "2836",
+  "sicDescription": "Biological Products, (No Diagnostic Substances)",
+  "ownerOrg": "03 Life Sciences",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "320193",
+  "name": "Apple Inc.",
+  "tickers": [
+   "AAPL"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "3571",
+  "sicDescription": "Electronic Computers",
+  "ownerOrg": "06 Technology",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "707549",
+  "name": "LAM RESEARCH CORP",
+  "tickers": [
+   "LRCX"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "3559",
+  "sicDescription": "Special Industry Machinery, NEC",
+  "ownerOrg": "06 Technology",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "731766",
+  "name": "UNITEDHEALTH GROUP INC",
+  "tickers": [
+   "UNH"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "6324",
+  "sicDescription": "Hospital & Medical Service Plans",
+  "ownerOrg": "02 Finance",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "732712",
+  "name": "VERIZON COMMUNICATIONS INC",
+  "tickers": [
+   "VZ"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "4813",
+  "sicDescription": "Telephone Communications (No Radiotelephone)",
+  "ownerOrg": "06 Technology",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "753308",
+  "name": "NEXTERA ENERGY INC",
+  "tickers": [
+   "NEE",
+   "NEE-PN",
+   "NEE-PS",
+   "NEE-PT",
+   "NEE-PU",
+   "NEE-PV",
+   "NEE-PW"
+  ],
+  "exchanges": [
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE"
+  ],
+  "sic": "4911",
+  "sicDescription": "Electric Services",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "789019",
+  "name": "MICROSOFT CORP",
+  "tickers": [
+   "MSFT"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "7372",
+  "sicDescription": "Services-Prepackaged Software",
+  "ownerOrg": "06 Technology",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "797468",
+  "name": "OCCIDENTAL PETROLEUM CORP /DE/",
+  "tickers": [
+   "OXY",
+   "OXY-WT"
+  ],
+  "exchanges": [
+   "NYSE",
+   "NYSE"
+  ],
+  "sic": "1311",
+  "sicDescription": "Crude Petroleum & Natural Gas",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "804328",
+  "name": "QUALCOMM INC/DE",
+  "tickers": [
+   "QCOM"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "3663",
+  "sicDescription": "Radio & Tv Broadcasting & Communications Equipment",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "815097",
+  "name": "Carnival Corp Ltd.",
+  "tickers": [
+   "CCL"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "4400",
+  "sicDescription": "Water Transportation",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "823768",
+  "name": "WASTE MANAGEMENT INC",
+  "tickers": [
+   "WM"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "4953",
+  "sicDescription": "Refuse Systems",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "831259",
+  "name": "FREEPORT-MCMORAN INC",
+  "tickers": [
+   "FCX"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "1000",
+  "sicDescription": "Metal Mining",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "858877",
+  "name": "CISCO SYSTEMS, INC.",
+  "tickers": [
+   "CSCO"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "3576",
+  "sicDescription": "Computer Communications Equipment",
+  "ownerOrg": "06 Technology",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "860730",
+  "name": "HCA Healthcare, Inc.",
+  "tickers": [
+   "HCA"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "8062",
+  "sicDescription": "Services-General Medical & Surgical Hospitals, NEC",
+  "ownerOrg": "08 Industrial Applications and Services",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "878927",
+  "name": "OLD DOMINION FREIGHT LINE, INC.",
+  "tickers": [
+   "ODFL"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "4213",
+  "sicDescription": "Trucking (No Local)",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "882184",
+  "name": "HORTON D R INC /DE/",
+  "tickers": [
+   "DHI"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "1531",
+  "sicDescription": "Operative Builders",
+  "ownerOrg": "05 Real Estate & Construction",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "884394",
+  "name": "SPDR S&P 500 ETF TRUST",
+  "tickers": [
+   "SPY"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "",
+  "sicDescription": "",
+  "ownerOrg": "",
+  "entityType": "other",
+  "category": ""
+ },
+ {
+  "cik": "927653",
+  "name": "MCKESSON CORP",
+  "tickers": [
+   "MCK"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "5122",
+  "sicDescription": "Wholesale-Drugs, Proprietaries & Druggists' Sundries",
+  "ownerOrg": "07 Trade & Services",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "931015",
+  "name": "Polaris Inc.",
+  "tickers": [
+   "PII"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "3790",
+  "sicDescription": "Miscellaneous Transportation Equipment",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "936468",
+  "name": "LOCKHEED MARTIN CORP",
+  "tickers": [
+   "LMT"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "3760",
+  "sicDescription": "Guided Missiles & Space Vehicles & Parts",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1018724",
+  "name": "AMAZON COM INC",
+  "tickers": [
+   "AMZN"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "5961",
+  "sicDescription": "Retail-Catalog & Mail-Order Houses",
+  "ownerOrg": "07 Trade & Services",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1045810",
+  "name": "NVIDIA CORP",
+  "tickers": [
+   "NVDA"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "3674",
+  "sicDescription": "Semiconductors & Related Devices",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1048911",
+  "name": "FEDEX CORP",
+  "tickers": [
+   "FDX"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "4513",
+  "sicDescription": "Air Courier Services",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1050446",
+  "name": "Strategy Inc",
+  "tickers": [
+   "MSTR",
+   "STRC",
+   "STRD",
+   "STRF",
+   "STRK"
+  ],
+  "exchanges": [
+   "Nasdaq",
+   "Nasdaq",
+   "Nasdaq",
+   "Nasdaq",
+   "Nasdaq"
+  ],
+  "sic": "6199",
+  "sicDescription": "Finance Services",
+  "ownerOrg": "09 Crypto Assets",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1067983",
+  "name": "BERKSHIRE HATHAWAY INC",
+  "tickers": [
+   "BRK-B",
+   "BRK-A"
+  ],
+  "exchanges": [
+   "NYSE",
+   "NYSE"
+  ],
+  "sic": "6331",
+  "sicDescription": "Fire, Marine & Casualty Insurance",
+  "ownerOrg": "02 Finance",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1090727",
+  "name": "UNITED PARCEL SERVICE INC",
+  "tickers": [
+   "UPS"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "4210",
+  "sicDescription": "Trucking & Courier Services (No Air)",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1092796",
+  "name": "SMITH & WESSON BRANDS, INC.",
+  "tickers": [
+   "SWBI"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "3480",
+  "sicDescription": "Ordnance & Accessories, (No Vehicles/Guided Missiles)",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Accelerated filer"
+ },
+ {
+  "cik": "1099219",
+  "name": "METLIFE INC",
+  "tickers": [
+   "MET",
+   "MET-PA",
+   "MET-PE",
+   "MET-PF"
+  ],
+  "exchanges": [
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE"
+  ],
+  "sic": "6311",
+  "sicDescription": "Life Insurance",
+  "ownerOrg": "02 Finance",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1121788",
+  "name": "GARMIN LTD",
+  "tickers": [
+   "GRMN"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "3812",
+  "sicDescription": "Search, Detection, Navigation, Guidance, Aeronautical Sys",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1133421",
+  "name": "NORTHROP GRUMMAN CORP /DE/",
+  "tickers": [
+   "NOC"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "3812",
+  "sicDescription": "Search, Detection, Navigation, Guidance, Aeronautical Sys",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1156375",
+  "name": "CME GROUP INC.",
+  "tickers": [
+   "CME"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "6200",
+  "sicDescription": "Security & Commodity Brokers, Dealers, Exchanges & Services",
+  "ownerOrg": "09 Crypto Assets",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1164727",
+  "name": "NEWMONT Corp /DE/",
+  "tickers": [
+   "NEM",
+   "NEMCL"
+  ],
+  "exchanges": [
+   "NYSE",
+   "OTC"
+  ],
+  "sic": "1040",
+  "sicDescription": "Gold and Silver Ores",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1166691",
+  "name": "COMCAST CORP",
+  "tickers": [
+   "CMCSA",
+   "CCZ"
+  ],
+  "exchanges": [
+   "Nasdaq",
+   "NYSE"
+  ],
+  "sic": "4841",
+  "sicDescription": "Cable & Other Pay Television Services",
+  "ownerOrg": "06 Technology",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1222333",
+  "name": "SPDR GOLD TRUST",
+  "tickers": [
+   "GLD"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "6221",
+  "sicDescription": "Commodity Contracts Brokers & Dealers",
+  "ownerOrg": "09 Crypto Assets",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1283699",
+  "name": "T-Mobile US, Inc.",
+  "tickers": [
+   "TMUS",
+   "TMUSI",
+   "TMUSL",
+   "TMUSZ"
+  ],
+  "exchanges": [
+   "Nasdaq",
+   "Nasdaq",
+   "Nasdaq",
+   "Nasdaq"
+  ],
+  "sic": "4812",
+  "sicDescription": "Radiotelephone Communications",
+  "ownerOrg": "06 Technology",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1318605",
+  "name": "Tesla, Inc.",
+  "tickers": [
+   "TSLA"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "3711",
+  "sicDescription": "Motor Vehicles & Passenger Car Bodies",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1324404",
+  "name": "CF Industries Holdings, Inc.",
+  "tickers": [
+   "CF"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "2870",
+  "sicDescription": "Agricultural Chemicals",
+  "ownerOrg": "08 Industrial Applications and Services",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1326160",
+  "name": "Duke Energy CORP",
+  "tickers": [
+   "DUK",
+   "DUKB",
+   "DUK-PA",
+   "DUKU"
+  ],
+  "exchanges": [
+   "NYSE",
+   "NYSE",
+   "NYSE",
+   "NYSE"
+  ],
+  "sic": "4931",
+  "sicDescription": "Electric & Other Services Combined",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1326801",
+  "name": "Meta Platforms, Inc.",
+  "tickers": [
+   "META",
+   "METAM"
+  ],
+  "exchanges": [
+   "Nasdaq",
+   "Nasdaq"
+  ],
+  "sic": "7370",
+  "sicDescription": "Services-Computer Programming, Data Processing, Etc.",
+  "ownerOrg": "06 Technology",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1396009",
+  "name": "Vulcan Materials CO",
+  "tickers": [
+   "VMC"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "1400",
+  "sicDescription": "Mining & Quarrying of  Nonmetallic Minerals (No Fuels)",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1403161",
+  "name": "VISA INC.",
+  "tickers": [
+   "V"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "7389",
+  "sicDescription": "Services-Business Services, NEC",
+  "ownerOrg": "07 Trade & Services",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1434588",
+  "name": "Grand Canyon Education, Inc.",
+  "tickers": [
+   "LOPE"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "8200",
+  "sicDescription": "Services-Educational Services",
+  "ownerOrg": "07 Trade & Services",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1501585",
+  "name": "HUNTINGTON INGALLS INDUSTRIES, INC.",
+  "tickers": [
+   "HII"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "3730",
+  "sicDescription": "Ship & Boat Building & Repairing",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1506307",
+  "name": "KINDER MORGAN, INC.",
+  "tickers": [
+   "KMI",
+   "EP-PC"
+  ],
+  "exchanges": [
+   "NYSE",
+   "NYSE"
+  ],
+  "sic": "4922",
+  "sicDescription": "Natural Gas Transmission",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1507605",
+  "name": "MARA Holdings, Inc.",
+  "tickers": [
+   "MARA"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "6199",
+  "sicDescription": "Finance Services",
+  "ownerOrg": "09 Crypto Assets",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1588489",
+  "name": "Grayscale Bitcoin Trust ETF",
+  "tickers": [
+   "GBTC"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "6221",
+  "sicDescription": "Commodity Contracts Brokers & Dealers",
+  "ownerOrg": "09 Crypto Assets",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1590976",
+  "name": "MALIBU BOATS, INC.",
+  "tickers": [
+   "MBUU"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "3730",
+  "sicDescription": "Ship & Boat Building & Repairing",
+  "ownerOrg": "04 Manufacturing",
+  "entityType": "operating",
+  "category": "Accelerated filer"
+ },
+ {
+  "cik": "1613103",
+  "name": "Medtronic plc",
+  "tickers": [
+   "MDT"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "3845",
+  "sicDescription": "Electromedical & Electrotherapeutic Apparatus",
+  "ownerOrg": "08 Industrial Applications and Services",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1652044",
+  "name": "Alphabet Inc.",
+  "tickers": [
+   "GOOGL",
+   "GOOG",
+   "GOOGM",
+   "GOOGN"
+  ],
+  "exchanges": [
+   "Nasdaq",
+   "Nasdaq",
+   "Nasdaq",
+   "Nasdaq"
+  ],
+  "sic": "7370",
+  "sicDescription": "Services-Computer Programming, Data Processing, Etc.",
+  "ownerOrg": "06 Technology",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1679788",
+  "name": "Coinbase Global, Inc.",
+  "tickers": [
+   "COIN"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "6199",
+  "sicDescription": "Finance Services",
+  "ownerOrg": "09 Crypto Assets",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1744489",
+  "name": "Walt Disney Co",
+  "tickers": [
+   "DIS"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "7990",
+  "sicDescription": "Services-Miscellaneous Amusement & Recreation",
+  "ownerOrg": "07 Trade & Services",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1751788",
+  "name": "DOW INC.",
+  "tickers": [
+   "DOW"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "2821",
+  "sicDescription": "Plastic Materials, Synth Resins & Nonvulcan Elastomers",
+  "ownerOrg": "08 Industrial Applications and Services",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "1980994",
+  "name": "iShares Bitcoin Trust ETF",
+  "tickers": [
+   "IBIT"
+  ],
+  "exchanges": [
+   "Nasdaq"
+  ],
+  "sic": "6221",
+  "sicDescription": "Commodity Contracts Brokers & Dealers",
+  "ownerOrg": "09 Crypto Assets",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "2012383",
+  "name": "BlackRock, Inc.",
+  "tickers": [
+   "BLK"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "6211",
+  "sicDescription": "Security Brokers, Dealers & Flotation Companies",
+  "ownerOrg": "02 Finance",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ },
+ {
+  "cik": "2115436",
+  "name": "ExxonMobil Holdings Corp",
+  "tickers": [
+   "XOM"
+  ],
+  "exchanges": [
+   "NYSE"
+  ],
+  "sic": "2911",
+  "sicDescription": "Petroleum Refining",
+  "ownerOrg": "01 Energy & Transportation",
+  "entityType": "operating",
+  "category": "Large accelerated filer"
+ }
+]

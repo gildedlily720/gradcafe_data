@@ -1,0 +1,67 @@
+{
+ "fixture": "search_bad_date_filter_ignored.json",
+ "records_total": 2442,
+ "warnings": [],
+ "refs": [
+  {
+   "source": "senate_ptr",
+   "report_id": "5bd12135-e879-4644-b658-8b2732c1ea80",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/5bd12135-e879-4644-b658-8b2732c1ea80/",
+   "filer_name": "Rick Scott",
+   "filing_date": "2026-12-09",
+   "first_name": "Rick",
+   "last_name": "Scott",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Scott, Rick (Senator)",
+    "link_text": "Periodic Transaction Report for 12/09/2026",
+    "link_date": "2026-12-09",
+    "raw_first": "Rick",
+    "raw_last": "Scott"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "66d86a8b-53af-49e8-b99d-95da7b3bdbe6",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/66d86a8b-53af-49e8-b99d-95da7b3bdbe6/",
+   "filer_name": "Thomas H Tuberville",
+   "filing_date": "2026-12-07",
+   "first_name": "Thomas H",
+   "last_name": "Tuberville",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Tuberville, Tommy (Senator)",
+    "link_text": "Periodic Transaction Report for 12/07/2026",
+    "link_date": "2026-12-07",
+    "raw_first": "Thomas H",
+    "raw_last": "Tuberville"
+   }
+  },
+  {
+   "source": "senate_ptr",
+   "report_id": "79f071aa-f042-4d52-b525-8ebc5808d09c",
+   "url": "https://efdsearch.senate.gov/search/view/ptr/79f071aa-f042-4d52-b525-8ebc5808d09c/",
+   "filer_name": "Timothy P Sheehy",
+   "filing_date": "2026-12-04",
+   "first_name": "Timothy P",
+   "last_name": "Sheehy",
+   "state_district": null,
+   "amendment": 0,
+   "original_report_date": null,
+   "paper": false,
+   "extra": {
+    "office": "Sheehy, Tim (Senator)",
+    "link_text": "Periodic Transaction Report for 12/04/2026",
+    "link_date": "2026-12-04",
+    "raw_first": "Timothy P",
+    "raw_last": "Sheehy"
+   }
+  }
+ ]
+}

@@ -1,0 +1,92 @@
+{
+ "fixture": "ptr_corporate_bonds_child_owner.html",
+ "report_id": "0541be4f-4f96-4d84-8d6f-d349f218bb2a",
+ "search_row": [
+  "John",
+  "Fetterman",
+  "Fetterman, John (Senator)",
+  "<a href=\"/search/view/ptr/0541be4f-4f96-4d84-8d6f-d349f218bb2a/\" target=\"_blank\">Periodic Transaction Report for 10/07/2026</a>",
+  "10/07/2026"
+ ],
+ "ref": {
+  "source": "senate_ptr",
+  "report_id": "0541be4f-4f96-4d84-8d6f-d349f218bb2a",
+  "url": "https://efdsearch.senate.gov/search/view/ptr/0541be4f-4f96-4d84-8d6f-d349f218bb2a/",
+  "filer_name": "John Fetterman",
+  "filing_date": "2026-10-07",
+  "first_name": "John",
+  "last_name": "Fetterman",
+  "state_district": null,
+  "amendment": 0,
+  "original_report_date": null,
+  "paper": false,
+  "extra": {
+   "office": "Fetterman, John (Senator)",
+   "link_text": "Periodic Transaction Report for 10/07/2026",
+   "link_date": "2026-10-07",
+   "raw_first": "John",
+   "raw_last": "Fetterman"
+  }
+ },
+ "report": {
+  "filer_name": "John Fetterman",
+  "filed_at": "2026-10-07T22:13:00Z",
+  "filed_precision": "minute",
+  "rows": [
+   {
+    "row": "2",
+    "tx_date": "2026-09-16",
+    "owner": "child",
+    "owner_raw": "Child",
+    "ticker": null,
+    "asset_name": "DELL INTL LLC/EMC CORP",
+    "asset_type": "other",
+    "asset_type_raw": "Corporate Bond",
+    "tx_type": "purchase",
+    "tx_type_raw": "Purchase",
+    "amount_min": 1001.0,
+    "amount_max": 15000.0,
+    "amount_raw": "$1,001 - $15,000",
+    "notified_date": null,
+    "comment": null,
+    "details": {
+     "rate_coupon": "5.6%",
+     "matures": "2033-09-15"
+    }
+   },
+   {
+    "row": "1",
+    "tx_date": "2026-09-15",
+    "owner": "child",
+    "owner_raw": "Child",
+    "ticker": null,
+    "asset_name": "DELL INTL LLC/EMC CORP",
+    "asset_type": "other",
+    "asset_type_raw": "Corporate Bond",
+    "tx_type": "purchase",
+    "tx_type_raw": "Purchase",
+    "amount_min": 1001.0,
+    "amount_max": 15000.0,
+    "amount_raw": "$1,001 - $15,000",
+    "notified_date": null,
+    "comment": null,
+    "details": {
+     "rate_coupon": "5.6%",
+     "matures": "2033-09-15"
+    }
+   }
+  ],
+  "paper": false,
+  "warnings": [],
+  "extra": {
+   "report_title": "Periodic Transaction Report for 10/07/2026",
+   "report_date": "2026-10-07",
+   "amendment": 0,
+   "filer_heading": "The Honorable John Fetterman (Fetterman, John)",
+   "courtesy_title": "The Honorable",
+   "filer_last_first": "Fetterman, John",
+   "filed_text": "Filed 10/07/2026 @ 6:13 PM",
+   "stated_total": 2
+  }
+ }
+}

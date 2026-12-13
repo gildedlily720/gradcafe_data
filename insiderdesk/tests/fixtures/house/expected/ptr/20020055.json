@@ -1,0 +1,46 @@
+{
+  "doc_id": "20020055",
+  "source": {
+    "pdf": "ptr/20020055.pdf",
+    "url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20020055.pdf",
+    "index_year": 2026,
+    "index_filing_type": "P",
+    "index_filing_date": "2026-06-12",
+    "index_state_dst": "AK00"
+  },
+  "page_count": 1,
+  "filer": {
+    "name": "Hon. Nicholas Begich III",
+    "status": "Member",
+    "state_district": "AK00"
+  },
+  "signed_name": "Hon. Nicholas Begich III",
+  "signed_date": "2026-06-12",
+  "ipo": false,
+  "document_comments": null,
+  "transactions": [
+    {
+      "n": 1,
+      "transaction_id": null,
+      "owner": null,
+      "asset_raw": "Listen Ventures IV, LP [HN]",
+      "asset_name": "Listen Ventures IV, LP",
+      "ticker": null,
+      "asset_type": "HN",
+      "transaction_type": "P",
+      "transaction_date": "2026-05-13",
+      "notification_date": "2026-05-13",
+      "amount_raw": "$250,001 - $500,000",
+      "amount_kind": "range",
+      "amount_min": 250001,
+      "amount_max": 500000,
+      "amount_exact": null,
+      "cap_gains_over_200": false,
+      "filing_status": "New",
+      "subholding_of": null,
+      "location": null,
+      "description": null,
+      "comments": null
+    }
+  ]
+}

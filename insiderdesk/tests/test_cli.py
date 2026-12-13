@@ -292,3 +292,84 @@ def test_brief_doctor_states(settings, store):
     (check,) = run(bot.doctor())
     assert check.ok is False and "not a Discord webhook URL" in check.detail
     run(http.aclose())
+
+
+# --- senate-agreement -------------------------------------------------------------------------------
+SENATE_HOME = "https://efdsearch.senate.gov/search/home/"
+SENATE_FIXTURES = PROJECT / "tests" / "fixtures" / "senate"
+PROMISE = "I understand the prohibitions on obtaining and use of financial disclosure reports."
+
+
+def test_senate_agreement_shows_the_live_text_and_submits_nothing(env, capsys):
+    page = (SENATE_FIXTURES / "home_agreement.html").read_bytes()
+    with respx.mock() as router:  # any request other than the one GET below would raise
+        home = router.get(SENATE_HOME).mock(
+            return_value=httpx.Response(
+                200, content=page, headers={"Content-Type": "text/html; charset=utf-8"}
+            )
+        )
+        code, out = call(capsys, "senate-agreement")
+    assert code == 0
+    assert [c.request.method for c in home.calls] == ["GET"]  # read once, nothing posted
+    assert "This command only displays it; nothing has been submitted." in out
+    assert "It shall be unlawful for any person to obtain or use a report" in out
+    assert PROMISE in out
+    assert f"fingerprint of this text (SHA-256): {config.Settings().senate_agreement_sha256}" in out
+    assert "it matches SENATE_EFD_AGREEMENT_SHA256 in your settings." in out
+    # Reading the text is not accepting it: the feed stays off until the operator opts in.
+    assert "The Senate feed is OFF." in out
+    assert "csrfmiddlewaretoken" not in out and "sessionid" not in out
+
+
+def test_senate_agreement_reports_a_changed_text_instead_of_accepting_it(env, monkeypatch, capsys):
+    monkeypatch.setenv("SENATE_EFD_ACCEPT_AGREEMENT", "true")
+    page = (SENATE_FIXTURES / "home_agreement.html").read_bytes()
+    changed = page.replace(b"any commercial purpose", b"any commercial or research purpose")
+    assert changed != page
+    with respx.mock() as router:
+        home = router.get(SENATE_HOME).mock(return_value=httpx.Response(200, content=changed))
+        code, out = call(capsys, "senate-agreement")
+    assert code == 0 and [c.request.method for c in home.calls] == ["GET"]
+    # The new text is shown with its own fingerprint, and the earlier opt-in does not cover it.
+    assert "any commercial or research purpose" in out
+    assert "it does NOT match SENATE_EFD_AGREEMENT_SHA256 in your settings" in out
+    assert "The Senate feed is OFF although SENATE_EFD_ACCEPT_AGREEMENT=true" in out
+    assert "the desk accepts this agreement on your behalf" not in out
+
+
+def test_senate_agreement_fails_cleanly_when_the_site_does_not_answer(env, capsys):
+    with respx.mock() as router:
+        router.get(SENATE_HOME).mock(return_value=httpx.Response(503, text="Service Unavailable"))
+        code, out = call(capsys, "senate-agreement")
+    assert code == 1 and "could not read the agreement page" in out
+
+
+def test_senate_agreement_says_when_a_pause_was_lifted(env, monkeypatch, capsys):
+    """After a refusal the feed pauses itself for a day; the operator's own check ends the pause."""
+    from insiderdesk.http import Http
+    from insiderdesk.sources.senate import SenateEFD
+
+    monkeypatch.setenv("SENATE_EFD_ACCEPT_AGREEMENT", "true")
+    settings = config.Settings.load()
+    store = Store(env)
+    http = Http(settings, store)
+    efd = SenateEFD(http, settings, store)
+    efd._pause("the site refused a request (HTTP 403)", status=403)
+    was_on, why = efd.enabled()
+    assert not was_on and "paused until" in why
+    run(http.aclose())
+    store.close()
+
+    page = (SENATE_FIXTURES / "home_agreement.html").read_bytes()
+    with respx.mock() as router:
+        home = router.get(SENATE_HOME).mock(return_value=httpx.Response(200, content=page))
+        code, out = call(capsys, "senate-agreement")
+    assert code == 0 and [c.request.method for c in home.calls] == ["GET"]
+    assert "Until this check the feed was off: Senate feed is paused until" in out
+    assert "the site refused a request (HTTP 403)" in out
+    assert "The site answered normally just now, so the feed is on again." in out
+    # A second look finds nothing left to report.
+    with respx.mock() as router:
+        router.get(SENATE_HOME).mock(return_value=httpx.Response(200, content=page))
+        code, out = call(capsys, "senate-agreement")
+    assert code == 0 and "Until this check" not in out and "on your behalf" in out

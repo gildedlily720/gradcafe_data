@@ -1,0 +1,68 @@
+{
+ "fixture": "ptr_courtesy_title_mrs.html",
+ "report_id": "37900303-65bf-467d-962b-76555d510b28",
+ "search_row": [
+  "Katie",
+  "Britt",
+  "Britt, Katie (Senator)",
+  "<a href=\"/search/view/ptr/37900303-65bf-467d-962b-76555d510b28/\" target=\"_blank\">Periodic Transaction Report for 01/29/2026</a>",
+  "01/29/2026"
+ ],
+ "ref": {
+  "source": "senate_ptr",
+  "report_id": "37900303-65bf-467d-962b-76555d510b28",
+  "url": "https://efdsearch.senate.gov/search/view/ptr/37900303-65bf-467d-962b-76555d510b28/",
+  "filer_name": "Katie Britt",
+  "filing_date": "2026-01-29",
+  "first_name": "Katie",
+  "last_name": "Britt",
+  "state_district": null,
+  "amendment": 0,
+  "original_report_date": null,
+  "paper": false,
+  "extra": {
+   "office": "Britt, Katie (Senator)",
+   "link_text": "Periodic Transaction Report for 01/29/2026",
+   "link_date": "2026-01-29",
+   "raw_first": "Katie",
+   "raw_last": "Britt"
+  }
+ },
+ "report": {
+  "filer_name": "Katie Britt",
+  "filed_at": "2026-01-29T16:39:00Z",
+  "filed_precision": "minute",
+  "rows": [
+   {
+    "row": "1",
+    "tx_date": "2026-01-28",
+    "owner": "spouse",
+    "owner_raw": "Spouse",
+    "ticker": "JPM",
+    "asset_name": "JP Morgan Chase & Company",
+    "asset_type": "stock",
+    "asset_type_raw": "Stock",
+    "tx_type": "sale_full",
+    "tx_type_raw": "Sale (Full)",
+    "amount_min": 1001.0,
+    "amount_max": 15000.0,
+    "amount_raw": "$1,001 - $15,000",
+    "notified_date": null,
+    "comment": null,
+    "details": {}
+   }
+  ],
+  "paper": false,
+  "warnings": [],
+  "extra": {
+   "report_title": "Periodic Transaction Report for 01/29/2026",
+   "report_date": "2026-01-29",
+   "amendment": 0,
+   "filer_heading": "Mrs. Katie Britt (Britt, Katie)",
+   "courtesy_title": "Mrs.",
+   "filer_last_first": "Britt, Katie",
+   "filed_text": "Filed 01/29/2026 @ 11:39 AM",
+   "stated_total": 1
+  }
+ }
+}

@@ -1,0 +1,70 @@
+{
+ "fixture": "ptr_one_row_stock_sale.html",
+ "report_id": "e67c6e56-c81e-4e74-b960-849a460165e2",
+ "search_row": [
+  "Angus S",
+  "King, Jr.",
+  "King, Angus (Senator)",
+  "<a href=\"/search/view/ptr/e67c6e56-c81e-4e74-b960-849a460165e2/\" target=\"_blank\">Periodic Transaction Report for 09/14/2026</a>",
+  "09/14/2026"
+ ],
+ "ref": {
+  "source": "senate_ptr",
+  "report_id": "e67c6e56-c81e-4e74-b960-849a460165e2",
+  "url": "https://efdsearch.senate.gov/search/view/ptr/e67c6e56-c81e-4e74-b960-849a460165e2/",
+  "filer_name": "Angus S King, Jr.",
+  "filing_date": "2026-09-14",
+  "first_name": "Angus S",
+  "last_name": "King, Jr.",
+  "state_district": null,
+  "amendment": 0,
+  "original_report_date": null,
+  "paper": false,
+  "extra": {
+   "office": "King, Angus (Senator)",
+   "link_text": "Periodic Transaction Report for 09/14/2026",
+   "link_date": "2026-09-14",
+   "raw_first": "Angus S",
+   "raw_last": "King, Jr."
+  }
+ },
+ "report": {
+  "filer_name": "Angus S King Jr.",
+  "filed_at": "2026-09-14T10:53:00Z",
+  "filed_precision": "minute",
+  "rows": [
+   {
+    "row": "1",
+    "tx_date": "2026-08-05",
+    "owner": "spouse",
+    "owner_raw": "Spouse",
+    "ticker": null,
+    "asset_name": "EA - Electronic Arts Inc",
+    "asset_type": "stock",
+    "asset_type_raw": "Stock",
+    "tx_type": "sale_full",
+    "tx_type_raw": "Sale (Full)",
+    "amount_min": 15001.0,
+    "amount_max": 50000.0,
+    "amount_raw": "$15,001 - $50,000",
+    "notified_date": null,
+    "comment": null,
+    "details": {
+     "ticker_in_name": "EA"
+    }
+   }
+  ],
+  "paper": false,
+  "warnings": [],
+  "extra": {
+   "report_title": "Periodic Transaction Report for 09/14/2026",
+   "report_date": "2026-09-14",
+   "amendment": 0,
+   "filer_heading": "The Honorable Angus S King Jr. (King, Angus)",
+   "courtesy_title": "The Honorable",
+   "filer_last_first": "King, Angus",
+   "filed_text": "Filed 09/14/2026 @ 6:53 AM",
+   "stated_total": 1
+  }
+ }
+}

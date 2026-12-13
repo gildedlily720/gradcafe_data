@@ -1,0 +1,216 @@
+<SEC-DOCUMENT>0000999002-26-000007.txt : 20261210
+<SEC-HEADER>0000999002-26-000007.hdr.sgml : 20261210
+<ACCEPTANCE-DATETIME>20261210154012
+CONFORMED SUBMISSION TYPE:	4/A
+PUBLIC DOCUMENT COUNT:		2
+FILED AS OF DATE:		20261210
+DATE AS OF CHANGE:		20261210
+CONFORMED PERIOD OF REPORT:	20261201
+ACCESSION NUMBER:		0000999002-26-000007
+
+ISSUER:
+
+	COMPANY DATA:
+		COMPANY CONFORMED NAME:			Example Biotech Corp
+		CENTRAL INDEX KEY:			0000999002
+		STANDARD INDUSTRIAL CLASSIFICATION:	PHARMACEUTICAL PREPARATIONS [2834]
+		ORGANIZATION NAME:
+		IRS NUMBER:				000000000
+		STATE OF INCORPORATION:			DE
+		FISCAL YEAR END:			1231
+
+	BUSINESS ADDRESS:
+		STREET 1:		200 SAMPLE PARKWAY
+		CITY:			SPRINGFIELD
+		STATE:			IL
+		ZIP:			62701
+		BUSINESS PHONE:		555-0100
+
+	MAIL ADDRESS:
+		STREET 1:		200 SAMPLE PARKWAY
+		CITY:			SPRINGFIELD
+		STATE:			IL
+		ZIP:			62701
+
+	FORMER COMPANY:
+		FORMER CONFORMED NAME:	Example Therapeutics Corp
+		DATE OF NAME CHANGE:	20190102
+
+REPORTING-OWNER:
+
+	OWNER DATA:
+		COMPANY CONFORMED NAME:			Harbor (Cayman) Partners Ltd
+		CENTRAL INDEX KEY:			0001700006
+		ORGANIZATION NAME:
+
+	FILING VALUES:
+		FORM TYPE:		4/A
+		SEC ACT:		1934 Act
+		SEC FILE NUMBER:	001-99902
+		FILM NUMBER:		261999071
+
+	BUSINESS ADDRESS:
+		STREET 1:		1 HARBOR ROAD
+		CITY:			GEORGE TOWN
+		STATE:			E9
+		ZIP:			KY1-0001
+
+REPORTING OWNER:
+  OWNER DATA:
+    COMPANY CONFORMED NAME:   Harbor GP LLC
+    CENTRAL INDEX KEY:        0001700010
+
+  FILING VALUES:
+    FORM TYPE:        4/A
+    SEC ACT:          1934 Act
+    SEC FILE NUMBER:  001-99902
+    FILM NUMBER:      261999072
+
+  FORMER NAME:
+    FORMER CONFORMED NAME:    Harbor General Partner LLC
+    DATE OF NAME CHANGE:      20200615
+</SEC-HEADER>
+<DOCUMENT>
+<TYPE>4/A
+<SEQUENCE>1
+<FILENAME>wk-form4a_1765399212.xml
+<DESCRIPTION>FORM 4/A
+<TEXT>
+<XML>
+<?xml version="1.0"?>
+<ownershipDocument>
+
+    <schemaVersion>X0609</schemaVersion>
+
+    <documentType>4/A</documentType>
+
+    <periodOfReport>2026-12-01</periodOfReport>
+
+    <dateOfOriginalSubmission>2026-12-03</dateOfOriginalSubmission>
+
+    <notSubjectToSection16>0</notSubjectToSection16>
+
+    <issuer>
+        <issuerCik>0000999002</issuerCik>
+        <issuerName>Example Biotech Corp</issuerName>
+        <issuerTradingSymbol>EXBT</issuerTradingSymbol>
+    </issuer>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001700006</rptOwnerCik>
+            <rptOwnerName>Harbor (Cayman) Partners Ltd</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerStreet1>1 HARBOR ROAD</rptOwnerStreet1>
+            <rptOwnerStreet2></rptOwnerStreet2>
+            <rptOwnerCity>GEORGE TOWN</rptOwnerCity>
+            <rptOwnerState>E9</rptOwnerState>
+            <rptOwnerZipCode>KY1-0001</rptOwnerZipCode>
+            <rptOwnerStateDescription>CAYMAN ISLANDS</rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001700010</rptOwnerCik>
+            <rptOwnerName>Harbor GP LLC</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerStreet1>1 HARBOR ROAD</rptOwnerStreet1>
+            <rptOwnerStreet2></rptOwnerStreet2>
+            <rptOwnerCity>GEORGE TOWN</rptOwnerCity>
+            <rptOwnerState>E9</rptOwnerState>
+            <rptOwnerZipCode>KY1-0001</rptOwnerZipCode>
+            <rptOwnerStateDescription>CAYMAN ISLANDS</rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <aff10b5One>0</aff10b5One>
+
+    <nonDerivativeTable>
+        <nonDerivativeTransaction>
+            <securityTitle>
+                <value>Common Stock, par value $0.001</value>
+            </securityTitle>
+            <transactionDate>
+                <value>2026-12-01</value>
+            </transactionDate>
+            <transactionCoding>
+                <transactionFormType>4</transactionFormType>
+                <transactionCode>P</transactionCode>
+                <equitySwapInvolved>0</equitySwapInvolved>
+            </transactionCoding>
+            <transactionAmounts>
+                <transactionShares>
+                    <value>250000</value>
+                </transactionShares>
+                <transactionPricePerShare>
+                    <value>12.34</value>
+                    <footnoteId id="F1"/>
+                </transactionPricePerShare>
+                <transactionAcquiredDisposedCode>
+                    <value>A</value>
+                </transactionAcquiredDisposedCode>
+            </transactionAmounts>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction>
+                    <value>4250000</value>
+                </sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership>
+                    <value>I</value>
+                </directOrIndirectOwnership>
+                <natureOfOwnership>
+                    <value>See footnote</value>
+                    <footnoteId id="F2"/>
+                </natureOfOwnership>
+            </ownershipNature>
+        </nonDerivativeTransaction>
+    </nonDerivativeTable>
+
+    <footnotes>
+        <footnote id="F1">This amendment corrects the price reported in the original Form 4. Synthetic test fixture.</footnote>
+        <footnote id="F2">Held of record by Harbor (Cayman) Partners Ltd; Harbor GP LLC is its general partner.</footnote>
+    </footnotes>
+
+    <remarks>Synthetic test fixture. Not a real filing.</remarks>
+
+    <ownerSignature>
+        <signatureName>/s/ Example Signatory, for Harbor (Cayman) Partners Ltd</signatureName>
+        <signatureDate>2026-12-10</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>/s/ Example Signatory, for Harbor GP LLC</signatureName>
+        <signatureDate>2026-12-10</signatureDate>
+    </ownerSignature>
+</ownershipDocument>
+</XML>
+</TEXT>
+</DOCUMENT>
+<DOCUMENT>
+<TYPE>EX-24
+<SEQUENCE>2
+<FILENAME>ex24_poa.txt
+<DESCRIPTION>POWER OF ATTORNEY
+<TEXT>
+POWER OF ATTORNEY
+
+Synthetic test fixture. Not a real document.
+</TEXT>
+</DOCUMENT>
+</SEC-DOCUMENT>

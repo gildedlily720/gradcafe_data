@@ -1,0 +1,73 @@
+<?xml version="1.0"?>
+<!-- SYNTHETIC fixture written for insiderdesk tests. Not a real SEC filing. -->
+<ownershipDocument>
+  <schemaVersion>X0508</schemaVersion>
+  <documentType>4</documentType>
+  <periodOfReport>2026-12-09</periodOfReport>
+  <notSubjectToSection16>0</notSubjectToSection16>
+  <issuer>
+    <issuerCik>0000999004</issuerCik>
+    <issuerName>Example Bancorp Inc</issuerName>
+    <issuerTradingSymbol>EXBK</issuerTradingSymbol>
+  </issuer>
+  <reportingOwner>
+    <reportingOwnerId>
+      <rptOwnerCik>0000999112</rptOwnerCik>
+      <rptOwnerName>WINTERBOURNE CALEB</rptOwnerName>
+    </reportingOwnerId>
+    <reportingOwnerRelationship>
+      <isDirector>1</isDirector>
+      <isOfficer>0</isOfficer>
+      <isTenPercentOwner>0</isTenPercentOwner>
+      <isOther>0</isOther>
+    </reportingOwnerRelationship>
+  </reportingOwner>
+  <aff10b5One>0</aff10b5One>
+  <nonDerivativeTable>
+    <nonDerivativeHolding>
+      <securityTitle><value>Common Stock</value></securityTitle>
+      <postTransactionAmounts>
+        <sharesOwnedFollowingTransaction><value>12000</value></sharesOwnedFollowingTransaction>
+      </postTransactionAmounts>
+      <ownershipNature>
+        <directOrIndirectOwnership><value>D</value></directOrIndirectOwnership>
+      </ownershipNature>
+    </nonDerivativeHolding>
+    <nonDerivativeHolding>
+      <securityTitle><value>Common Stock</value></securityTitle>
+      <postTransactionAmounts>
+        <sharesOwnedFollowingTransaction><value>3000</value></sharesOwnedFollowingTransaction>
+      </postTransactionAmounts>
+      <ownershipNature>
+        <directOrIndirectOwnership><value>I</value></directOrIndirectOwnership>
+        <natureOfOwnership><value>By Spouse</value></natureOfOwnership>
+      </ownershipNature>
+    </nonDerivativeHolding>
+  </nonDerivativeTable>
+  <derivativeTable>
+    <derivativeHolding>
+      <securityTitle><value>Stock Option (Right to Buy)</value></securityTitle>
+      <conversionOrExercisePrice><value>27.50</value></conversionOrExercisePrice>
+      <exerciseDate><footnoteId id="F1"/></exerciseDate>
+      <expirationDate><value>2033-02-01</value></expirationDate>
+      <underlyingSecurity>
+        <underlyingSecurityTitle><value>Common Stock</value></underlyingSecurityTitle>
+        <underlyingSecurityShares><value>4000</value></underlyingSecurityShares>
+      </underlyingSecurity>
+      <postTransactionAmounts>
+        <sharesOwnedFollowingTransaction><value>4000</value></sharesOwnedFollowingTransaction>
+      </postTransactionAmounts>
+      <ownershipNature>
+        <directOrIndirectOwnership><value>D</value></directOrIndirectOwnership>
+      </ownershipNature>
+    </derivativeHolding>
+  </derivativeTable>
+  <footnotes>
+    <footnote id="F1">The option is fully vested and exercisable.</footnote>
+  </footnotes>
+  <remarks>This form reports holdings only.</remarks>
+  <ownerSignature>
+    <signatureName>/s/ Caleb Winterbourne</signatureName>
+    <signatureDate>2026-12-10</signatureDate>
+  </ownerSignature>
+</ownershipDocument>

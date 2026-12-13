@@ -1,0 +1,275 @@
+{
+  "fixture": "index/2026FD.zip",
+  "zip_members": [
+    {
+      "name": "2026FD.txt",
+      "size": 98267
+    },
+    {
+      "name": "2026FD.xml",
+      "size": 518027
+    }
+  ],
+  "txt": {
+    "member": "2026FD.txt",
+    "encoding": "utf-8",
+    "bom": false,
+    "line_ending": "CRLF",
+    "delimiter": "TAB",
+    "header": [
+      "Prefix",
+      "Last",
+      "First",
+      "Suffix",
+      "FilingType",
+      "StateDst",
+      "Year",
+      "FilingDate",
+      "DocID"
+    ],
+    "data_rows": 1922
+  },
+  "xml": {
+    "member": "2026FD.xml",
+    "encoding": "utf-8",
+    "bom": true,
+    "root": "FinancialDisclosure",
+    "row_element": "Member",
+    "row_elements": 1922
+  },
+  "distinct_doc_ids": 1922,
+  "duplicated_doc_ids": {},
+  "filing_type_counts": {
+    "A": 48,
+    "C": 902,
+    "D": 102,
+    "H": 2,
+    "P": 512,
+    "T": 2,
+    "W": 107,
+    "X": 247
+  },
+  "rows_with_empty_filing_date": 38,
+  "rows_with_empty_state_dst": 38,
+  "filing_date_year_counts": {
+    "": 38,
+    "2026": 1884
+  },
+  "ptr": {
+    "rows": 512,
+    "electronic_8_digit_doc_id": 444,
+    "paper_7_digit_doc_id": 68,
+    "paper_share_pct": 13.3,
+    "distinct_filers_by_last_first_statedst": 115,
+    "min_filing_date": "2026-01-01",
+    "max_filing_date": "2026-12-10",
+    "by_filing_month": {
+      "2026-01": {
+        "total": 48,
+        "electronic": 48,
+        "paper": 0
+      },
+      "2026-02": {
+        "total": 38,
+        "electronic": 34,
+        "paper": 4
+      },
+      "2026-03": {
+        "total": 46,
+        "electronic": 41,
+        "paper": 5
+      },
+      "2026-04": {
+        "total": 41,
+        "electronic": 38,
+        "paper": 3
+      },
+      "2026-05": {
+        "total": 52,
+        "electronic": 41,
+        "paper": 11
+      },
+      "2026-06": {
+        "total": 43,
+        "electronic": 38,
+        "paper": 5
+      },
+      "2026-07": {
+        "total": 56,
+        "electronic": 49,
+        "paper": 7
+      },
+      "2026-08": {
+        "total": 44,
+        "electronic": 36,
+        "paper": 8
+      },
+      "2026-09": {
+        "total": 36,
+        "electronic": 32,
+        "paper": 4
+      },
+      "2026-10": {
+        "total": 45,
+        "electronic": 36,
+        "paper": 9
+      },
+      "2026-11": {
+        "total": 41,
+        "electronic": 34,
+        "paper": 7
+      },
+      "2026-12": {
+        "total": 22,
+        "electronic": 17,
+        "paper": 5
+      }
+    }
+  },
+  "sample_rows": [
+    {
+      "case": "e-filed PTR (8-digit DocID starting 20)",
+      "DocID": "20038015",
+      "FilingType": "P",
+      "StateDst": "OH02",
+      "Year": "2026",
+      "FilingDate": "12/10/2026",
+      "filing_date_iso": "2026-12-10",
+      "ptr_is_paper": false,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20038015.pdf",
+      "pdf_url_evidence": "HEAD 200 on 2026-12-13"
+    },
+    {
+      "case": "e-filed PTR, at-large district AK00, low draft DocID filed months later",
+      "DocID": "20020055",
+      "FilingType": "P",
+      "StateDst": "AK00",
+      "Year": "2026",
+      "FilingDate": "6/12/2026",
+      "filing_date_iso": "2026-06-12",
+      "ptr_is_paper": false,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20020055.pdf",
+      "pdf_url_evidence": "HEAD 200 on 2026-12-13"
+    },
+    {
+      "case": "paper PTR, 7-digit DocID starting 8",
+      "DocID": "8221321",
+      "FilingType": "P",
+      "StateDst": "TN03",
+      "Year": "2026",
+      "FilingDate": "2/9/2026",
+      "filing_date_iso": "2026-02-09",
+      "ptr_is_paper": true,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/8221321.pdf",
+      "pdf_url_evidence": "HEAD 200 on 2026-12-13"
+    },
+    {
+      "case": "paper PTR, 7-digit DocID starting 9",
+      "DocID": "9116421",
+      "FilingType": "P",
+      "StateDst": "KY05",
+      "Year": "2026",
+      "FilingDate": "12/3/2026",
+      "filing_date_iso": "2026-12-03",
+      "ptr_is_paper": true,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/9116421.pdf",
+      "pdf_url_evidence": "HEAD 200 on 2026-12-13"
+    },
+    {
+      "case": "type C, at-large ND00",
+      "DocID": "10084321",
+      "FilingType": "C",
+      "StateDst": "ND00",
+      "Year": "2026",
+      "FilingDate": "12/10/2026",
+      "filing_date_iso": "2026-12-10",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2026/10084321.pdf",
+      "pdf_url_evidence": "HEAD 200 on 2026-12-13"
+    },
+    {
+      "case": "type A (FD Amendment)",
+      "DocID": "10083124",
+      "FilingType": "A",
+      "StateDst": "CA43",
+      "Year": "2026",
+      "FilingDate": "10/23/2026",
+      "filing_date_iso": "2026-10-23",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2026/10083124.pdf",
+      "pdf_url_evidence": "HEAD 200 on 2026-12-13"
+    },
+    {
+      "case": "type X (Extension)",
+      "DocID": "30028542",
+      "FilingType": "X",
+      "StateDst": "CO01",
+      "Year": "2026",
+      "FilingDate": "8/28/2026",
+      "filing_date_iso": "2026-08-28",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2026/30028542.pdf",
+      "pdf_url_evidence": "HEAD 200 on 2026-12-13"
+    },
+    {
+      "case": "type D (FEC Non-Filer)",
+      "DocID": "40005055",
+      "FilingType": "D",
+      "StateDst": "FL18",
+      "Year": "2026",
+      "FilingDate": "12/10/2026",
+      "filing_date_iso": "2026-12-10",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2026/40005055.pdf",
+      "pdf_url_evidence": "HEAD 200 on 2026-12-13"
+    },
+    {
+      "case": "type W with 4-digit DocID",
+      "DocID": "8163",
+      "FilingType": "W",
+      "StateDst": "FL18",
+      "Year": "2026",
+      "FilingDate": "12/10/2026",
+      "filing_date_iso": "2026-12-10",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2026/8163.pdf",
+      "pdf_url_evidence": "HEAD 200 on 2026-12-13"
+    },
+    {
+      "case": "type W with EMPTY StateDst and EMPTY FilingDate",
+      "DocID": "9115794",
+      "FilingType": "W",
+      "StateDst": "",
+      "Year": "2026",
+      "FilingDate": "",
+      "filing_date_iso": null,
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2026/9115794.pdf",
+      "pdf_url_evidence": "HEAD 200 on 2026-12-13"
+    },
+    {
+      "case": "type H (New Filer)",
+      "DocID": "10078339",
+      "FilingType": "H",
+      "StateDst": "GA14",
+      "Year": "2026",
+      "FilingDate": "5/19/2026",
+      "filing_date_iso": "2026-05-19",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2026/10078339.pdf",
+      "pdf_url_evidence": "href in search/member_2026_all.html"
+    },
+    {
+      "case": "type T (Termination)",
+      "DocID": "10079695",
+      "FilingType": "T",
+      "StateDst": "TX23",
+      "Year": "2026",
+      "FilingDate": "5/16/2026",
+      "filing_date_iso": "2026-05-16",
+      "ptr_is_paper": null,
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/2026/10079695.pdf",
+      "pdf_url_evidence": "href in search/member_2026_all.html"
+    }
+  ]
+}

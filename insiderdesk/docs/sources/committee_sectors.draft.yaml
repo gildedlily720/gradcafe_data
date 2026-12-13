@@ -1,0 +1,1608 @@
+# committee_sectors.draft.yaml -- DRAFT mapping: congressional committee -> industry sectors, and SIC -> sector.
+# Produced by the congress-roster recon on 2026-12-13. Not consumed by code yet; see docs/sources/congress.md
+# sections 6 and 7 for how it was derived, what was verified and what was not.
+#
+# HOW TO READ IT
+#   sectors.<key>.sic          4-digit SIC codes, or inclusive ranges "lo-hi". Lists never overlap between sectors.
+#   sectors.<key>.coarse       the matching key of the existing 15-sector vocabulary in src/insiderdesk/sectors.py.
+#                              Evaluate committee matches on the fine keys; collapsing to `coarse` widens every match.
+#   sectors.<key>.keywords     lower-case words or phrases for assets that have no SIC (ETFs, coins, commodities);
+#                              matched as whole words, see classification.keyword_matching.
+#   sectors.<key>.etf_tickers_hint   well-known fund tickers, from general knowledge, NOT verified on the capture date.
+#   committees.<thomas_id>.sectors            industries the full committee has explicit legislative jurisdiction over.
+#   committees.<thomas_id>.secondary_sectors  plausible but weaker ties; keep them OFF by default.
+#   committees.<thomas_id>.broad              true = economy-wide or cross-sector committee; full-committee membership
+#                                             must never count as a sector match (its named subcommittees may).
+#   committees.<id>.subcommittees.<id>.sectors   the narrower tie of that subcommittee (stronger than the full-committee
+#                                             tie). An empty list means "nothing narrower": the parent's entry still applies.
+#   Subcommittee keys are the membership-file keys: parent thomas_id + 2-digit subcommittee id (HSAP02, SSFI10).
+#
+# GROUNDING
+#   Full-committee entries quote House Rule X clause 1 or Senate Rule XXV paragraph 1, both read on the capture date
+#   (URLs under `sources`). Quotes are verbatim; clause letters follow the order of the rule.
+#   Subcommittee entries rest on the subcommittee NAME as published in committees-current.json; no official
+#   subcommittee jurisdiction statement was read. They are name-based and should be reviewed by a person.
+#   SIC descriptions come from the 1987 SIC scheme as used by EDGAR; codes confirmed on a real registrant on the
+#   capture date are listed in docs/sources/congress.md section 7. Unconfirmed codes are from general knowledge.
+#
+# POLICY: conservative. A wrong committee match is worse than a missed one. When in doubt a sector is left out
+# or demoted to secondary_sectors, and ambiguous SIC codes are handled by issuer overrides instead of ranges.
+schema_version: 1
+status: draft
+captured: '2026-12-13'
+sources:
+  house_rule_x_cl1: {title: 'Rules of the House of Representatives, 119th Congress, Rule X clause 1 (committees and their
+      legislative jurisdictions)', url: 'https://rules.house.gov/sites/evo-subsites/rules.house.gov/files/documents/houserules119thupdated.pdf',
+    read: '2026-12-13 (PDF, Last-Modified Tue, 21 Jan 2025 14:59:20 GMT, 333,623 bytes); clause 1 read in full'}
+  senate_rule_xxv_p1: {title: 'Standing Rules of the Senate, Rule XXV paragraph 1 (standing committees)', url: 'https://www.rules.senate.gov/rules-of-the-senate',
+    read: 2026-12-13 (HTML page; the rule text is embedded in a script block); paragraph 1 read in full}
+  committees_file: {title: unitedstates/congress-legislators committees-current.json (committee and subcommittee ids and
+      names), url: 'https://unitedstates.github.io/congress-legislators/committees-current.json', read: '2026-12-13 (Last-Modified
+      Wed, 02 Dec 2026)'}
+  sic_examples: {title: 'SEC submissions API, fields sic / sicDescription / ownerOrg of real registrants', url: 'https://data.sec.gov/submissions/CIK##########.json',
+    read: 2026-12-13 (76 registrants; see docs/sources/congress.md section 7)}
+sectors:
+  defense_aerospace:
+    label: 'Aerospace and defense: aircraft, engines, missiles, space vehicles, defense electronics'
+    coarse: defense
+    sic: [3720-3729, 3760-3769, '3812']
+    keywords: [aerospace & defense, aerospace and defense, defense etf]
+    etf_tickers_hint: [ITA, XAR, PPA]
+    note: '3730 (ship and boat building) is NOT in the table: General Dynamics and Huntington Ingalls carry it, and so does
+      Malibu Boats; the two shipbuilders are issuer overrides instead. 3480-3489 (ordnance; Smith & Wesson is 3480) and
+      3790-3799 (Polaris is 3790) are left out for the same reason. 3812 also holds Garmin, which is an issuer exclusion.
+      SIC cannot separate civil from military aerospace.'
+  banking:
+    label: Commercial banks and savings institutions
+    coarse: financials
+    sic: [6020-6029, 6035-6036]
+    keywords: [regional bank, bank etf]
+    etf_tickers_hint: [KBE, KRE, KBWB]
+  capital_markets:
+    label: Broker-dealers, exchanges, asset managers
+    coarse: financials
+    sic: ['6200', '6211', '6282']
+    keywords: []
+    etf_tickers_hint: []
+    note: '6221 (commodity contracts brokers and dealers) is NOT in the table: the registrants observed with it are commodity
+      and crypto trusts (SPDR Gold Trust, iShares Bitcoin Trust ETF, Grayscale Bitcoin Trust ETF), not brokers.'
+  consumer_finance_payments:
+    label: Consumer and business credit, mortgage lenders, card networks, finance services
+    coarse: financials
+    sic: ['6111', '6141', '6153', '6159', 6162-6163, '6172', '6199']
+    keywords: []
+    etf_tickers_hint: []
+    note: 6199 is shared with crypto companies (Coinbase, MARA Holdings, Strategy); the crypto rule below runs first. Card
+      networks file under the catch-all 7389 (Visa), so they need issuer overrides.
+  insurance:
+    label: Life, property and casualty, title and surety insurers, insurance brokers
+    coarse: financials
+    sic: ['6311', '6321', '6331', '6351', '6361', '6399', '6411']
+    keywords: []
+    etf_tickers_hint: [KIE]
+    note: Health insurers (6324) are a separate sector because their congressional overseers are the health committees.
+  health_insurance:
+    label: Hospital and medical service plans (health insurers, managed care)
+    coarse: healthcare
+    sic: ['6324']
+    keywords: [managed care]
+    etf_tickers_hint: []
+  real_estate_housing:
+    label: Real estate operators, developers, REITs, homebuilders
+    coarse: real_estate
+    sic: [1520-1531, 6500-6553, '6798']
+    keywords: [real estate, reit, homebuilder]
+    etf_tickers_hint: [VNQ, IYR, XHB, ITB]
+  crypto_digital_assets:
+    label: Crypto exchanges, miners, bitcoin treasury companies, crypto funds and coins
+    coarse: financials
+    sic: []
+    keywords: [bitcoin, btc, ethereum, ether, solana, xrp, dogecoin, litecoin, cardano, stablecoin, usdc, tether, crypto,
+      blockchain, digital asset]
+    etf_tickers_hint: [IBIT, FBTC, GBTC, ARKB, BITB, BITO, ETHA, ETHE]
+    note: 'No SIC code of its own. Rule: (sic 6199 AND ownerOrg ''09 Crypto Assets'') OR a keyword in the entity or asset
+      name. ownerOrg ''09 Crypto Assets'' ALONE is not enough: CME Group (6200) and SPDR Gold Trust (6221) carry it too.'
+  pharma_biotech:
+    label: Pharmaceutical preparations, biologics, diagnostics substances
+    coarse: healthcare
+    sic: [2833-2836]
+    keywords: [biotech, pharmaceutical]
+    etf_tickers_hint: [XBI, IBB, XPH, PPH]
+    note: '8731 (commercial physical and biological research) is left out: mixed population, not verified.'
+  medical_devices:
+    label: Surgical, medical, dental, electromedical and ophthalmic devices
+    coarse: healthcare
+    sic: [3841-3845, '3851']
+    keywords: [medical device]
+    etf_tickers_hint: [IHI]
+  health_services:
+    label: Hospitals, clinics, laboratories, home health, drug wholesalers and drug stores
+    coarse: healthcare
+    sic: [8000-8099, '5122', '5912']
+    keywords: []
+    etf_tickers_hint: []
+  oil_gas:
+    label: Oil and gas production, field services, refining, pipelines, gas transmission
+    coarse: energy
+    sic: ['1311', 1381-1389, '2911', '3533', 4610-4619, 4922-4923, 5171-5172, '6792']
+    keywords: [crude oil, natural gas, oil & gas, oil and gas, energy select sector]
+    etf_tickers_hint: [XLE, XOP, OIH, USO, UNG, AMLP]
+  coal:
+    label: Coal mining
+    coarse: energy
+    sic: [1220-1229]
+    keywords: [coal]
+    etf_tickers_hint: []
+  mining:
+    label: Metal mining, gold and silver ores, non-metallic minerals and quarrying
+    coarse: materials
+    sic: [1000-1099, 1400-1499]
+    keywords: [gold miners, mining etf, lithium, uranium, rare earth]
+    etf_tickers_hint: [GDX, GDXJ, XME, URA, LIT]
+    note: 'Bullion trusts (GLD, SLV, IAU) are NOT mining: see non_sector_assets.'
+  utilities:
+    label: Electric, gas distribution and water utilities, independent power producers
+    coarse: utilities
+    sic: ['4911', '4924', 4931-4932, '4941', '4991']
+    keywords: [utilities select sector, utility etf]
+    etf_tickers_hint: [XLU, VPU]
+  waste_environmental:
+    label: Refuse systems, hazardous waste management, sanitary services
+    coarse: utilities
+    sic: [4950-4959]
+    keywords: []
+    etf_tickers_hint: []
+  chemicals:
+    label: Industrial chemicals, plastics and resins, industrial gases, specialty chemicals
+    coarse: materials
+    sic: [2800-2829, 2860-2869, 2890-2899]
+    keywords: []
+    etf_tickers_hint: []
+    note: Excludes pharmaceuticals (2833-2836), soaps and cosmetics (2840-2844), paints (2851) and agricultural chemicals
+      (2870-2879).
+  semiconductors:
+    label: Semiconductors and related devices
+    coarse: technology
+    sic: ['3674']
+    keywords: [semiconductor]
+    etf_tickers_hint: [SMH, SOXX, SOXL, SOXS]
+    note: Chip-equipment makers file elsewhere (Lam Research is 3559) and Qualcomm files as 3663; both are issuer overrides.
+  computer_hardware:
+    label: Computers, networking equipment, peripherals
+    coarse: technology
+    sic: [3570-3579]
+    keywords: []
+    etf_tickers_hint: []
+    note: 'Classification only: no committee is mapped to this sector.'
+  software_internet:
+    label: Software, internet platforms, data processing and IT services
+    coarse: technology
+    sic: [7370-7374]
+    keywords: [software, cloud computing, internet etf]
+    etf_tickers_hint: [IGV, FDN, SKYY]
+  telecom:
+    label: Wireless and wireline carriers, communications services and equipment
+    coarse: telecom_media
+    sic: ['3661', '3663', '3669', 4812-4813, '4822', '4899']
+    keywords: [telecom]
+    etf_tickers_hint: []
+  broadcasting_cable:
+    label: Radio and television broadcasting, cable and pay television
+    coarse: telecom_media
+    sic: [4832-4833, '4841']
+    keywords: []
+    etf_tickers_hint: []
+  airlines:
+    label: Scheduled and non-scheduled air carriers, air couriers, airports
+    coarse: transportation
+    sic: [4512-4513, '4522', '4581']
+    keywords: [airline]
+    etf_tickers_hint: [JETS]
+  railroads_trucking:
+    label: Railroads, railroad equipment, trucking, couriers, transit, freight forwarding
+    coarse: transportation
+    sic: ['3743', 4011-4013, '4100', 4210-4215, '4231', '4731']
+    keywords: [railroad, trucking]
+    etf_tickers_hint: [IYT]
+  shipping_maritime:
+    label: 'Water transportation: ocean freight, inland shipping, cruise lines'
+    coarse: transportation
+    sic: [4400-4499]
+    keywords: [shipping]
+    etf_tickers_hint: []
+  autos:
+    label: Motor vehicles, truck and bus bodies, vehicle parts, motor homes
+    coarse: autos
+    sic: ['3711', 3713-3716]
+    keywords: [automaker, electric vehicle]
+    etf_tickers_hint: [CARZ, DRIV]
+  agriculture_food:
+    label: Farming, food processing, agricultural chemicals, farm machinery, farm-product wholesale
+    coarse: agriculture_food
+    sic: [0100-0999, 2000-2079, 2090-2099, 2870-2879, '3523', 5150-5159]
+    keywords: [agriculture, agricultural, agribusiness, corn, wheat, soybean, soybeans, cattle, farmland]
+    etf_tickers_hint: [DBA, MOO, CORN, WEAT, SOYB]
+    note: Beverages (2080-2086; Coca-Cola is 2080) and tobacco (2100-2199) are left out on purpose.
+  education_services:
+    label: For-profit schools, colleges and education services
+    coarse: services
+    sic: [8200-8299]
+    keywords: []
+    etf_tickers_hint: []
+  infrastructure_construction:
+    label: Heavy and civil engineering construction (highways, bridges, public works)
+    coarse: industrials
+    sic: [1600-1629]
+    keywords: [infrastructure etf]
+    etf_tickers_hint: [PAVE, IFRA]
+    note: Construction machinery (3531; Caterpillar) and aggregates (1400; Vulcan Materials, which the table files under
+      mining) are deliberately not treated as public-works contractors.
+classification:
+  order: ['1 issuer_overrides, by CIK (sector null = explicitly no sector)', '2 registrant resolved, SIC non-empty and not
+      6221: crypto_digital_assets when (sic == ''6199'' and ownerOrg == ''09 Crypto Assets'') or a crypto keyword is in
+      the entity name; otherwise the sector whose `sic` list contains the code; otherwise null', '3 no registrant, empty
+      SIC, or SIC 6221 (funds, trusts, coins, commodities): crypto keyword -> crypto_digital_assets; else non_sector_assets
+      keyword -> null; else a sector keyword or etf_tickers_hint -> that sector (low confidence); else null', 4 null means
+      the asset has no sector and can never produce a committee match]
+  keyword_matching: 'case-insensitive, whole words only (never substrings: ''ether'' must not match ''Netherlands'')'
+  issuer_overrides:
+  - {cik: '40533', ticker: GD, name: GENERAL DYNAMICS CORP, sic: '3730', sector: defense_aerospace, reason: naval shipbuilder
+      and defense prime filed under ship and boat building}
+  - {cik: '1501585', ticker: HII, name: 'HUNTINGTON INGALLS INDUSTRIES, INC.', sic: '3730', sector: defense_aerospace, reason: naval
+      shipbuilder filed under ship and boat building}
+  - {cik: '707549', ticker: LRCX, name: LAM RESEARCH CORP, sic: '3559', sector: semiconductors, reason: semiconductor equipment
+      filed under special industry machinery}
+  - {cik: '804328', ticker: QCOM, name: QUALCOMM INC/DE, sic: '3663', sector: semiconductors, reason: chip designer filed
+      under communications equipment}
+  - {cik: '1403161', ticker: V, name: VISA INC., sic: '7389', sector: consumer_finance_payments, reason: card network filed
+      under business services NEC}
+  - {cik: '1121788', ticker: GRMN, name: GARMIN LTD, sic: '3812', sector: null, reason: consumer navigation products; excluded
+      from defense_aerospace}
+  non_sector_assets:
+    keywords: [s&p 500, total stock market, total market, russell 1000, russell 2000, russell 3000, nasdaq-100, nasdaq 100,
+      dow jones industrial, msci, target date, target retirement, treasury, t-bill, savings bond, municipal, muni bond,
+      money market, certificate of deposit, aggregate bond, gold trust, gold shares, silver trust, bullion]
+    note: Broad index funds, Treasuries, municipal bonds, cash products and bullion trusts never get a sector.
+committees:
+  HSAG:
+    name: House Committee on Agriculture
+    chamber: house
+    kind: standing
+    broad: false
+    sectors: [agriculture_food]
+    secondary_sectors: [capital_markets, crypto_digital_assets]
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(a): ''(2) Agriculture generally.''; ''(7) Agricultural production and marketing and stabilization
+      of prices of agricultural products, and commodities''; ''(14) Inspection of livestock, poultry, meat products, and
+      seafood and seafood products.'' Secondary on ''(9) Commodity exchanges.'' (futures regulation) and the subcommittee
+      named ''Commodity Markets, Digital Assets, and Rural Development''.'
+    subcommittees:
+      HSAG15:
+        name: Forestry and Horticulture
+        sectors: [agriculture_food]
+        secondary_sectors: []
+      HSAG22:
+        name: Commodity Markets, Digital Assets, and Rural Development
+        sectors: [crypto_digital_assets]
+        secondary_sectors: [capital_markets]
+        note: Name contains 'Commodity Markets, Digital Assets'.
+      HSAG16:
+        name: General Farm Commodities, Risk Management, and Credit
+        sectors: [agriculture_food]
+        secondary_sectors: []
+      HSAG29:
+        name: Livestock, Dairy, and Poultry
+        sectors: [agriculture_food]
+        secondary_sectors: []
+      HSAG14:
+        name: Conservation, Research, and Biotechnology
+        sectors: [agriculture_food]
+        secondary_sectors: []
+      HSAG03:
+        name: Nutrition and Foreign Agriculture
+        sectors: [agriculture_food]
+        secondary_sectors: []
+  HSAP:
+    name: House Committee on Appropriations
+    chamber: house
+    kind: standing
+    broad: true
+    sectors: []
+    secondary_sectors: []
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(b): ''(1) Appropriation of the revenue for the support of the Government.'' Economy-wide; only
+      named subcommittees carry a sector.'
+    subcommittees:
+      HSAP01:
+        name: Agriculture, Rural Development, Food and Drug Administration, and Related Agencies
+        sectors: [agriculture_food]
+        secondary_sectors: [pharma_biotech, medical_devices]
+        note: 'Name: ''Agriculture, Rural Development, Food and Drug Administration, and Related Agencies''; FDA funding
+          only secondary.'
+      HSAP19:
+        name: Commerce, Justice, Science, and Related Agencies
+        sectors: []
+        secondary_sectors: [defense_aerospace]
+        note: 'Name: ''Commerce, Justice, Science, and Related Agencies'' (NASA funding).'
+      HSAP02:
+        name: Defense
+        sectors: [defense_aerospace]
+        secondary_sectors: []
+        note: 'Name: ''Defense''.'
+      HSAP10:
+        name: Energy and Water Development and Related Agencies
+        sectors: []
+        secondary_sectors: [utilities, oil_gas]
+        note: 'Name: ''Energy and Water Development and Related Agencies''.'
+      HSAP23:
+        name: Financial Services and General Government
+        sectors: []
+        secondary_sectors: [banking, capital_markets]
+        note: 'Name: ''Financial Services and General Government'' (funds the regulators).'
+      HSAP15:
+        name: Homeland Security
+        sectors: []
+        secondary_sectors: []
+      HSAP06:
+        name: Interior, Environment, and Related Agencies
+        sectors: []
+        secondary_sectors: [mining, oil_gas]
+        note: 'Name: ''Interior, Environment, and Related Agencies''.'
+      HSAP07:
+        name: Labor, Health and Human Services, Education, and Related Agencies
+        sectors: [pharma_biotech, health_services]
+        secondary_sectors: [medical_devices, health_insurance, education_services]
+        note: 'Name: ''Labor, Health and Human Services, Education, and Related Agencies''.'
+      HSAP24:
+        name: Legislative Branch
+        sectors: []
+        secondary_sectors: []
+      HSAP18:
+        name: Military Construction, Veterans Affairs, and Related Agencies
+        sectors: []
+        secondary_sectors: []
+      HSAP04:
+        name: National Security, Department of State, and Related Programs
+        sectors: []
+        secondary_sectors: []
+      HSAP20:
+        name: Transportation, Housing and Urban Development, and Related Agencies
+        sectors: []
+        secondary_sectors: [airlines, railroads_trucking, real_estate_housing]
+        note: 'Name: ''Transportation, Housing and Urban Development, and Related Agencies''.'
+  HSAS:
+    name: House Committee on Armed Services
+    chamber: house
+    kind: standing
+    broad: false
+    sectors: [defense_aerospace]
+    secondary_sectors: []
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(c): ''(2) Common defense generally.''; ''(4) The Department of Defense generally, including
+      the Departments of the Army, Navy, and Air Force, generally.''; ''(11) Scientific research and development in support
+      of the armed services.'''
+    subcommittees:
+      HSAS25:
+        name: Tactical Air and Land Forces
+        sectors: [defense_aerospace]
+        secondary_sectors: []
+        note: 'Name: ''Tactical Air and Land Forces''.'
+      HSAS02:
+        name: Military Personnel
+        sectors: []
+        secondary_sectors: []
+      HSAS03:
+        name: Readiness
+        sectors: []
+        secondary_sectors: []
+      HSAS28:
+        name: Seapower and Projection Forces
+        sectors: [defense_aerospace]
+        secondary_sectors: []
+        note: 'Name: ''Seapower and Projection Forces''.'
+      HSAS29:
+        name: Strategic Forces
+        sectors: [defense_aerospace]
+        secondary_sectors: []
+        note: 'Name: ''Strategic Forces''.'
+      HSAS26:
+        name: Intelligence and Special Operations
+        sectors: []
+        secondary_sectors: []
+      HSAS35:
+        name: Cyber, Information Technologies, and Innovation
+        sectors: []
+        secondary_sectors: []
+  HSBA:
+    name: House Committee on Financial Services
+    chamber: house
+    kind: standing
+    broad: false
+    sectors: [banking, capital_markets, insurance, consumer_finance_payments, real_estate_housing, crypto_digital_assets]
+    secondary_sectors: []
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(h): ''(1) Banks and banking, including deposit insurance and Federal monetary policy.''; ''(4)
+      Insurance generally.''; ''(7) Money and credit, including currency and the issuance of notes and redemption thereof'';
+      ''(8) Public and private housing.''; ''(9) Securities and exchanges.'' Crypto on (7) and (9) plus the standing subcommittee
+      ''Digital Assets, Financial Technology, and Artificial Intelligence''.'
+    subcommittees:
+      HSBA16:
+        name: Capital Markets
+        sectors: [capital_markets]
+        secondary_sectors: []
+        note: 'Name: ''Capital Markets''.'
+      HSBA04:
+        name: Housing and Insurance
+        sectors: [insurance, real_estate_housing]
+        secondary_sectors: []
+        note: 'Name: ''Housing and Insurance''.'
+      HSBA09:
+        name: Oversight and Investigations
+        sectors: []
+        secondary_sectors: []
+      HSBA20:
+        name: Financial Institutions
+        sectors: [banking, consumer_finance_payments]
+        secondary_sectors: []
+        note: 'Name: ''Financial Institutions''.'
+      HSBA21:
+        name: Digital Assets, Financial Technology, and Artificial Intelligence
+        sectors: [crypto_digital_assets, consumer_finance_payments]
+        secondary_sectors: []
+        note: 'Name: ''Digital Assets, Financial Technology, and Artificial Intelligence''.'
+      HSBA10:
+        name: National Security, Illicit Finance, and International Financial Institutions
+        sectors: [banking]
+        secondary_sectors: []
+        note: 'Name: ''National Security, Illicit Finance, and International Financial Institutions''.'
+  HSBU:
+    name: House Committee on the Budget
+    chamber: house
+    kind: standing
+    broad: true
+    sectors: []
+    secondary_sectors: []
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(d): ''(2) Budget process generally.'' Economy-wide.'
+  HSED:
+    name: House Committee on Education and Workforce
+    chamber: house
+    kind: standing
+    broad: false
+    sectors: [education_services]
+    secondary_sectors: [health_insurance]
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(e): ''(6) Education or labor generally.'' Labor jurisdiction is economy-wide and deliberately
+      not mapped. Secondary health_insurance only on the subcommittee name ''Health, Employment, Labor, and Pensions'' (employer
+      health plans).'
+    subcommittees:
+      HSED14:
+        name: Early Childhood, Elementary, and Secondary Education
+        sectors: [education_services]
+        secondary_sectors: []
+      HSED02:
+        name: Health, Employment, Labor, and Pensions
+        sectors: []
+        secondary_sectors: [health_insurance]
+        note: 'Name: ''Health, Employment, Labor, and Pensions''.'
+      HSED13:
+        name: Higher Education and Workforce Development
+        sectors: [education_services]
+        secondary_sectors: []
+        note: 'Name: ''Higher Education and Workforce Development''.'
+      HSED10:
+        name: Workforce Protections
+        sectors: []
+        secondary_sectors: []
+  HSFA:
+    name: House Committee on Foreign Affairs
+    chamber: house
+    kind: standing
+    broad: false
+    sectors: []
+    secondary_sectors: [defense_aerospace, semiconductors]
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(i): ''(1) Relations of the United States with foreign nations generally.'' No industry of its
+      own. Secondary on ''(4) Export controls, including nonproliferation of nuclear technology and nuclear hardware.''
+      (arms and dual-use exports).'
+    subcommittees:
+      HSFA16:
+        name: Africa
+        sectors: []
+        secondary_sectors: []
+      HSFA05:
+        name: East Asia and Pacific
+        sectors: []
+        secondary_sectors: []
+      HSFA14:
+        name: Europe
+        sectors: []
+        secondary_sectors: []
+      HSFA13:
+        name: Middle East and North Africa
+        sectors: []
+        secondary_sectors: []
+      HSFA07:
+        name: Western Hemisphere
+        sectors: []
+        secondary_sectors: []
+      HSFA17:
+        name: Oversight and Intelligence
+        sectors: []
+        secondary_sectors: []
+      HSFA19:
+        name: South and Central Asia
+        sectors: []
+        secondary_sectors: []
+  HSGO:
+    name: House Committee on Oversight and Government Reform
+    chamber: house
+    kind: standing
+    broad: true
+    sectors: []
+    secondary_sectors: []
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(n): ''(6) Overall economy, efficiency, and management of government operations and activities,
+      including Federal procurement.'' Government-wide oversight, cross-sector; its topical subcommittees are oversight
+      panels and are not mapped.'
+    subcommittees:
+      HSGO24:
+        name: Government Operations
+        sectors: []
+        secondary_sectors: []
+      HSGO06:
+        name: Military and Foreign Affairs
+        sectors: []
+        secondary_sectors: []
+      HSGO27:
+        name: Health Care and Financial Services
+        sectors: []
+        secondary_sectors: []
+      HSGO05:
+        name: Economic Growth, Energy Policy, and Regulatory Affairs
+        sectors: []
+        secondary_sectors: []
+      HSGO12:
+        name: Cybersecurity, Information Technology, and Government Innovation
+        sectors: []
+        secondary_sectors: []
+      HSGO16:
+        name: Delivering on Government Efficiency
+        sectors: []
+        secondary_sectors: []
+      HSGO33:
+        name: Federal Law Enforcement
+        sectors: []
+        secondary_sectors: []
+  HSHA:
+    name: House Committee on House Administration
+    chamber: house
+    kind: standing
+    broad: false
+    sectors: []
+    secondary_sectors: []
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(k): internal House administration and Federal elections. No industry jurisdiction.'
+    subcommittees:
+      HSHA08:
+        name: Elections
+        sectors: []
+        secondary_sectors: []
+      HSHA27:
+        name: Modernization and Innovation
+        sectors: []
+        secondary_sectors: []
+  HSHM:
+    name: House Committee on Homeland Security
+    chamber: house
+    kind: standing
+    broad: false
+    sectors: []
+    secondary_sectors: []
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(j): ''(1) Overall homeland security policy.''; functions of DHS including ''(F) Transportation
+      security.'' and ''(G) Cybersecurity.'' No clean industry tie; left empty.'
+    subcommittees:
+      HSHM11:
+        name: Border Security and Enforcement
+        sectors: []
+        secondary_sectors: []
+      HSHM12:
+        name: Emergency Management and Technology
+        sectors: []
+        secondary_sectors: []
+      HSHM08:
+        name: Cybersecurity and Infrastructure Protection
+        sectors: []
+        secondary_sectors: []
+      HSHM05:
+        name: Counterterrorism and Intelligence
+        sectors: []
+        secondary_sectors: []
+      HSHM09:
+        name: Oversight, Investigations, and Accountability
+        sectors: []
+        secondary_sectors: []
+      HSHM07:
+        name: Transportation and Maritime Security
+        sectors: []
+        secondary_sectors: []
+  HSIF:
+    name: House Committee on Energy and Commerce
+    chamber: house
+    kind: standing
+    broad: false
+    sectors: [pharma_biotech, medical_devices, health_services, health_insurance, oil_gas, coal, utilities, telecom, broadcasting_cable,
+      software_internet]
+    secondary_sectors: [autos, chemicals, waste_environmental]
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(f): ''(1) Biomedical research and development.''; ''(2) Consumer affairs and consumer protection.'';
+      ''(3) Health and health facilities (except health care supported by payroll deductions).''; ''(6) Exploration, production,
+      storage, supply, marketing, pricing, and regulation of energy resources, including all fossil fuels, solar energy,
+      and other unconventional or renewable energy resources.''; ''(9) The generation and marketing of power''; ''(12) Public
+      health and quarantine.''; ''(14) Regulation of interstate and foreign communications.'' software_internet rests on
+      (2) and (14) plus the subcommittee ''Communications and Technology''. ''(5) Interstate and foreign commerce generally.''
+      is economy-wide and deliberately not mapped. Secondary: autos (automobile safety is carved out of Transportation and
+      Infrastructure in Rule X 1(r)(20)), chemicals and waste on the subcommittee name ''Environment''.'
+    subcommittees:
+      HSIF17:
+        name: Commerce, Manufacturing, and Trade
+        sectors: []
+        secondary_sectors: [autos, software_internet]
+        note: 'Name: ''Commerce, Manufacturing, and Trade''.'
+      HSIF16:
+        name: Communications and Technology
+        sectors: [telecom, broadcasting_cable, software_internet]
+        secondary_sectors: []
+        note: 'Name: ''Communications and Technology''.'
+      HSIF03:
+        name: Energy
+        sectors: [oil_gas, coal, utilities]
+        secondary_sectors: []
+        note: 'Name: ''Energy''.'
+      HSIF14:
+        name: Health
+        sectors: [pharma_biotech, medical_devices, health_services, health_insurance]
+        secondary_sectors: []
+        note: 'Name: ''Health''.'
+      HSIF02:
+        name: Oversight and Investigations
+        sectors: []
+        secondary_sectors: []
+      HSIF18:
+        name: Environment
+        sectors: []
+        secondary_sectors: [chemicals, waste_environmental, utilities]
+        note: 'Name: ''Environment''.'
+  HSII:
+    name: House Committee on Natural Resources
+    chamber: house
+    kind: standing
+    broad: false
+    sectors: [mining, coal, oil_gas]
+    secondary_sectors: []
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(m): ''(12) Mineral resources of public lands.''; ''(13) Mining interests generally.''; ''(17)
+      Petroleum conservation on public lands and conservation of the radium supply in the United States.''; ''(21) Trans-Alaska
+      Oil Pipeline (except ratemaking).'''
+    subcommittees:
+      HSII06:
+        name: Energy and Mineral Resources
+        sectors: [mining, coal, oil_gas]
+        secondary_sectors: []
+        note: 'Name: ''Energy and Mineral Resources''.'
+      HSII10:
+        name: Federal Lands
+        sectors: []
+        secondary_sectors: []
+      HSII13:
+        name: Water, Wildlife and Fisheries
+        sectors: []
+        secondary_sectors: []
+      HSII24:
+        name: Indian and Insular Affairs
+        sectors: []
+        secondary_sectors: []
+      HSII15:
+        name: Oversight and Investigations
+        sectors: []
+        secondary_sectors: []
+  HLIG:
+    name: House Permanent Select Committee on Intelligence
+    chamber: house
+    kind: select
+    broad: false
+    sectors: []
+    secondary_sectors: [defense_aerospace]
+    source: committees_file
+    justification: Permanent select committee; not in Rule X clause 1 and its governing clause was not read. Secondary on
+      subcommittee names only.
+    subcommittees:
+      HLIG09:
+        name: Oversight and Investigations
+        sectors: []
+        secondary_sectors: []
+      HLIG01:
+        name: Central Intelligence Agency
+        sectors: []
+        secondary_sectors: []
+      HLIG02:
+        name: National Security Agency and Cyber
+        sectors: []
+        secondary_sectors: []
+      HLIG04:
+        name: Defense Intelligence and Overhead Architecture
+        sectors: []
+        secondary_sectors: [defense_aerospace]
+        note: 'Name: ''Defense Intelligence and Overhead Architecture''.'
+      HLIG06:
+        name: National Intelligence Enterprise
+        sectors: []
+        secondary_sectors: []
+      HLIG11:
+        name: Open Source Intelligence
+        sectors: []
+        secondary_sectors: []
+  HSJU:
+    name: House Committee on the Judiciary
+    chamber: house
+    kind: standing
+    broad: true
+    sectors: []
+    secondary_sectors: []
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(l): ''(16) Protection of trade and commerce against unlawful restraints and monopolies.'';
+      ''(14) Patents, the Patent and Trademark Office, copyrights, and trademarks.''; ''(4) Bankruptcy, mutiny, espionage,
+      and counterfeiting.'' Antitrust, IP and bankruptcy cut across every sector.'
+    subcommittees:
+      HSJU10:
+        name: The Constitution and Limited Government
+        sectors: []
+        secondary_sectors: []
+      HSJU03:
+        name: Courts, Intellectual Property, Artificial Intelligence, and the Internet
+        sectors: []
+        secondary_sectors: [software_internet]
+        note: 'Name: ''Courts, Intellectual Property, Artificial Intelligence, and the Internet''.'
+      HSJU08:
+        name: Crime and Federal Government Surveillance
+        sectors: []
+        secondary_sectors: []
+      HSJU01:
+        name: Immigration Integrity, Security, and Enforcement
+        sectors: []
+        secondary_sectors: []
+      HSJU05:
+        name: The Administrative State, Regulatory Reform, and Antitrust
+        sectors: []
+        secondary_sectors: []
+      HSJU13:
+        name: Oversight
+        sectors: []
+        secondary_sectors: []
+  HSPW:
+    name: House Committee on Transportation and Infrastructure
+    chamber: house
+    kind: standing
+    broad: false
+    sectors: [airlines, railroads_trucking, shipping_maritime, infrastructure_construction]
+    secondary_sectors: [defense_aerospace, oil_gas]
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(r): ''(20) Transportation, including civil aviation, railroads, water transportation, transportation
+      safety (except automobile safety and transportation security functions of the Department of Homeland Security), transportation
+      infrastructure''; ''(10) Construction or maintenance of roads and post roads (other than appropriations therefor).'';
+      ''(12) Merchant marine (except for national security aspects thereof).'' Secondary: aircraft makers (civil aviation
+      safety) and pipelines (subcommittee ''Railroads, Pipelines, and Hazardous Materials'').'
+    subcommittees:
+      HSPW05:
+        name: Aviation
+        sectors: [airlines]
+        secondary_sectors: [defense_aerospace]
+        note: 'Name: ''Aviation''.'
+      HSPW07:
+        name: Coast Guard and Maritime Transportation
+        sectors: [shipping_maritime]
+        secondary_sectors: []
+        note: 'Name: ''Coast Guard and Maritime Transportation''.'
+      HSPW13:
+        name: Economic Development, Public Buildings, and Emergency Management
+        sectors: []
+        secondary_sectors: []
+      HSPW12:
+        name: Highways and Transit
+        sectors: [railroads_trucking, infrastructure_construction]
+        secondary_sectors: []
+        note: 'Name: ''Highways and Transit''.'
+      HSPW14:
+        name: Railroads, Pipelines, and Hazardous Materials
+        sectors: [railroads_trucking]
+        secondary_sectors: [oil_gas]
+        note: 'Name: ''Railroads, Pipelines, and Hazardous Materials''.'
+      HSPW02:
+        name: Water Resources and Environment
+        sectors: []
+        secondary_sectors: [infrastructure_construction]
+        note: 'Name: ''Water Resources and Environment''.'
+  HSRU:
+    name: House Committee on Rules
+    chamber: house
+    kind: standing
+    broad: true
+    sectors: []
+    secondary_sectors: []
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(o): ''(1) Rules and joint rules (other than those relating to the Code of Official Conduct)
+      and the order of business of the House.'' Gatekeeper for all floor business.'
+    subcommittees:
+      HSRU02:
+        name: Legislative and Budget Process
+        sectors: []
+        secondary_sectors: []
+      HSRU04:
+        name: Rules and Organization of the House
+        sectors: []
+        secondary_sectors: []
+  HSSM:
+    name: House Committee on Small Business
+    chamber: house
+    kind: standing
+    broad: true
+    sectors: []
+    secondary_sectors: []
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(q): ''(1) Assistance to and protection of small business, including financial aid, regulatory
+      flexibility, and paperwork reduction.'' Cross-sector.'
+    subcommittees:
+      HSSM23:
+        name: Contracting and Infrastructure
+        sectors: []
+        secondary_sectors: []
+      HSSM24:
+        name: Oversight, Investigations, and Regulations
+        sectors: []
+        secondary_sectors: []
+      HSSM27:
+        name: Economic Growth, Tax, and Capital Access
+        sectors: []
+        secondary_sectors: []
+      HSSM21:
+        name: Rural Development, Energy, and Supply Chains
+        sectors: []
+        secondary_sectors: []
+      HSSM22:
+        name: Innovation, Entrepreneurship, and Workforce Development
+        sectors: []
+        secondary_sectors: []
+  HSSO:
+    name: House Committee on Ethics
+    chamber: house
+    kind: standing
+    broad: false
+    sectors: []
+    secondary_sectors: []
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(g): ''The Code of Official Conduct.'' No industry jurisdiction.'
+  HSSY:
+    name: House Committee on Science, Space, and Technology
+    chamber: house
+    kind: standing
+    broad: false
+    sectors: [defense_aerospace]
+    secondary_sectors: [semiconductors]
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(p): ''(8) National Aeronautics and Space Administration.''; ''(12) Outer space, including exploration
+      and control thereof.''; ''(2) Astronautical research and development, including resources, personnel, equipment, and
+      facilities.''; ''(3) Civil aviation research and development.'' The tie is civil space and aeronautics; SIC cannot
+      separate it from military aerospace. Research jurisdiction (''(14) Scientific research, development, and demonstration,
+      and projects therefor.'') is not an industry tie; semiconductors only secondary.'
+    subcommittees:
+      HSSY20:
+        name: Energy
+        sectors: []
+        secondary_sectors: [utilities]
+        note: 'Name: ''Energy'' (energy research).'
+      HSSY21:
+        name: Investigations and Oversight
+        sectors: []
+        secondary_sectors: []
+      HSSY16:
+        name: Space and Aeronautics
+        sectors: [defense_aerospace]
+        secondary_sectors: []
+        note: 'Name: ''Space and Aeronautics''.'
+      HSSY18:
+        name: Environment
+        sectors: []
+        secondary_sectors: []
+      HSSY15:
+        name: Research and Technology
+        sectors: []
+        secondary_sectors: [semiconductors]
+        note: 'Name: ''Research and Technology''.'
+  HSVR:
+    name: House Committee on Veterans' Affairs
+    chamber: house
+    kind: standing
+    broad: false
+    sectors: []
+    secondary_sectors: [health_services, pharma_biotech, medical_devices]
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(s): ''(1) Veterans'' measures generally.''; ''(8) Veterans'' hospitals, medical care, and treatment
+      of veterans.'' The VA is a government provider, so the health tie is only secondary.'
+    subcommittees:
+      HSVR09:
+        name: Disability Assistance and Memorial Affairs
+        sectors: []
+        secondary_sectors: []
+      HSVR10:
+        name: Economic Opportunity
+        sectors: []
+        secondary_sectors: []
+      HSVR03:
+        name: Health
+        sectors: []
+        secondary_sectors: [health_services, pharma_biotech, medical_devices]
+        note: 'Name: ''Health''.'
+      HSVR08:
+        name: Oversight and Investigations
+        sectors: []
+        secondary_sectors: []
+      HSVR11:
+        name: Technology Modernization
+        sectors: []
+        secondary_sectors: []
+  HSWM:
+    name: House Committee on Ways and Means
+    chamber: house
+    kind: standing
+    broad: true
+    sectors: []
+    secondary_sectors: [pharma_biotech, medical_devices, health_services, health_insurance]
+    source: house_rule_x_cl1
+    justification: 'Rule X 1(t): ''(3) Revenue measures generally.''; ''(2) Reciprocal trade agreements.''; ''(9) National
+      social security''. Tax and trade are economy-wide. Health programs supported by payroll deductions fall here (see
+      the exception in Rule X 1(f)(3)); mapped at the Health subcommittee, secondary at full committee.'
+    subcommittees:
+      HSWM02:
+        name: Health
+        sectors: [pharma_biotech, medical_devices, health_services, health_insurance]
+        secondary_sectors: []
+        note: 'Name: ''Health''.'
+      HSWM03:
+        name: Work and Welfare
+        sectors: []
+        secondary_sectors: []
+      HSWM06:
+        name: Oversight
+        sectors: []
+        secondary_sectors: []
+      HSWM05:
+        name: Tax
+        sectors: []
+        secondary_sectors: []
+      HSWM01:
+        name: Social Security
+        sectors: []
+        secondary_sectors: []
+      HSWM04:
+        name: Trade
+        sectors: []
+        secondary_sectors: []
+  JCSE:
+    name: Commission on Security and Cooperation in Europe
+    chamber: joint
+    kind: joint
+    broad: false
+    sectors: []
+    secondary_sectors: []
+    source: committees_file
+    justification: Helsinki Commission; no industry jurisdiction.
+  JSEC:
+    name: Joint Economic Committee
+    chamber: joint
+    kind: joint
+    broad: true
+    sectors: []
+    secondary_sectors: []
+    source: committees_file
+    justification: 'Joint Economic Committee: economy-wide study committee.'
+  JSLC:
+    name: Joint Committee of Congress on the Library
+    chamber: joint
+    kind: joint
+    broad: false
+    sectors: []
+    secondary_sectors: []
+    source: committees_file
+    justification: Library of Congress; no industry jurisdiction.
+  JSPR:
+    name: Joint Committee on Printing
+    chamber: joint
+    kind: joint
+    broad: false
+    sectors: []
+    secondary_sectors: []
+    source: committees_file
+    justification: Printing; no industry jurisdiction.
+  JSTX:
+    name: Joint Committee on Taxation
+    chamber: joint
+    kind: joint
+    broad: true
+    sectors: []
+    secondary_sectors: []
+    source: committees_file
+    justification: 'Joint Committee on Taxation: tax, economy-wide.'
+  SCNC:
+    name: United States Senate Caucus on International Narcotics Control
+    chamber: senate
+    kind: other
+    broad: false
+    sectors: []
+    secondary_sectors: []
+    source: committees_file
+    justification: Caucus on International Narcotics Control; no industry jurisdiction.
+  SLET:
+    name: Senate Select Committee on Ethics
+    chamber: senate
+    kind: select
+    broad: false
+    sectors: []
+    secondary_sectors: []
+    source: committees_file
+    justification: Ethics; no industry jurisdiction.
+  SLIA:
+    name: Senate Committee on Indian Affairs
+    chamber: senate
+    kind: other
+    broad: false
+    sectors: []
+    secondary_sectors: []
+    source: committees_file
+    justification: Not in Rule XXV paragraph 1; jurisdiction text not read. Not mapped.
+  SLIN:
+    name: Senate Select Committee on Intelligence
+    chamber: senate
+    kind: select
+    broad: false
+    sectors: []
+    secondary_sectors: [defense_aerospace]
+    source: committees_file
+    justification: Select committee; not in Rule XXV paragraph 1; jurisdiction text not read. Secondary only.
+  SPAG:
+    name: Senate Special Committee on Aging
+    chamber: senate
+    kind: special
+    broad: false
+    sectors: []
+    secondary_sectors: []
+    source: committees_file
+    justification: Special committee; not in Rule XXV paragraph 1; jurisdiction text not read. Not mapped.
+  SSAF:
+    name: Senate Committee on Agriculture, Nutrition, and Forestry
+    chamber: senate
+    kind: standing
+    broad: false
+    sectors: [agriculture_food]
+    secondary_sectors: [capital_markets, crypto_digital_assets]
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(a): ''Agriculture and agricultural commodities.''; ''Agricultural production, marketing,
+      and stabilization of prices.''; ''Inspection of livestock, meat, and agricultural products.'' Secondary only on the
+      subcommittee name ''Commodities, Derivatives, Risk Management, and Trade''.'
+    subcommittees:
+      SSAF13:
+        name: Commodities, Derivatives, Risk Management, and Trade
+        sectors: [agriculture_food]
+        secondary_sectors: [capital_markets, crypto_digital_assets]
+        note: 'Name: ''Commodities, Derivatives, Risk Management, and Trade''.'
+      SSAF14:
+        name: Conservation, Forestry, Natural Resources, and Biotechnology
+        sectors: [agriculture_food]
+        secondary_sectors: []
+      SSAF15:
+        name: Rural Development, Energy, and Credit
+        sectors: [agriculture_food]
+        secondary_sectors: []
+      SSAF16:
+        name: Food and Nutrition, Specialty Crops, Organics, and Research
+        sectors: [agriculture_food]
+        secondary_sectors: []
+      SSAF17:
+        name: Livestock, Dairy, Poultry, and Food Safety
+        sectors: [agriculture_food]
+        secondary_sectors: []
+  SSAP:
+    name: Senate Committee on Appropriations
+    chamber: senate
+    kind: standing
+    broad: true
+    sectors: []
+    secondary_sectors: []
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(b): ''Appropriation of the revenue for the support of the Government''. Economy-wide; only
+      named subcommittees carry a sector.'
+    subcommittees:
+      SSAP16:
+        name: Commerce, Justice, Science, and Related Agencies
+        sectors: []
+        secondary_sectors: [defense_aerospace]
+        note: 'Name: ''Commerce, Justice, Science, and Related Agencies'' (NASA funding).'
+      SSAP22:
+        name: Energy and Water Development
+        sectors: []
+        secondary_sectors: [utilities, oil_gas]
+        note: 'Name: ''Energy and Water Development''.'
+      SSAP23:
+        name: Financial Services and General Government
+        sectors: []
+        secondary_sectors: [banking, capital_markets]
+        note: 'Name: ''Financial Services and General Government''.'
+      SSAP14:
+        name: Department of Homeland Security
+        sectors: []
+        secondary_sectors: []
+      SSAP17:
+        name: Department of Interior, Environment, and Related Agencies
+        sectors: []
+        secondary_sectors: [mining, oil_gas]
+        note: 'Name: ''Department of Interior, Environment, and Related Agencies''.'
+      SSAP18:
+        name: Departments of Labor, Health and Human Services, and Education, and Related Agencies
+        sectors: [pharma_biotech, health_services]
+        secondary_sectors: [medical_devices, health_insurance, education_services]
+        note: 'Name: ''Departments of Labor, Health and Human Services, and Education, and Related Agencies''.'
+      SSAP19:
+        name: Military Construction, Veterans Affairs, and Related Agencies
+        sectors: []
+        secondary_sectors: []
+      SSAP20:
+        name: State, Foreign Operations, and Related Programs
+        sectors: []
+        secondary_sectors: []
+      SSAP24:
+        name: Transportation, Housing and Urban Development, and Related Agencies
+        sectors: []
+        secondary_sectors: [airlines, railroads_trucking, real_estate_housing]
+        note: 'Name: ''Transportation, Housing and Urban Development, and Related Agencies''.'
+      SSAP01:
+        name: Agriculture, Rural Development, Food and Drug Administration, and Related Agencies
+        sectors: [agriculture_food]
+        secondary_sectors: [pharma_biotech, medical_devices]
+        note: 'Name: ''Agriculture, Rural Development, Food and Drug Administration, and Related Agencies''; FDA funding
+          only secondary.'
+      SSAP02:
+        name: Department of Defense
+        sectors: [defense_aerospace]
+        secondary_sectors: []
+        note: 'Name: ''Department of Defense''.'
+      SSAP08:
+        name: Legislative Branch
+        sectors: []
+        secondary_sectors: []
+  SSAS:
+    name: Senate Committee on Armed Services
+    chamber: senate
+    kind: standing
+    broad: false
+    sectors: [defense_aerospace]
+    secondary_sectors: []
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(c): ''Common defense.''; ''Department of Defense, the Department of the Army, the Department
+      of the Navy, and the Department of the Air Force, generally.''; ''Military research and development.''; ''Aeronautical
+      and space activities peculiar to or primarily associated with the development of weapons systems or military operations.'''
+    subcommittees:
+      SSAS14:
+        name: Airland
+        sectors: [defense_aerospace]
+        secondary_sectors: []
+        note: 'Name: ''Airland''.'
+      SSAS20:
+        name: Emerging Threats and Capabilities
+        sectors: []
+        secondary_sectors: []
+      SSAS17:
+        name: Personnel
+        sectors: []
+        secondary_sectors: []
+      SSAS15:
+        name: Readiness and Management Support
+        sectors: []
+        secondary_sectors: []
+      SSAS13:
+        name: Seapower
+        sectors: [defense_aerospace]
+        secondary_sectors: []
+        note: 'Name: ''Seapower''.'
+      SSAS16:
+        name: Strategic Forces
+        sectors: [defense_aerospace]
+        secondary_sectors: []
+        note: 'Name: ''Strategic Forces''.'
+      SSAS21:
+        name: Cybersecurity
+        sectors: []
+        secondary_sectors: []
+  SSBK:
+    name: Senate Committee on Banking, Housing, and Urban Affairs
+    chamber: senate
+    kind: standing
+    broad: false
+    sectors: [banking, capital_markets, insurance, consumer_finance_payments, real_estate_housing, crypto_digital_assets]
+    secondary_sectors: [semiconductors]
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(d): ''Banks, banking, and financial institutions.''; ''Deposit insurance.''; ''Money and
+      credit, including currency and coinage.''; ''Public and private housing (including veterans'' housing).'' Securities,
+      insurance and digital assets are not separate items in the rule text; they rest on ''financial institutions'' plus
+      the standing subcommittees ''Securities, Insurance, and Investment'' and ''Digital Assets''. Secondary semiconductors
+      on ''Export controls''.'
+    subcommittees:
+      SSBK12:
+        name: Economic Policy
+        sectors: []
+        secondary_sectors: []
+      SSBK05:
+        name: National Security and International Trade and Finance
+        sectors: []
+        secondary_sectors: [semiconductors]
+        note: 'Name: ''National Security and International Trade and Finance'' (export controls).'
+      SSBK04:
+        name: Securities, Insurance, and Investment
+        sectors: [capital_markets, insurance]
+        secondary_sectors: []
+        note: 'Name: ''Securities, Insurance, and Investment''.'
+      SSBK09:
+        name: Housing, Transportation, and Community Development
+        sectors: [real_estate_housing]
+        secondary_sectors: []
+        note: 'Name: ''Housing, Transportation, and Community Development''.'
+      SSBK08:
+        name: Financial Institutions and Consumer Protection
+        sectors: [banking, consumer_finance_payments]
+        secondary_sectors: []
+        note: 'Name: ''Financial Institutions and Consumer Protection''.'
+      SSBK13:
+        name: Digital Assets
+        sectors: [crypto_digital_assets]
+        secondary_sectors: []
+        note: 'Name: ''Digital Assets''.'
+  SSBU:
+    name: Senate Committee on the Budget
+    chamber: senate
+    kind: standing
+    broad: true
+    sectors: []
+    secondary_sectors: []
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(e): concurrent resolutions on the budget. Economy-wide.'
+  SSCM:
+    name: Senate Committee on Commerce, Science, and Transportation
+    chamber: senate
+    kind: standing
+    broad: false
+    sectors: [telecom, broadcasting_cable, software_internet, airlines, railroads_trucking, shipping_maritime, autos, defense_aerospace]
+    secondary_sectors: [oil_gas]
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(f): ''Communications.''; ''Regulation of interstate common carriers, including railroads,
+      buses, trucks, vessels, pipelines, and civil aviation.''; ''Merchant marine and navigation.''; ''Highway safety.'';
+      ''Nonmilitary aeronautical and space sciences.''; ''Regulation of consumer products and services, including testing
+      related to toxic substances, other than pesticides, and except for credit, financial services, and housing.'' software_internet
+      rests on the last item plus the subcommittee ''Consumer Protection, Technology, and Data Privacy''. ''Interstate commerce.''
+      is economy-wide and not mapped. Secondary oil_gas for pipelines only.'
+    subcommittees:
+      SSCM33:
+        name: Aviation, Space, and Innovation
+        sectors: [airlines, defense_aerospace]
+        secondary_sectors: []
+        note: 'Name: ''Aviation, Space, and Innovation''.'
+      SSCM34:
+        name: Telecommunications and Media
+        sectors: [telecom, broadcasting_cable]
+        secondary_sectors: []
+        note: 'Name: ''Telecommunications and Media''.'
+      SSCM35:
+        name: Consumer Protection, Technology, and Data Privacy
+        sectors: [software_internet]
+        secondary_sectors: []
+        note: 'Name: ''Consumer Protection, Technology, and Data Privacy''.'
+      SSCM36:
+        name: Coast Guard, Maritime, and Fisheries
+        sectors: [shipping_maritime]
+        secondary_sectors: []
+        note: 'Name: ''Coast Guard, Maritime, and Fisheries''.'
+      SSCM37:
+        name: Science, Manufacturing, and Competitiveness
+        sectors: []
+        secondary_sectors: [semiconductors]
+        note: 'Name: ''Science, Manufacturing, and Competitiveness''.'
+      SSCM38:
+        name: Surface Transportation, Freight, Pipelines, and Safety
+        sectors: [railroads_trucking, autos]
+        secondary_sectors: [oil_gas]
+        note: 'Name: ''Surface Transportation, Freight, Pipelines, and Safety''.'
+      SSCM39:
+        name: Tourism, Trade, and Export Promotion
+        sectors: []
+        secondary_sectors: []
+  SSEG:
+    name: Senate Committee on Energy and Natural Resources
+    chamber: senate
+    kind: standing
+    broad: false
+    sectors: [oil_gas, coal, utilities, mining]
+    secondary_sectors: []
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(g): ''Oil and gas production and distribution.''; ''Coal production, distribution, and utilization.'';
+      ''Energy regulation and conservation.''; ''Hydroelectric power, irrigation, and reclamation.''; ''Mining, mineral
+      lands, mining claims, and mineral conservation.''; ''Nonmilitary development of nuclear energy.'''
+    subcommittees:
+      SSEG07:
+        name: Water and Power
+        sectors: [utilities]
+        secondary_sectors: []
+        note: 'Name: ''Water and Power''.'
+      SSEG04:
+        name: National Parks
+        sectors: []
+        secondary_sectors: []
+      SSEG01:
+        name: Energy
+        sectors: [oil_gas, coal, utilities]
+        secondary_sectors: []
+        note: 'Name: ''Energy''.'
+      SSEG03:
+        name: Public Lands, Forests, and Mining
+        sectors: [mining, coal]
+        secondary_sectors: []
+        note: 'Name: ''Public Lands, Forests, and Mining''.'
+  SSEV:
+    name: Senate Committee on Environment and Public Works
+    chamber: senate
+    kind: standing
+    broad: false
+    sectors: [infrastructure_construction, waste_environmental, chemicals]
+    secondary_sectors: [utilities, oil_gas, coal, autos]
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(h): ''Construction and maintenance of highways.''; ''Public works, bridges, and dams.'';
+      ''Solid waste disposal and recycling.''; ''Environmental effects of toxic substances, other than pesticides.'' Secondary
+      on ''Air pollution.'' and ''Nonmilitary environmental regulation and control of nuclear energy.'' (emitting industries).'
+    subcommittees:
+      SSEV10:
+        name: Clean Air, Climate, and Nuclear Innovation and Safety
+        sectors: []
+        secondary_sectors: [utilities, oil_gas, coal]
+        note: 'Name: ''Clean Air, Climate, and Nuclear Innovation and Safety''.'
+      SSEV09:
+        name: Chemical Safety, Waste Management, Environmental Justice, and Regulatory Oversight
+        sectors: [chemicals, waste_environmental]
+        secondary_sectors: []
+        note: 'Name: ''Chemical Safety, Waste Management, Environmental Justice, and Regulatory Oversight''.'
+      SSEV08:
+        name: Transportation and Infrastructure
+        sectors: [infrastructure_construction]
+        secondary_sectors: []
+        note: 'Name: ''Transportation and Infrastructure''.'
+      SSEV15:
+        name: Fisheries, Water, and Wildlife
+        sectors: []
+        secondary_sectors: []
+  SSFI:
+    name: Senate Committee on Finance
+    chamber: senate
+    kind: standing
+    broad: true
+    sectors: []
+    secondary_sectors: [pharma_biotech, medical_devices, health_services, health_insurance]
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(i): ''Revenue measures generally, except as provided in the Congressional Budget Act of 1974.'';
+      ''Tariffs and import quotas, and matters related thereto.''; ''National social security.'' Tax and trade are economy-wide.
+      ''Health programs under the Social Security Act and health programs financed by a specific tax or trust fund.'' (Medicare,
+      Medicaid) is mapped at the Health Care subcommittee, secondary at full committee.'
+    subcommittees:
+      SSFI12:
+        name: Energy, Natural Resources, and Infrastructure
+        sectors: []
+        secondary_sectors: [oil_gas, utilities]
+        note: 'Name: ''Energy, Natural Resources, and Infrastructure'' (energy tax).'
+      SSFI10:
+        name: Health Care
+        sectors: [pharma_biotech, medical_devices, health_services, health_insurance]
+        secondary_sectors: []
+        note: 'Name: ''Health Care''.'
+      SSFI13:
+        name: International Trade, Customs, and Global Competitiveness
+        sectors: []
+        secondary_sectors: []
+      SSFI14:
+        name: Fiscal Responsibility and Economic Growth
+        sectors: []
+        secondary_sectors: []
+      SSFI11:
+        name: Taxation and IRS Oversight
+        sectors: []
+        secondary_sectors: []
+      SSFI02:
+        name: Social Security, Pensions, and Family Policy
+        sectors: []
+        secondary_sectors: []
+  SSFR:
+    name: Senate Committee on Foreign Relations
+    chamber: senate
+    kind: standing
+    broad: false
+    sectors: []
+    secondary_sectors: [defense_aerospace]
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(j): ''Relations of the United States with foreign nations generally.'' No industry of its
+      own. Secondary on ''Foreign economic, military, technical, and humanitarian assistance.'' (arms transfers).'
+    subcommittees:
+      SSFR01:
+        name: Europe and Regional Security Cooperation
+        sectors: []
+        secondary_sectors: []
+      SSFR09:
+        name: Africa and Global Health Policy
+        sectors: []
+        secondary_sectors: []
+      SSFR02:
+        name: East Asia, the Pacific, and International Cybersecurity Policy
+        sectors: []
+        secondary_sectors: []
+      SSFR07:
+        name: Near East, South Asia, Central Asia, and Counterterrorism
+        sectors: []
+        secondary_sectors: []
+      SSFR06:
+        name: Western Hemisphere, Transnational Crime, Civilian Security, Democracy, Human Rights, and Global Women's Issues
+        sectors: []
+        secondary_sectors: []
+      SSFR15:
+        name: Multilateral International Development, Multilateral Institutions, and International Economic, Energy, and
+          Environmental Policy
+        sectors: []
+        secondary_sectors: []
+      SSFR14:
+        name: State Department and USAID Management, International Operations, and Bilateral International Development
+        sectors: []
+        secondary_sectors: []
+  SSGA:
+    name: Senate Committee on Homeland Security and Governmental Affairs
+    chamber: senate
+    kind: standing
+    broad: true
+    sectors: []
+    secondary_sectors: []
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(k) (listed there as Governmental Affairs): ''Organization and reorganization of the executive
+      branch of the Government.''; duty of ''studying the efficiency, economy, and effectiveness of all agencies and departments
+      of the Government''. Government-wide oversight, cross-sector.'
+    subcommittees:
+      SSGA01:
+        name: Permanent Subcommittee on Investigations
+        sectors: []
+        secondary_sectors: []
+      SSGA20:
+        name: Disaster Management, District of Columbia, and Census
+        sectors: []
+        secondary_sectors: []
+      SSGA22:
+        name: Border Management, Federal Workforce, and Regulatory Affairs
+        sectors: []
+        secondary_sectors: []
+  SSHR:
+    name: Senate Committee on Health, Education, Labor, and Pensions
+    chamber: senate
+    kind: standing
+    broad: false
+    sectors: [pharma_biotech, medical_devices, health_services, health_insurance, education_services]
+    secondary_sectors: []
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(l): ''Measures relating to education, labor, health, and public welfare.''; ''Biomedical
+      research and development.''; ''Public health.''; ''Student loans.'' Labor jurisdiction is economy-wide and deliberately
+      not mapped.'
+    subcommittees:
+      SSHR11:
+        name: Employment and Workplace Safety
+        sectors: []
+        secondary_sectors: []
+      SSHR12:
+        name: Primary Health and Retirement Security
+        sectors: [health_services]
+        secondary_sectors: [health_insurance]
+        note: 'Name: ''Primary Health and Retirement Security''.'
+      SSHR09:
+        name: Education and the American Family
+        sectors: [education_services]
+        secondary_sectors: []
+        note: 'Name: ''Education and the American Family''.'
+  SSJU:
+    name: Senate Committee on the Judiciary
+    chamber: senate
+    kind: standing
+    broad: true
+    sectors: []
+    secondary_sectors: []
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(m): ''Protection of trade and commerce against unlawful restraints and monopolies''; ''Patents,
+      copyrights, and trademarks.''; ''Bankruptcy, mutiny, espionage, and counterfeiting.'' Cross-sector.'
+    subcommittees:
+      SSJU21:
+        name: the Constitution
+        sectors: []
+        secondary_sectors: []
+      SSJU22:
+        name: Crime and Counterterrorism
+        sectors: []
+        secondary_sectors: []
+      SSJU01:
+        name: Antitrust, Competition Policy, and Consumer Rights
+        sectors: []
+        secondary_sectors: []
+      SSJU04:
+        name: Border Security and Immigration
+        sectors: []
+        secondary_sectors: []
+      SSJU25:
+        name: Federal Courts, Oversight, Agency Action, and Federal Rights
+        sectors: []
+        secondary_sectors: []
+      SSJU26:
+        name: Intellectual Property
+        sectors: []
+        secondary_sectors: []
+      SSJU27:
+        name: Human Rights and the Law
+        sectors: []
+        secondary_sectors: []
+      SSJU28:
+        name: Privacy, Technology, and the Law
+        sectors: []
+        secondary_sectors: [software_internet]
+        note: 'Name: ''Privacy, Technology, and the Law''.'
+  SSRA:
+    name: Senate Committee on Rules and Administration
+    chamber: senate
+    kind: standing
+    broad: false
+    sectors: []
+    secondary_sectors: []
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(n): Senate administration, ''Federal elections generally'', Senate rules. Unlike the House
+      Committee on Rules it does not gate floor business; no industry jurisdiction.'
+  SSSB:
+    name: Senate Committee on Small Business and Entrepreneurship
+    chamber: senate
+    kind: standing
+    broad: true
+    sectors: []
+    secondary_sectors: []
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(o): ''all proposed legislation, messages, petitions, memorials, and other matters relating
+      to the Small Business Administration.'' Cross-sector.'
+  SSVA:
+    name: Senate Committee on Veterans' Affairs
+    chamber: senate
+    kind: standing
+    broad: false
+    sectors: []
+    secondary_sectors: [health_services, pharma_biotech, medical_devices]
+    source: senate_rule_xxv_p1
+    justification: 'Rule XXV 1(p): ''Veterans'' hospitals, medical care and treatment of veterans.''; ''Veterans'' measures
+      generally.'' Government provider; health tie only secondary.'
+  HSZS:
+    name: House Select Committee on the Strategic Competition Between the United States and the Chinese Communist Party
+    chamber: house
+    kind: select
+    broad: false
+    sectors: []
+    secondary_sectors: []
+    source: committees_file
+    justification: Select investigative committee; cross-sector; not mapped.
+  HSQJ:
+    name: House Select Subcommittee to Investigate the Remaining Questions Surrounding January 6, 2021
+    chamber: house
+    kind: select
+    broad: false
+    sectors: []
+    secondary_sectors: []
+    source: committees_file
+    justification: Select investigative subcommittee; no industry jurisdiction.

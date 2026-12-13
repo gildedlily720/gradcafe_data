@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!-- SYNTHETIC fixture, not a capture: a "latest filings" Atom feed with no entry, as the published format
+     implies for a moment without matching filings. See MANIFEST.md in this folder. -->
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>Latest Filings - Sat, 12 Dec 2026 09:00:00 EST</title>
+<link rel="alternate" href="/cgi-bin/browse-edgar?action=getcurrent"/>
+<link rel="self" href="/cgi-bin/browse-edgar?action=getcurrent"/>
+<id>https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent</id>
+<author><name>Webmaster</name><email>webmaster@example.org</email></author>
+<updated>2026-12-12T09:00:00-05:00</updated>
+</feed>

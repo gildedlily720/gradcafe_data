@@ -1,0 +1,1525 @@
+{
+ "description": "Senate side of name matching: (1) surname collisions among sitting and recent senators, computed from the roster fixtures; (2) hand-verified mapping of every distinct (first, last, office) string in the Senate eFD search fixtures to a bioguide id. See ../MANIFEST.md for how it was verified.",
+ "roster_fixtures": [
+  "tests/fixtures/congress/roster/legislators-current.json",
+  "tests/fixtures/congress/roster/legislators-historical.slice-last-term-ended-2019-01-03-or-later.json"
+ ],
+ "name_strings_from": [
+  "tests/fixtures/senate/search_12mo_page1.json",
+  "tests/fixtures/senate/search_12mo_page2.json",
+  "tests/fixtures/senate/search_30d_newest_first.json",
+  "tests/fixtures/senate/search_bad_date_filter_ignored.json"
+ ],
+ "field_meaning": {
+  "collisions.<window>.same_last_name": "normalised surname -> bioguide ids of senators in the window who share it exactly",
+  "collisions.<window>.same_first_initial_and_last": "'<initial>|<surname>' -> bioguide ids (first initial taken from name.first and from name.nickname)",
+  "collisions.<window>.same_surname_token": "token -> bioguide ids; a token is the whole surname, each word of a multi-word or hyphenated surname, or the last word of official_full",
+  "records[].first/last/office": "the three name columns of an eFD search row, verbatim (including stray spaces and commas)",
+  "records[].expected_bioguide": "the only acceptable answer"
+ },
+ "collisions": {
+  "sitting_on_2026-12-13": {
+   "senators": 100,
+   "same_last_name": {
+    "scott": [
+     "S001184",
+     "S001217"
+    ]
+   },
+   "same_first_initial_and_last": {},
+   "same_surname_token": {
+    "scott": [
+     "S001184",
+     "S001217"
+    ],
+    "smith": [
+     "H001079",
+     "S001203"
+    ]
+   }
+  },
+  "sitting_or_left_on_or_after_2025-01-03": {
+   "senators": 115,
+   "same_last_name": {
+    "scott": [
+     "S001184",
+     "S001217"
+    ]
+   },
+   "same_first_initial_and_last": {},
+   "same_surname_token": {
+    "graham": [
+     "G000359",
+     "G000608"
+    ],
+    "scott": [
+     "S001184",
+     "S001217"
+    ],
+    "smith": [
+     "H001079",
+     "S001203"
+    ]
+   }
+  },
+  "sitting_or_left_on_or_after_2021-01-03": {
+   "senators": 136,
+   "same_last_name": {
+    "scott": [
+     "S001184",
+     "S001217"
+    ]
+   },
+   "same_first_initial_and_last": {},
+   "same_surname_token": {
+    "blunt": [
+     "B000575",
+     "B001303"
+    ],
+    "graham": [
+     "G000359",
+     "G000608"
+    ],
+    "scott": [
+     "S001184",
+     "S001217"
+    ],
+    "smith": [
+     "H001079",
+     "S001203"
+    ]
+   }
+  },
+  "sitting_or_left_on_or_after_2019-01-03": {
+   "senators": 146,
+   "same_last_name": {
+    "scott": [
+     "S001184",
+     "S001217"
+    ]
+   },
+   "same_first_initial_and_last": {},
+   "same_surname_token": {
+    "blunt": [
+     "B000575",
+     "B001303"
+    ],
+    "graham": [
+     "G000359",
+     "G000608"
+    ],
+    "scott": [
+     "S001184",
+     "S001217"
+    ],
+    "smith": [
+     "H001079",
+     "S001203"
+    ]
+   }
+  }
+ },
+ "senators_involved_in_collisions": [
+  {
+   "bioguide": "B000575",
+   "roster_file": "legislators-historical",
+   "official_full": "Roy Blunt",
+   "first": "Roy",
+   "middle": null,
+   "nickname": null,
+   "last": "Blunt",
+   "suffix": null,
+   "state": "MO",
+   "senate_service": {
+    "first_start": "2011-01-05",
+    "last_end": "2023-01-03"
+   },
+   "sitting_on_2026-12-13": false
+  },
+  {
+   "bioguide": "B001303",
+   "roster_file": "legislators-current",
+   "official_full": "Lisa Blunt Rochester",
+   "first": "Lisa",
+   "middle": null,
+   "nickname": null,
+   "last": "Blunt Rochester",
+   "suffix": null,
+   "state": "DE",
+   "senate_service": {
+    "first_start": "2025-01-03",
+    "last_end": "2031-01-03"
+   },
+   "sitting_on_2026-12-13": true
+  },
+  {
+   "bioguide": "G000359",
+   "roster_file": "legislators-historical",
+   "official_full": "Lindsey Graham",
+   "first": "Lindsey",
+   "middle": "O.",
+   "nickname": null,
+   "last": "Graham",
+   "suffix": null,
+   "state": "SC",
+   "senate_service": {
+    "first_start": "2003-01-07",
+    "last_end": "2026-07-11"
+   },
+   "sitting_on_2026-12-13": false
+  },
+  {
+   "bioguide": "G000608",
+   "roster_file": "legislators-current",
+   "official_full": "Darline Graham",
+   "first": "Darline",
+   "middle": null,
+   "nickname": null,
+   "last": "Graham Nordone",
+   "suffix": null,
+   "state": "SC",
+   "senate_service": {
+    "first_start": "2026-07-14",
+    "last_end": "2027-01-03"
+   },
+   "sitting_on_2026-12-13": true
+  },
+  {
+   "bioguide": "H001079",
+   "roster_file": "legislators-current",
+   "official_full": "Cindy Hyde-Smith",
+   "first": "Cindy",
+   "middle": null,
+   "nickname": null,
+   "last": "Hyde-Smith",
+   "suffix": null,
+   "state": "MS",
+   "senate_service": {
+    "first_start": "2018-04-09",
+    "last_end": "2027-01-03"
+   },
+   "sitting_on_2026-12-13": true
+  },
+  {
+   "bioguide": "S001184",
+   "roster_file": "legislators-current",
+   "official_full": "Tim Scott",
+   "first": "Tim",
+   "middle": null,
+   "nickname": null,
+   "last": "Scott",
+   "suffix": null,
+   "state": "SC",
+   "senate_service": {
+    "first_start": "2013-01-03",
+    "last_end": "2029-01-03"
+   },
+   "sitting_on_2026-12-13": true
+  },
+  {
+   "bioguide": "S001203",
+   "roster_file": "legislators-current",
+   "official_full": "Tina Smith",
+   "first": "Tina",
+   "middle": "Flint",
+   "nickname": null,
+   "last": "Smith",
+   "suffix": null,
+   "state": "MN",
+   "senate_service": {
+    "first_start": "2018-01-03",
+    "last_end": "2027-01-03"
+   },
+   "sitting_on_2026-12-13": true
+  },
+  {
+   "bioguide": "S001217",
+   "roster_file": "legislators-current",
+   "official_full": "Rick Scott",
+   "first": "Rick",
+   "middle": null,
+   "nickname": null,
+   "last": "Scott",
+   "suffix": null,
+   "state": "FL",
+   "senate_service": {
+    "first_start": "2019-01-08",
+    "last_end": "2031-01-03"
+   },
+   "sitting_on_2026-12-13": true
+  }
+ ],
+ "counts": {
+  "records": 33,
+  "rows_covered": 170
+ },
+ "records": [
+  {
+   "id": 1,
+   "first": "Alan",
+   "last": "Armstrong",
+   "office": "Armstrong, Alan (Senator)",
+   "rows_in_senate_fixtures": 5,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_30d_newest_first.json"
+   ],
+   "date_received_min": "2026-07-21",
+   "date_received_max": "2026-11-20",
+   "expected_bioguide": "A000383",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "A000383"
+   ],
+   "identity": {
+    "bioguide": "A000383",
+    "roster_file": "legislators-historical",
+    "official_full": "Alan Armstrong",
+    "first": "Alan",
+    "middle": null,
+    "nickname": null,
+    "last": "Armstrong",
+    "suffix": null,
+    "state": "OK",
+    "senate_service": {
+     "first_start": "2026-03-24",
+     "last_end": "2026-11-30"
+    },
+    "sitting_on_2026-12-13": false
+   },
+   "tags": [
+    "no-longer-a-senator-on-2026-12-13"
+   ]
+  },
+  {
+   "id": 2,
+   "first": "James",
+   "last": "Banks",
+   "office": "Banks, James E. (Senator)",
+   "rows_in_senate_fixtures": 2,
+   "source_files": [
+    "search_12mo_page1.json"
+   ],
+   "date_received_min": "2026-04-20",
+   "date_received_max": "2026-06-07",
+   "expected_bioguide": "B001299",
+   "prototype_evidence": [
+    "last-exact/first-nickname-table/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "B001299"
+   ],
+   "identity": {
+    "bioguide": "B001299",
+    "roster_file": "legislators-current",
+    "official_full": "Jim Banks",
+    "first": "Jim",
+    "middle": null,
+    "nickname": null,
+    "last": "Banks",
+    "suffix": null,
+    "state": "IN",
+    "senate_service": {
+     "first_start": "2025-01-03",
+     "last_end": "2031-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "first-field-differs-from-roster-first-and-nickname"
+   ]
+  },
+  {
+   "id": 3,
+   "first": "Richard",
+   "last": "Blumenthal",
+   "office": "Blumenthal, Richard (Senator)",
+   "rows_in_senate_fixtures": 4,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_30d_newest_first.json"
+   ],
+   "date_received_min": "2026-09-28",
+   "date_received_max": "2026-11-24",
+   "expected_bioguide": "B001277",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "B001277"
+   ],
+   "identity": {
+    "bioguide": "B001277",
+    "roster_file": "legislators-current",
+    "official_full": "Richard Blumenthal",
+    "first": "Richard",
+    "middle": null,
+    "nickname": null,
+    "last": "Blumenthal",
+    "suffix": null,
+    "state": "CT",
+    "senate_service": {
+     "first_start": "2011-01-05",
+     "last_end": "2029-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": []
+  },
+  {
+   "id": 4,
+   "first": "RICHARD ",
+   "last": "BLUMENTHAL",
+   "office": "Senator",
+   "rows_in_senate_fixtures": 10,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_12mo_page2.json"
+   ],
+   "date_received_min": "2025-12-22",
+   "date_received_max": "2026-08-31",
+   "expected_bioguide": "B001277",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "B001277"
+   ],
+   "identity": {
+    "bioguide": "B001277",
+    "roster_file": "legislators-current",
+    "official_full": "Richard Blumenthal",
+    "first": "Richard",
+    "middle": null,
+    "nickname": null,
+    "last": "Blumenthal",
+    "suffix": null,
+    "state": "CT",
+    "senate_service": {
+     "first_start": "2011-01-05",
+     "last_end": "2029-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "stray-whitespace",
+    "upper-case",
+    "office-text-without-name"
+   ]
+  },
+  {
+   "id": 5,
+   "first": "Cory A",
+   "last": "Booker",
+   "office": "Booker, Cory (Senator)",
+   "rows_in_senate_fixtures": 1,
+   "source_files": [
+    "search_12mo_page1.json"
+   ],
+   "date_received_min": "2026-09-09",
+   "date_received_max": "2026-09-09",
+   "expected_bioguide": "B001288",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "B001288"
+   ],
+   "identity": {
+    "bioguide": "B001288",
+    "roster_file": "legislators-current",
+    "official_full": "Cory A. Booker",
+    "first": "Cory",
+    "middle": "Anthony",
+    "nickname": null,
+    "last": "Booker",
+    "suffix": null,
+    "state": "NJ",
+    "senate_service": {
+     "first_start": "2013-10-31",
+     "last_end": "2027-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": []
+  },
+  {
+   "id": 6,
+   "first": "John",
+   "last": "Boozman",
+   "office": "Boozman, John (Senator)",
+   "rows_in_senate_fixtures": 30,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_12mo_page2.json",
+    "search_30d_newest_first.json"
+   ],
+   "date_received_min": "2026-01-13",
+   "date_received_max": "2026-11-17",
+   "expected_bioguide": "B001236",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "B001236"
+   ],
+   "identity": {
+    "bioguide": "B001236",
+    "roster_file": "legislators-current",
+    "official_full": "John Boozman",
+    "first": "John",
+    "middle": null,
+    "nickname": null,
+    "last": "Boozman",
+    "suffix": null,
+    "state": "AR",
+    "senate_service": {
+     "first_start": "2011-01-05",
+     "last_end": "2029-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": []
+  },
+  {
+   "id": 7,
+   "first": "Katie",
+   "last": "Britt",
+   "office": "Britt, Katie (Senator)",
+   "rows_in_senate_fixtures": 2,
+   "source_files": [
+    "search_12mo_page2.json"
+   ],
+   "date_received_min": "2026-01-26",
+   "date_received_max": "2026-01-29",
+   "expected_bioguide": "B001319",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "B001319"
+   ],
+   "identity": {
+    "bioguide": "B001319",
+    "roster_file": "legislators-current",
+    "official_full": "Katie Boyd Britt",
+    "first": "Katie",
+    "middle": "Elizabeth",
+    "nickname": null,
+    "last": "Britt",
+    "suffix": null,
+    "state": "AL",
+    "senate_service": {
+     "first_start": "2023-01-03",
+     "last_end": "2029-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": []
+  },
+  {
+   "id": 8,
+   "first": "Shelley M",
+   "last": "Capito",
+   "office": "Capito, Shelley Moore (Senator)",
+   "rows_in_senate_fixtures": 9,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_12mo_page2.json"
+   ],
+   "date_received_min": "2026-01-06",
+   "date_received_max": "2026-11-04",
+   "expected_bioguide": "C001047",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "C001047"
+   ],
+   "identity": {
+    "bioguide": "C001047",
+    "roster_file": "legislators-current",
+    "official_full": "Shelley Moore Capito",
+    "first": "Shelley",
+    "middle": "Moore",
+    "nickname": null,
+    "last": "Capito",
+    "suffix": null,
+    "state": "WV",
+    "senate_service": {
+     "first_start": "2015-01-06",
+     "last_end": "2027-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": []
+  },
+  {
+   "id": 9,
+   "first": "Susan M",
+   "last": "Collins",
+   "office": "Collins, Susan M. (Senator)",
+   "rows_in_senate_fixtures": 3,
+   "source_files": [
+    "search_12mo_page2.json"
+   ],
+   "date_received_min": "2026-02-13",
+   "date_received_max": "2026-04-08",
+   "expected_bioguide": "C001035",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "C001035"
+   ],
+   "identity": {
+    "bioguide": "C001035",
+    "roster_file": "legislators-current",
+    "official_full": "Susan M. Collins",
+    "first": "Susan",
+    "middle": "M.",
+    "nickname": null,
+    "last": "Collins",
+    "suffix": null,
+    "state": "ME",
+    "senate_service": {
+     "first_start": "1997-01-07",
+     "last_end": "2027-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": []
+  },
+  {
+   "id": 10,
+   "first": "Christopher A",
+   "last": "Coons",
+   "office": "Coons, Chris (Senator)",
+   "rows_in_senate_fixtures": 1,
+   "source_files": [
+    "search_12mo_page1.json"
+   ],
+   "date_received_min": "2026-08-28",
+   "date_received_max": "2026-08-28",
+   "expected_bioguide": "C001088",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "C001088"
+   ],
+   "identity": {
+    "bioguide": "C001088",
+    "roster_file": "legislators-current",
+    "official_full": "Christopher A. Coons",
+    "first": "Christopher",
+    "middle": "Andrew",
+    "nickname": null,
+    "last": "Coons",
+    "suffix": null,
+    "state": "DE",
+    "senate_service": {
+     "first_start": "2010-11-15",
+     "last_end": "2027-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "office-first-name-differs-from-first-field"
+   ]
+  },
+  {
+   "id": 11,
+   "first": "Rafael E",
+   "last": "Cruz",
+   "office": "Cruz, Ted (Senator)",
+   "rows_in_senate_fixtures": 2,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_30d_newest_first.json"
+   ],
+   "date_received_min": "2026-11-20",
+   "date_received_max": "2026-11-20",
+   "expected_bioguide": "C001098",
+   "prototype_evidence": [
+    "last-exact/office:first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "C001098"
+   ],
+   "identity": {
+    "bioguide": "C001098",
+    "roster_file": "legislators-current",
+    "official_full": "Ted Cruz",
+    "first": "Ted",
+    "middle": null,
+    "nickname": null,
+    "last": "Cruz",
+    "suffix": null,
+    "state": "TX",
+    "senate_service": {
+     "first_start": "2013-01-03",
+     "last_end": "2031-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "office-first-name-differs-from-first-field",
+    "first-field-differs-from-roster-first-and-nickname"
+   ]
+  },
+  {
+   "id": 12,
+   "first": "John R",
+   "last": "Curtis",
+   "office": "Curtis, John R. (Senator)",
+   "rows_in_senate_fixtures": 1,
+   "source_files": [
+    "search_12mo_page1.json"
+   ],
+   "date_received_min": "2026-06-30",
+   "date_received_max": "2026-06-30",
+   "expected_bioguide": "C001114",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "C001114"
+   ],
+   "identity": {
+    "bioguide": "C001114",
+    "roster_file": "legislators-current",
+    "official_full": "John R. Curtis",
+    "first": "John",
+    "middle": "R.",
+    "nickname": null,
+    "last": "Curtis",
+    "suffix": null,
+    "state": "UT",
+    "senate_service": {
+     "first_start": "2025-01-03",
+     "last_end": "2031-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": []
+  },
+  {
+   "id": 13,
+   "first": "John",
+   "last": "Fetterman",
+   "office": "Fetterman, John (Senator)",
+   "rows_in_senate_fixtures": 11,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_12mo_page2.json"
+   ],
+   "date_received_min": "2026-01-06",
+   "date_received_max": "2026-10-07",
+   "expected_bioguide": "F000479",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "F000479"
+   ],
+   "identity": {
+    "bioguide": "F000479",
+    "roster_file": "legislators-current",
+    "official_full": "John Fetterman",
+    "first": "John",
+    "middle": "Karl",
+    "nickname": null,
+    "last": "Fetterman",
+    "suffix": null,
+    "state": "PA",
+    "senate_service": {
+     "first_start": "2023-01-03",
+     "last_end": "2029-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": []
+  },
+  {
+   "id": 14,
+   "first": "Lindsey",
+   "last": "Graham",
+   "office": "Graham, Lindsey (Senator)",
+   "rows_in_senate_fixtures": 1,
+   "source_files": [
+    "search_12mo_page2.json"
+   ],
+   "date_received_min": "2026-01-06",
+   "date_received_max": "2026-01-06",
+   "expected_bioguide": "G000359",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "G000359"
+   ],
+   "identity": {
+    "bioguide": "G000359",
+    "roster_file": "legislators-historical",
+    "official_full": "Lindsey Graham",
+    "first": "Lindsey",
+    "middle": "O.",
+    "nickname": null,
+    "last": "Graham",
+    "suffix": null,
+    "state": "SC",
+    "senate_service": {
+     "first_start": "2003-01-07",
+     "last_end": "2026-07-11"
+    },
+    "sitting_on_2026-12-13": false
+   },
+   "tags": [
+    "no-longer-a-senator-on-2026-12-13"
+   ]
+  },
+  {
+   "id": 15,
+   "first": "William F",
+   "last": "Hagerty, IV",
+   "office": "Hagerty, Bill (Senator)",
+   "rows_in_senate_fixtures": 2,
+   "source_files": [
+    "search_12mo_page2.json"
+   ],
+   "date_received_min": "2026-02-23",
+   "date_received_max": "2026-03-02",
+   "expected_bioguide": "H000601",
+   "prototype_evidence": [
+    "last-exact/office:first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "H000601"
+   ],
+   "identity": {
+    "bioguide": "H000601",
+    "roster_file": "legislators-current",
+    "official_full": "Bill Hagerty",
+    "first": "Bill",
+    "middle": "Francis",
+    "nickname": null,
+    "last": "Hagerty",
+    "suffix": null,
+    "state": "TN",
+    "senate_service": {
+     "first_start": "2021-01-03",
+     "last_end": "2027-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "suffix-inside-last-field",
+    "office-first-name-differs-from-first-field",
+    "first-field-differs-from-roster-first-and-nickname"
+   ]
+  },
+  {
+   "id": 16,
+   "first": "John W",
+   "last": "Hickenlooper",
+   "office": "Hickenlooper, John (Senator)",
+   "rows_in_senate_fixtures": 6,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_12mo_page2.json",
+    "search_30d_newest_first.json"
+   ],
+   "date_received_min": "2026-01-06",
+   "date_received_max": "2026-11-29",
+   "expected_bioguide": "H000273",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "H000273"
+   ],
+   "identity": {
+    "bioguide": "H000273",
+    "roster_file": "legislators-current",
+    "official_full": "John W. Hickenlooper",
+    "first": "John",
+    "middle": "Wright",
+    "nickname": null,
+    "last": "Hickenlooper",
+    "suffix": null,
+    "state": "CO",
+    "senate_service": {
+     "first_start": "2021-01-03",
+     "last_end": "2027-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": []
+  },
+  {
+   "id": 17,
+   "first": "James Conley",
+   "last": "Justice, II",
+   "office": "Justice II,  James Conley (Senator)",
+   "rows_in_senate_fixtures": 1,
+   "source_files": [
+    "search_12mo_page1.json"
+   ],
+   "date_received_min": "2026-09-28",
+   "date_received_max": "2026-09-28",
+   "expected_bioguide": "J000312",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "J000312"
+   ],
+   "identity": {
+    "bioguide": "J000312",
+    "roster_file": "legislators-current",
+    "official_full": "James C. Justice",
+    "first": "Jim",
+    "middle": "Conley",
+    "nickname": null,
+    "last": "Justice",
+    "suffix": "II",
+    "state": "WV",
+    "senate_service": {
+     "first_start": "2025-01-14",
+     "last_end": "2031-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "stray-whitespace",
+    "suffix-inside-last-field",
+    "first-field-differs-from-roster-first-and-nickname"
+   ]
+  },
+  {
+   "id": 18,
+   "first": "Angus S",
+   "last": "King, Jr.",
+   "office": "King, Angus (Senator)",
+   "rows_in_senate_fixtures": 3,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_12mo_page2.json"
+   ],
+   "date_received_min": "2026-01-26",
+   "date_received_max": "2026-09-14",
+   "expected_bioguide": "K000383",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "K000383"
+   ],
+   "identity": {
+    "bioguide": "K000383",
+    "roster_file": "legislators-current",
+    "official_full": "Angus S. King, Jr.",
+    "first": "Angus",
+    "middle": "S.",
+    "nickname": null,
+    "last": "King",
+    "suffix": "Jr.",
+    "state": "ME",
+    "senate_service": {
+     "first_start": "2013-01-03",
+     "last_end": "2031-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "suffix-inside-last-field"
+   ]
+  },
+  {
+   "id": 19,
+   "first": "A. Mitchell",
+   "last": "McConnell, Jr.",
+   "office": "McConnell, A. Mitchell Jr. (Senator)",
+   "rows_in_senate_fixtures": 5,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_12mo_page2.json"
+   ],
+   "date_received_min": "2025-12-19",
+   "date_received_max": "2026-09-21",
+   "expected_bioguide": "M000355",
+   "prototype_evidence": [
+    "last-exact/later-index-token-matches-roster-first/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "M000355"
+   ],
+   "identity": {
+    "bioguide": "M000355",
+    "roster_file": "legislators-current",
+    "official_full": "Mitch McConnell",
+    "first": "Mitch",
+    "middle": null,
+    "nickname": null,
+    "last": "McConnell",
+    "suffix": null,
+    "state": "KY",
+    "senate_service": {
+     "first_start": "1985-01-03",
+     "last_end": "2027-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "suffix-inside-last-field",
+    "first-field-differs-from-roster-first-and-nickname"
+   ]
+  },
+  {
+   "id": 20,
+   "first": "David H",
+   "last": "McCormick",
+   "office": "McCormick, David H. (Senator)",
+   "rows_in_senate_fixtures": 13,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_12mo_page2.json",
+    "search_30d_newest_first.json"
+   ],
+   "date_received_min": "2025-12-26",
+   "date_received_max": "2026-12-02",
+   "expected_bioguide": "M001243",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "M001243"
+   ],
+   "identity": {
+    "bioguide": "M001243",
+    "roster_file": "legislators-current",
+    "official_full": "David McCormick",
+    "first": "Dave",
+    "middle": "Harold",
+    "nickname": null,
+    "last": "McCormick",
+    "suffix": null,
+    "state": "PA",
+    "senate_service": {
+     "first_start": "2025-01-03",
+     "last_end": "2031-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "first-field-differs-from-roster-first-and-nickname"
+   ]
+  },
+  {
+   "id": 21,
+   "first": "Jerry",
+   "last": "Moran,  ",
+   "office": "Moran, Jerry (Senator)",
+   "rows_in_senate_fixtures": 2,
+   "source_files": [
+    "search_12mo_page1.json"
+   ],
+   "date_received_min": "2026-06-25",
+   "date_received_max": "2026-07-21",
+   "expected_bioguide": "M000934",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "M000934"
+   ],
+   "identity": {
+    "bioguide": "M000934",
+    "roster_file": "legislators-current",
+    "official_full": "Jerry Moran",
+    "first": "Jerry",
+    "middle": null,
+    "nickname": null,
+    "last": "Moran",
+    "suffix": null,
+    "state": "KS",
+    "senate_service": {
+     "first_start": "2011-01-05",
+     "last_end": "2029-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "stray-whitespace",
+    "trailing-comma-in-last"
+   ]
+  },
+  {
+   "id": 22,
+   "first": "Bernie",
+   "last": "Moreno",
+   "office": "Moreno, Bernardo (Senator)",
+   "rows_in_senate_fixtures": 3,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_12mo_page2.json"
+   ],
+   "date_received_min": "2026-01-09",
+   "date_received_max": "2026-07-24",
+   "expected_bioguide": "M001242",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "M001242"
+   ],
+   "identity": {
+    "bioguide": "M001242",
+    "roster_file": "legislators-current",
+    "official_full": "Bernie Moreno",
+    "first": "Bernie",
+    "middle": null,
+    "nickname": null,
+    "last": "Moreno",
+    "suffix": null,
+    "state": "OH",
+    "senate_service": {
+     "first_start": "2025-01-03",
+     "last_end": "2031-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "office-first-name-differs-from-first-field"
+   ]
+  },
+  {
+   "id": 23,
+   "first": "Markwayne",
+   "last": "Mullin",
+   "office": "Mullin, Markwayne (Senator)",
+   "rows_in_senate_fixtures": 5,
+   "source_files": [
+    "search_12mo_page2.json"
+   ],
+   "date_received_min": "2026-01-13",
+   "date_received_max": "2026-03-10",
+   "expected_bioguide": "M001190",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "M001190"
+   ],
+   "identity": {
+    "bioguide": "M001190",
+    "roster_file": "legislators-historical",
+    "official_full": "Markwayne Mullin",
+    "first": "Markwayne",
+    "middle": null,
+    "nickname": null,
+    "last": "Mullin",
+    "suffix": null,
+    "state": "OK",
+    "senate_service": {
+     "first_start": "2023-01-03",
+     "last_end": "2026-03-23"
+    },
+    "sitting_on_2026-12-13": false
+   },
+   "tags": [
+    "no-longer-a-senator-on-2026-12-13"
+   ]
+  },
+  {
+   "id": 24,
+   "first": "Rand",
+   "last": "Paul",
+   "office": "Paul, Rand (Senator)",
+   "rows_in_senate_fixtures": 2,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_30d_newest_first.json"
+   ],
+   "date_received_min": "2026-11-25",
+   "date_received_max": "2026-11-25",
+   "expected_bioguide": "P000603",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "P000603"
+   ],
+   "identity": {
+    "bioguide": "P000603",
+    "roster_file": "legislators-current",
+    "official_full": "Rand Paul",
+    "first": "Rand",
+    "middle": null,
+    "nickname": null,
+    "last": "Paul",
+    "suffix": null,
+    "state": "KY",
+    "senate_service": {
+     "first_start": "2011-01-05",
+     "last_end": "2029-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": []
+  },
+  {
+   "id": 25,
+   "first": "Gary C",
+   "last": "Peters",
+   "office": "Peters, Gary (Senator)",
+   "rows_in_senate_fixtures": 6,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_12mo_page2.json"
+   ],
+   "date_received_min": "2026-01-07",
+   "date_received_max": "2026-08-07",
+   "expected_bioguide": "P000595",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "P000595"
+   ],
+   "identity": {
+    "bioguide": "P000595",
+    "roster_file": "legislators-current",
+    "official_full": "Gary C. Peters",
+    "first": "Gary",
+    "middle": "C.",
+    "nickname": null,
+    "last": "Peters",
+    "suffix": null,
+    "state": "MI",
+    "senate_service": {
+     "first_start": "2015-01-06",
+     "last_end": "2027-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": []
+  },
+  {
+   "id": 26,
+   "first": "M. Michael",
+   "last": "Rounds",
+   "office": "Rounds, Mike (Senator)",
+   "rows_in_senate_fixtures": 1,
+   "source_files": [
+    "search_12mo_page1.json"
+   ],
+   "date_received_min": "2026-05-06",
+   "date_received_max": "2026-05-06",
+   "expected_bioguide": "R000605",
+   "prototype_evidence": [
+    "last-exact/office:first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "R000605"
+   ],
+   "identity": {
+    "bioguide": "R000605",
+    "roster_file": "legislators-current",
+    "official_full": "Mike Rounds",
+    "first": "Mike",
+    "middle": null,
+    "nickname": null,
+    "last": "Rounds",
+    "suffix": null,
+    "state": "SD",
+    "senate_service": {
+     "first_start": "2015-01-06",
+     "last_end": "2027-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "office-first-name-differs-from-first-field",
+    "first-field-differs-from-roster-first-and-nickname"
+   ]
+  },
+  {
+   "id": 27,
+   "first": "Rick",
+   "last": "Scott",
+   "office": "Scott, Rick (Senator)",
+   "rows_in_senate_fixtures": 5,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_30d_newest_first.json",
+    "search_bad_date_filter_ignored.json"
+   ],
+   "date_received_min": "2026-08-03",
+   "date_received_max": "2026-12-09",
+   "expected_bioguide": "S001217",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "S001184",
+    "S001217"
+   ],
+   "identity": {
+    "bioguide": "S001217",
+    "roster_file": "legislators-current",
+    "official_full": "Rick Scott",
+    "first": "Rick",
+    "middle": null,
+    "nickname": null,
+    "last": "Scott",
+    "suffix": null,
+    "state": "FL",
+    "senate_service": {
+     "first_start": "2019-01-08",
+     "last_end": "2031-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "surname-shared-with-another-senator"
+   ]
+  },
+  {
+   "id": 28,
+   "first": "Timothy P",
+   "last": "Sheehy",
+   "office": "Sheehy, Tim (Senator)",
+   "rows_in_senate_fixtures": 4,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_30d_newest_first.json",
+    "search_bad_date_filter_ignored.json"
+   ],
+   "date_received_min": "2026-08-13",
+   "date_received_max": "2026-12-04",
+   "expected_bioguide": "S001232",
+   "prototype_evidence": [
+    "last-exact/office:first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "S001232"
+   ],
+   "identity": {
+    "bioguide": "S001232",
+    "roster_file": "legislators-current",
+    "official_full": "Tim Sheehy",
+    "first": "Tim",
+    "middle": "Patrick",
+    "nickname": null,
+    "last": "Sheehy",
+    "suffix": null,
+    "state": "MT",
+    "senate_service": {
+     "first_start": "2025-01-03",
+     "last_end": "2031-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "office-first-name-differs-from-first-field",
+    "first-field-differs-from-roster-first-and-nickname"
+   ]
+  },
+  {
+   "id": 29,
+   "first": "Tina",
+   "last": "Smith",
+   "office": "Smith, Tina (Senator)",
+   "rows_in_senate_fixtures": 3,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_12mo_page2.json"
+   ],
+   "date_received_min": "2026-01-30",
+   "date_received_max": "2026-05-10",
+   "expected_bioguide": "S001203",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "H001079",
+    "S001203"
+   ],
+   "identity": {
+    "bioguide": "S001203",
+    "roster_file": "legislators-current",
+    "official_full": "Tina Smith",
+    "first": "Tina",
+    "middle": "Flint",
+    "nickname": null,
+    "last": "Smith",
+    "suffix": null,
+    "state": "MN",
+    "senate_service": {
+     "first_start": "2018-01-03",
+     "last_end": "2027-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "surname-shared-with-another-senator"
+   ]
+  },
+  {
+   "id": 30,
+   "first": "Thomas H",
+   "last": "Tuberville",
+   "office": "Tuberville, Tommy (Senator)",
+   "rows_in_senate_fixtures": 14,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_12mo_page2.json",
+    "search_30d_newest_first.json",
+    "search_bad_date_filter_ignored.json"
+   ],
+   "date_received_min": "2026-01-15",
+   "date_received_max": "2026-12-07",
+   "expected_bioguide": "T000278",
+   "prototype_evidence": [
+    "last-exact/office:first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "T000278"
+   ],
+   "identity": {
+    "bioguide": "T000278",
+    "roster_file": "legislators-current",
+    "official_full": "Tommy Tuberville",
+    "first": "Tommy",
+    "middle": "Hawley",
+    "nickname": null,
+    "last": "Tuberville",
+    "suffix": null,
+    "state": "AL",
+    "senate_service": {
+     "first_start": "2021-01-03",
+     "last_end": "2027-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": [
+    "office-first-name-differs-from-first-field",
+    "first-field-differs-from-roster-first-and-nickname"
+   ]
+  },
+  {
+   "id": 31,
+   "first": "Mark R",
+   "last": "Warner",
+   "office": "Warner, Mark (Senator)",
+   "rows_in_senate_fixtures": 2,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_12mo_page2.json"
+   ],
+   "date_received_min": "2026-01-16",
+   "date_received_max": "2026-08-14",
+   "expected_bioguide": "W000805",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "W000805"
+   ],
+   "identity": {
+    "bioguide": "W000805",
+    "roster_file": "legislators-current",
+    "official_full": "Mark R. Warner",
+    "first": "Mark",
+    "middle": "R.",
+    "nickname": null,
+    "last": "Warner",
+    "suffix": null,
+    "state": "VA",
+    "senate_service": {
+     "first_start": "2009-01-06",
+     "last_end": "2027-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": []
+  },
+  {
+   "id": 32,
+   "first": "Sheldon",
+   "last": "Whitehouse",
+   "office": "Whitehouse, Sheldon (Senator)",
+   "rows_in_senate_fixtures": 10,
+   "source_files": [
+    "search_12mo_page1.json",
+    "search_12mo_page2.json"
+   ],
+   "date_received_min": "2026-02-04",
+   "date_received_max": "2026-11-02",
+   "expected_bioguide": "W000802",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "W000802"
+   ],
+   "identity": {
+    "bioguide": "W000802",
+    "roster_file": "legislators-current",
+    "official_full": "Sheldon Whitehouse",
+    "first": "Sheldon",
+    "middle": null,
+    "nickname": null,
+    "last": "Whitehouse",
+    "suffix": null,
+    "state": "RI",
+    "senate_service": {
+     "first_start": "2007-01-04",
+     "last_end": "2031-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": []
+  },
+  {
+   "id": 33,
+   "first": "Ron L",
+   "last": "Wyden",
+   "office": "Wyden, Ron (Senator)",
+   "rows_in_senate_fixtures": 1,
+   "source_files": [
+    "search_12mo_page1.json"
+   ],
+   "date_received_min": "2026-08-08",
+   "date_received_max": "2026-08-08",
+   "expected_bioguide": "W000779",
+   "prototype_evidence": [
+    "last-exact/first-exact/in-term"
+   ],
+   "senators_sharing_the_surname_in_window": [
+    "W000779"
+   ],
+   "identity": {
+    "bioguide": "W000779",
+    "roster_file": "legislators-current",
+    "official_full": "Ron Wyden",
+    "first": "Ron",
+    "middle": null,
+    "nickname": null,
+    "last": "Wyden",
+    "suffix": null,
+    "state": "OR",
+    "senate_service": {
+     "first_start": "1996-02-05",
+     "last_end": "2029-01-03"
+    },
+    "sitting_on_2026-12-13": true
+   },
+   "tags": []
+  }
+ ]
+}

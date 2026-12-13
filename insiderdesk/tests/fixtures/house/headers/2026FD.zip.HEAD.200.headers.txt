@@ -1,0 +1,12 @@
+HTTP/1.1 200 Connection Established
+
+HTTP/2 200 
+content-type: application/x-zip-compressed
+last-modified: Fri, 11 Dec 2026 14:09:30 GMT
+accept-ranges: bytes
+etag: "1595453d7989dd1:0"
+strict-transport-security: max-age=31536000; includeSubDomains; preload
+content-length: 67954
+cache-control: max-age=12722
+date: Sun, 13 Dec 2026 04:06:58 GMT
+

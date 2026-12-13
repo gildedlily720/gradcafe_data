@@ -1,0 +1,46 @@
+{
+  "doc_id": "20036867",
+  "source": {
+    "pdf": "ptr/20036867.pdf",
+    "url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20036867.pdf",
+    "index_year": 2026,
+    "index_filing_type": "P",
+    "index_filing_date": "2026-12-10",
+    "index_state_dst": "MA04"
+  },
+  "page_count": 1,
+  "filer": {
+    "name": "Hon. Jake Auchincloss",
+    "status": "Member",
+    "state_district": "MA04"
+  },
+  "signed_name": "Hon. Jake Auchincloss",
+  "signed_date": "2026-12-10",
+  "ipo": false,
+  "document_comments": null,
+  "transactions": [
+    {
+      "n": 1,
+      "transaction_id": null,
+      "owner": "SP",
+      "asset_raw": "State Street Corporation Common Stock (STT) [ST]",
+      "asset_name": "State Street Corporation Common Stock",
+      "ticker": "STT",
+      "asset_type": "ST",
+      "transaction_type": "S (partial)",
+      "transaction_date": "2026-11-17",
+      "notification_date": "2026-11-17",
+      "amount_raw": "$50,001 - $100,000",
+      "amount_kind": "range",
+      "amount_min": 50001,
+      "amount_max": 100000,
+      "amount_exact": null,
+      "cap_gains_over_200": true,
+      "filing_status": "New",
+      "subholding_of": "Fidelity Brokerage - MG",
+      "location": null,
+      "description": null,
+      "comments": null
+    }
+  ]
+}

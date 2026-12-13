@@ -1,0 +1,12 @@
+HTTP/1.1 200 Connection Established
+
+HTTP/2 200 
+content-type: application/pdf
+last-modified: Thu, 02 Jan 2025 01:26:11 GMT
+accept-ranges: bytes
+etag: "e3fdd4eb55cdb1:0"
+strict-transport-security: max-age=31536000; includeSubDomains
+content-length: 61956
+cache-control: max-age=271475
+date: Sun, 13 Dec 2026 04:36:41 GMT
+

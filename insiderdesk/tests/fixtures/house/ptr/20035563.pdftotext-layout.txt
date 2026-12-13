@@ -1,0 +1,238 @@
+                                                                                                                   Filing ID #20035563
+
+                          P                            T                                       R
+              Clerk of the House of Representatives • Legislative Resource Center • B81 Cannon Building • Washington, DC 20515
+
+
+F         I
+Name:                Hon. Pete Sessions
+Status:              Member
+State/District: TX17
+
+
+T
+ID        Owner Asset                                         Transaction Date            Notification Amount                Cap.
+                                                              Type                        Date                               Gains >
+                                                                                                                             $200?
+
+          SP          Abbott Laboratories Common Stock        S             10/02/2026 10/05/2026         $50,001 -
+                      (ABT) [ST]                                                                          $100,000
+                      F      S     : New
+                      S           O : Trust One
+
+
+          SP          Alphabet Inc. - Class C Capital Stock   S             10/02/2026 10/05/2026         $100,001 -
+                      (GOOG) [ST]                                                                         $250,000
+                      F      S     : New
+                      S           O : Trust One
+
+
+          SP          Amazon.com, Inc. - Common Stock         S             10/02/2026 10/05/2026         $100,001 -
+                      (AMZN) [ST]                                                                         $250,000
+                      F      S     : New
+                      S           O : Trust One
+
+
+                      Amazon.com, Inc. - Common Stock         S             10/27/2026 10/27/2026         $15,001 -
+                      (AMZN) [ST]                                                                         $50,000
+                      F      S     : New
+
+
+          SP          Apple Inc. - Common Stock (AAPL)        S             10/02/2026 10/05/2026         $250,001 -
+                      [ST]                                                                                $500,000
+                      F      S     : New
+                      S           O : Trust One
+
+
+                      Berkshire Hathaway Inc. New             S             10/15/2026 10/15/2026         $15,001 -
+                      Common Stock (BRK.B) [ST]                                                           $50,000
+                      F      S     : New
+                      S           O : ET Invest
+ID   Owner Asset                                 Transaction Date      Notification Amount             Cap.
+                                                 Type                  Date                            Gains >
+                                                                                                       $200?
+           Chevron Corporation Common Stock      S          10/14/2026 10/14/2026   $15,001 -
+           (CVX) [ST]                                                               $50,000
+           F       S    : New
+           S           O : ET IRA
+
+
+     SP    Chipotle Mexican Grill, Inc. Common   S          10/02/2026 10/05/2026   $15,001 -
+           Stock (CMG) [ST]                                                         $50,000
+           F       S    : New
+           S           O : Trust One
+
+
+     SP    Costco Wholesale Corporation -        S          10/02/2026 10/05/2026   $250,001 -
+           Common Stock (COST) [ST]                                                 $500,000
+           F       S    : New
+           S           O : Trust One
+
+
+           Costco Wholesale Corporation -        S          10/13/2026 10/13/2026   $100,001 -
+           Common Stock (COST) [ST]                                                 $250,000
+           F       S    : New
+           S           O : ET Invest
+
+
+           ExxonMobil Holdings Corporation       S          10/14/2026 10/14/2026   $1,001 - $15,000
+           Common Stock (XOM) [ST]
+           F       S   : New
+
+
+           Home Depot, Inc. (HD) [ST]            S          10/22/2026 10/22/2026   $1,001 - $15,000
+
+           F       S    : New
+           S           O : ET IRA
+
+
+           Honeywell International Inc. (HON)    S          10/01/2026 10/02/2026   $1,001 - $15,000
+           [ST]
+           F       S    : New
+           S           O : ET IRA
+
+
+           International Business Machines       S          10/20/2026 10/21/2026   $1,001 - $15,000
+           Corporation Common Stock (IBM)
+           [ST]
+           F       S    : New
+           S           O : ET IRA
+
+
+           Lowe's Companies, Inc. Common         S          10/22/2026 10/22/2026   $15,001 -
+           Stock (LOW) [ST]                                                         $50,000
+           F       S   : New
+
+
+     SP    Mastercard Incorporated Common        S          10/02/2026 10/05/2026   $15,001 -
+           Stock (MA) [ST]                                                          $50,000
+ID   Owner Asset                                Transaction Date      Notification Amount             Cap.
+                                                Type                  Date                            Gains >
+                                                                                                      $200?
+           F       S    : New
+           S           O : Trust One
+
+
+     SP    McDonald's Corporation Common        S          10/02/2026 10/05/2026   $15,001 -
+           Stock (MCD) [ST]                                                        $50,000
+           F       S    : New
+           S           O : Trust One
+
+
+     SP    McDonald's Corporation Common        S          10/27/2026 10/27/2026   $1,001 - $15,000
+           Stock (MCD) [ST]
+           F       S    : New
+           S           O : IRA Two
+
+
+     SP    Microsoft Corporation - Common       S          10/02/2026 10/05/2026   $250,001 -
+           Stock (MSFT) [ST]                                                       $500,000
+           F       S    : New
+           S           O : Trust One
+
+
+     SP    NVIDIA Corporation - Common Stock S             10/02/2026 10/02/2026   $15,001 -
+           (NVDA) [ST]                                                             $50,000
+           F       S    : New
+           S           O : IRA One
+
+
+           Pepsico, Inc. (PEP) [ST]             S          10/21/2026 10/21/2026   $1,001 - $15,000
+
+           F       S    : New
+           S           O : ET IRA
+
+
+           Procter & Gamble Company (PG) [ST] S            10/08/2026 10/13/2026   $1,001 - $15,000
+
+           F       S    : New
+           S           O : ET IRA
+
+
+           Resideo Technologies, Inc. Common    S          10/21/2026 10/21/2026   $344.99
+           Stock (REZI) [ST]
+           F       S    : New
+           S           O : ET IRA
+
+
+           Solstice Advanced Materials Inc. -   S          10/21/2026 10/21/2026   $1,001 - $15,000
+           Common Stock (SOLS) [ST]
+           F       S    : New
+           S           O : ET IRA
+
+
+     SP    Starbucks Corporation - Common       S          10/02/2026 10/05/2026   $15,001 -
+           Stock (SBUX) [ST]                                                       $50,000
+           F       S    : New
+ID         Owner Asset                                            Transaction Date                  Notification Amount                  Cap.
+                                                                  Type                              Date                                 Gains >
+                                                                                                                                         $200?
+                     S              O : Trust One
+
+
+           SP         Tesla, Inc. - Common Stock (TSLA)           S                 10/02/2026 10/05/2026             $15,001 -
+                      [ST]                                                                                            $50,000
+                     F       S       : New
+                     S              O : Trust One
+
+
+           SP         TJX Companies, Inc. (TJX) [ST]              S                 10/02/2026 10/05/2026             $15,001 -
+                                                                                                                      $50,000
+                     F       S       : New
+                     S              O : Trust One
+
+
+           SP         TJX Companies, Inc. (TJX) [ST]              S                 10/02/2026 10/02/2026             $15,001 -
+                                                                                                                      $50,000
+                     F       S       : New
+                     S              O : Trust One
+
+
+           SP         Verizon Communications Inc.                 S                 10/02/2026 10/05/2026             $15,001 -
+                      Common Stock (VZ) [ST]                                                                          $50,000
+                     F       S       : New
+                     S              O : Trust One
+
+
+           SP         Visa Inc. (V) [ST]                          S                 10/02/2026 10/05/2026             $15,001 -
+                                                                                                                      $50,000
+                     F       S       : New
+                     S              O : Trust One
+
+
+           SP         Walmart Inc. - Common Stock (WMT) S                           10/02/2026 10/05/2026             $50,001 -
+                      [ST]                                                                                            $100,000
+                     F       S       : New
+                     S              O : Trust One
+
+
+                      Walt Disney Company (DIS) [ST]              S                 10/28/2026 10/28/2026             $1,001 - $15,000
+
+                     F       S       : New
+                     S              O : ET IRA
+
+* For the complete list of asset type abbreviations, please visit https://fd.house.gov/reference/asset-type-codes.aspx.
+
+
+I                     V               D
+
+     ET Invest
+
+     ET IRA
+     IRA One (Owner: SP)
+
+     IRA Two (Owner: SP)
+     Trust One (100% Interest) (Owner: SP)
+
+
+
+I           P            O
+    Yes     No
+
+
+C                               S
+    I CERTIFY that the statements I have made on the attached Periodic Transaction Report are true, complete, and correct to the best of
+my knowledge and belief. Further, I CERTIFY that I have disclosed all transactions as required by the STOCK Act.
+
+Digitally Signed: Hon. Pete Sessions , 10/27/2026
+

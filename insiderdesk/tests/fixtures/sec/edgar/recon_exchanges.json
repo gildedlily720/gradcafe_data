@@ -1,0 +1,351 @@
+{
+ "note": "Derived file, not a capture: the transcript of the live recon of 2026-12-13. Twelve GET requests in total, sent with the User-Agent 'insiderdesk/0.1.0 (public filings monitor)' and 'Accept-Encoding: gzip, deflate', no cookies, redirects not followed, no retries. body_bytes and body_sha256 describe the complete decoded body as received; fixture_* describe the file kept in this folder. response_headers lists the content and caching headers by value; request and trace identifiers are listed by name only.",
+ "exchanges": [
+  {
+   "n": 1,
+   "time": "2026-12-13T05:20:54Z",
+   "method": "GET",
+   "url": "https://efts.sec.gov/LATEST/search-index?q=&forms=4&dateRange=custom&startdt=2026-12-11&enddt=2026-12-11",
+   "status": 200,
+   "body_bytes": 75521,
+   "wire_bytes": 10394,
+   "body_sha256": "fbb58dcd29eaefffbe86057105b9db058d5bd426c32ec3c4479db572ebc20294",
+   "response_headers": {
+    "content-type": "application/json",
+    "content-encoding": "gzip",
+    "content-length": "10394",
+    "date": "Sun, 13 Dec 2026 05:20:57 GMT",
+    "vary": "Accept-Encoding",
+    "strict-transport-security": "max-age=31536000 ; includeSubDomains ; preload"
+   },
+   "other_response_header_names": [
+    "access-control-allow-origin",
+    "x-amz-apigw-id",
+    "x-amz-cf-id",
+    "x-amz-cf-pop",
+    "x-amzn-requestid",
+    "x-amzn-trace-id"
+   ],
+   "fixture": "efts_form4_2026-12-11_p1.json",
+   "fixture_is": "trimmed: hits.hits reduced to positions 0-29 and 60 (31 of 100); nothing else changed",
+   "fixture_bytes": 26930,
+   "fixture_sha256": "91ce0c9f448ce54548079dd6a3bdae9d0a8f8a5d141b5b89ac3f728e4cb00b8b"
+  },
+  {
+   "n": 2,
+   "time": "2026-12-13T05:21:42Z",
+   "method": "GET",
+   "url": "https://efts.sec.gov/LATEST/search-index?q=&forms=4&dateRange=custom&startdt=2026-12-11&enddt=2026-12-11&from=100",
+   "status": 200,
+   "body_bytes": 76224,
+   "wire_bytes": 10074,
+   "body_sha256": "eae36bfd8ad8a2bdd525ab8af5d02bfa0f52e197e4fbe124d7ed94fcaee0a554",
+   "response_headers": {
+    "content-type": "application/json",
+    "content-encoding": "gzip",
+    "content-length": "10074",
+    "date": "Sun, 13 Dec 2026 05:21:42 GMT",
+    "vary": "Accept-Encoding",
+    "strict-transport-security": "max-age=31536000 ; includeSubDomains ; preload"
+   },
+   "other_response_header_names": [
+    "access-control-allow-origin",
+    "x-amz-apigw-id",
+    "x-amz-cf-id",
+    "x-amz-cf-pop",
+    "x-amzn-requestid",
+    "x-amzn-trace-id"
+   ],
+   "fixture": "efts_form4_2026-12-11_p2.json",
+   "fixture_is": "trimmed: hits.hits reduced to positions 0-19, 58, 73 and 96-99 (26 of 100); nothing else changed",
+   "fixture_bytes": 24149,
+   "fixture_sha256": "c94234f0fb0bdad70f545654db7968548f9ebca34932977953950297473a0421"
+  },
+  {
+   "n": 3,
+   "time": "2026-12-13T05:22:16Z",
+   "method": "GET",
+   "url": "https://data.sec.gov/submissions/CIK0000320193.json",
+   "status": 200,
+   "body_bytes": 163883,
+   "wire_bytes": 28449,
+   "body_sha256": "303b9b9a5b32474c109f1760e5035185f7aee83f526b597d6ef276b89eed535a",
+   "response_headers": {
+    "content-type": "application/json",
+    "vary": "Accept-Encoding",
+    "content-encoding": "gzip",
+    "content-length": "28449",
+    "date": "Sun, 13 Dec 2026 05:22:16 GMT",
+    "strict-transport-security": "max-age=31536000 ; preload"
+   },
+   "other_response_header_names": [
+    "access-control-allow-origin",
+    "x-amz-apigw-id",
+    "x-amzn-requestid",
+    "x-amzn-trace-id"
+   ],
+   "fixture": "submissions_CIK0000320193_apple.json",
+   "fixture_is": "trimmed: every filings.recent column cut to its first 40 rows (of 1002); nothing else changed",
+   "fixture_bytes": 7513,
+   "fixture_sha256": "fb0acf94ce9fea42584a967ab5167d4822b6c8716b1cdecbe0a75184b06c6e39"
+  },
+  {
+   "n": 4,
+   "time": "2026-12-13T05:24:58Z",
+   "method": "GET",
+   "url": "https://data.sec.gov/submissions/CIK0001045810.json",
+   "status": 200,
+   "body_bytes": 160003,
+   "wire_bytes": 26055,
+   "body_sha256": "08999b65bb2ed5f666b24f8467293648f296cd27cc75130714311d9bc30ad614",
+   "response_headers": {
+    "content-type": "application/json",
+    "vary": "Accept-Encoding",
+    "content-encoding": "gzip",
+    "content-length": "26055",
+    "date": "Sun, 13 Dec 2026 05:24:58 GMT",
+    "strict-transport-security": "max-age=31536000 ; preload"
+   },
+   "other_response_header_names": [
+    "access-control-allow-origin",
+    "x-amz-apigw-id",
+    "x-amzn-requestid",
+    "x-amzn-trace-id"
+   ],
+   "fixture": "submissions_CIK0001045810_nvidia.json",
+   "fixture_is": "trimmed: every filings.recent column cut to its first 40 rows (of 1002); nothing else changed",
+   "fixture_bytes": 7763,
+   "fixture_sha256": "364ca66165a408971a31c422573aa5c412886ae03a71c61f7c545e0ac771c32a"
+  },
+  {
+   "n": 5,
+   "time": "2026-12-13T05:25:17Z",
+   "method": "GET",
+   "url": "https://data.sec.gov/submissions/CIK0002152188.json",
+   "status": 200,
+   "body_bytes": 2066,
+   "wire_bytes": 840,
+   "body_sha256": "27f3bb954009bfec6af79ad72ec53456c072c3edeadd86f06d4a641a6e330578",
+   "response_headers": {
+    "content-type": "application/json",
+    "vary": "Accept-Encoding",
+    "content-encoding": "gzip",
+    "content-length": "840",
+    "date": "Sun, 13 Dec 2026 05:25:17 GMT",
+    "strict-transport-security": "max-age=31536000 ; preload"
+   },
+   "other_response_header_names": [
+    "access-control-allow-origin",
+    "x-amz-apigw-id",
+    "x-amzn-requestid",
+    "x-amzn-trace-id"
+   ],
+   "fixture": "submissions_CIK0002152188_owner.json",
+   "fixture_is": "byte-for-byte",
+   "fixture_bytes": 2066,
+   "fixture_sha256": "27f3bb954009bfec6af79ad72ec53456c072c3edeadd86f06d4a641a6e330578"
+  },
+  {
+   "n": 6,
+   "time": "2026-12-13T05:25:33Z",
+   "method": "GET",
+   "url": "https://data.sec.gov/submissions/CIK0001937073.json",
+   "status": 200,
+   "body_bytes": 28586,
+   "wire_bytes": 6050,
+   "body_sha256": "7394e90f19f73391721eb11723a76b947d249b11c544acfdf3644c6eca70049c",
+   "response_headers": {
+    "content-type": "application/json",
+    "vary": "Accept-Encoding",
+    "content-encoding": "gzip",
+    "content-length": "6050",
+    "date": "Sun, 13 Dec 2026 05:25:33 GMT",
+    "strict-transport-security": "max-age=31536000 ; preload"
+   },
+   "other_response_header_names": [
+    "access-control-allow-origin",
+    "x-amz-apigw-id",
+    "x-amzn-requestid",
+    "x-amzn-trace-id"
+   ],
+   "fixture": "submissions_CIK0001937073_fund_no_ticker.json",
+   "fixture_is": "trimmed: every filings.recent column cut to its first 40 rows (of 162); nothing else changed",
+   "fixture_bytes": 8253,
+   "fixture_sha256": "8dbbe54ff58e185e726102c2c09c816959d6546650b10ac84b01ba34d0d31cd2"
+  },
+  {
+   "n": 7,
+   "time": "2026-12-13T05:26:17Z",
+   "method": "GET",
+   "url": "https://efts.sec.gov/LATEST/search-index?q=&forms=4&dateRange=custom&startdt=2026-12-12&enddt=2026-12-12",
+   "status": 200,
+   "body_bytes": 1105,
+   "wire_bytes": 412,
+   "body_sha256": "d8e9c53909ecc857873c1ff8bf169dd3a75df40ea1c146f4871d5787f84a4e95",
+   "response_headers": {
+    "content-type": "application/json",
+    "content-encoding": "gzip",
+    "content-length": "412",
+    "date": "Sun, 13 Dec 2026 05:26:17 GMT",
+    "vary": "Accept-Encoding",
+    "strict-transport-security": "max-age=31536000 ; includeSubDomains ; preload"
+   },
+   "other_response_header_names": [
+    "access-control-allow-origin",
+    "x-amz-apigw-id",
+    "x-amz-cf-id",
+    "x-amz-cf-pop",
+    "x-amzn-requestid",
+    "x-amzn-trace-id"
+   ],
+   "fixture": "efts_form4_2026-12-12_saturday_empty.json",
+   "fixture_is": "byte-for-byte",
+   "fixture_bytes": 1105,
+   "fixture_sha256": "d8e9c53909ecc857873c1ff8bf169dd3a75df40ea1c146f4871d5787f84a4e95"
+  },
+  {
+   "n": 8,
+   "time": "2026-12-13T05:26:27Z",
+   "method": "GET",
+   "url": "https://efts.sec.gov/LATEST/search-index?q=&forms=4&dateRange=custom&startdt=2026-12-11&enddt=2026-12-11&from=700",
+   "status": 200,
+   "body_bytes": 16931,
+   "wire_bytes": 3336,
+   "body_sha256": "dd314c02964700c2b4516a54890a1e11922e54e0bdc99b64abbd46ff4cf4f188",
+   "response_headers": {
+    "content-type": "application/json",
+    "content-encoding": "gzip",
+    "content-length": "3336",
+    "date": "Sun, 13 Dec 2026 05:26:27 GMT",
+    "vary": "Accept-Encoding",
+    "strict-transport-security": "max-age=31536000 ; includeSubDomains ; preload"
+   },
+   "other_response_header_names": [
+    "access-control-allow-origin",
+    "x-amz-apigw-id",
+    "x-amz-cf-id",
+    "x-amz-cf-pop",
+    "x-amzn-requestid",
+    "x-amzn-trace-id"
+   ],
+   "fixture": "efts_form4_2026-12-11_p8_last.json",
+   "fixture_is": "byte-for-byte",
+   "fixture_bytes": 16931,
+   "fixture_sha256": "dd314c02964700c2b4516a54890a1e11922e54e0bdc99b64abbd46ff4cf4f188"
+  },
+  {
+   "n": 9,
+   "time": "2026-12-13T05:26:40Z",
+   "method": "GET",
+   "url": "https://efts.sec.gov/LATEST/search-index?q=&forms=4&dateRange=custom&startdt=2026-11-12&enddt=2026-12-11",
+   "status": 200,
+   "body_bytes": 75396,
+   "wire_bytes": 10517,
+   "body_sha256": "3da6bbeb2b169008e9e9c4f9f69935f8d4e42b521aa02114fdd3ec5ff98939c3",
+   "response_headers": {
+    "content-type": "application/json",
+    "content-encoding": "gzip",
+    "content-length": "10517",
+    "date": "Sun, 13 Dec 2026 05:26:41 GMT",
+    "vary": "Accept-Encoding",
+    "strict-transport-security": "max-age=31536000 ; includeSubDomains ; preload"
+   },
+   "other_response_header_names": [
+    "access-control-allow-origin",
+    "x-amz-apigw-id",
+    "x-amz-cf-id",
+    "x-amz-cf-pop",
+    "x-amzn-requestid",
+    "x-amzn-trace-id"
+   ],
+   "fixture": "efts_form4_30days_capped_total.json",
+   "fixture_is": "trimmed: hits.hits reduced to positions 0-4 (5 of 100); nothing else changed",
+   "fixture_bytes": 8417,
+   "fixture_sha256": "3e2651154f3673be605e50a106f270310b8956ff57eec52806f027067da4ec1b"
+  },
+  {
+   "n": 10,
+   "time": "2026-12-13T05:27:04Z",
+   "method": "GET",
+   "url": "https://efts.sec.gov/LATEST/search-index?q=&forms=4&dateRange=custom&startdt=2026-11-12&enddt=2026-12-11&from=10000",
+   "status": 200,
+   "body_bytes": 1169,
+   "wire_bytes": 502,
+   "body_sha256": "f857627e40ce07c5b12e002ec66c55f77bf6f245bcb987794ccd5fceaafbd098",
+   "response_headers": {
+    "content-type": "application/json",
+    "content-encoding": "gzip",
+    "content-length": "502",
+    "date": "Sun, 13 Dec 2026 05:27:05 GMT",
+    "vary": "Accept-Encoding",
+    "strict-transport-security": "max-age=31536000 ; includeSubDomains ; preload"
+   },
+   "other_response_header_names": [
+    "access-control-allow-origin",
+    "x-amz-apigw-id",
+    "x-amz-cf-id",
+    "x-amz-cf-pop",
+    "x-amzn-requestid",
+    "x-amzn-trace-id"
+   ],
+   "fixture": "efts_error_result_window.json",
+   "fixture_is": "byte-for-byte",
+   "fixture_bytes": 1169,
+   "fixture_sha256": "f857627e40ce07c5b12e002ec66c55f77bf6f245bcb987794ccd5fceaafbd098"
+  },
+  {
+   "n": 11,
+   "time": "2026-12-13T05:27:15Z",
+   "method": "GET",
+   "url": "https://data.sec.gov/submissions/CIK0000000000.json",
+   "status": 404,
+   "body_bytes": 301,
+   "wire_bytes": 301,
+   "body_sha256": "84d020051621681138a48ef93c118e799da1a7c86fceb023af13a617e4bb3dfe",
+   "response_headers": {
+    "content-type": "application/json",
+    "content-length": "301",
+    "date": "Sun, 13 Dec 2026 05:27:16 GMT",
+    "strict-transport-security": "max-age=31536000 ; preload"
+   },
+   "other_response_header_names": [
+    "access-control-allow-origin",
+    "x-amz-apigw-id",
+    "x-amzn-requestid",
+    "x-amzn-trace-id"
+   ],
+   "fixture": "submissions_404_unknown_cik.xml",
+   "fixture_is": "byte-for-byte",
+   "fixture_bytes": 301,
+   "fixture_sha256": "84d020051621681138a48ef93c118e799da1a7c86fceb023af13a617e4bb3dfe"
+  },
+  {
+   "n": 12,
+   "time": "2026-12-13T05:27:56Z",
+   "method": "GET",
+   "url": "https://data.sec.gov/submissions/CIK0001067983.json",
+   "status": 200,
+   "body_bytes": 164079,
+   "wire_bytes": 30572,
+   "body_sha256": "a606a971fbcf45df3afa5175e865b09e375adb7bd3d1b39997b34aca05f0891e",
+   "response_headers": {
+    "content-type": "application/json",
+    "vary": "Accept-Encoding",
+    "content-encoding": "gzip",
+    "content-length": "30572",
+    "date": "Sun, 13 Dec 2026 05:27:56 GMT",
+    "strict-transport-security": "max-age=31536000 ; preload"
+   },
+   "other_response_header_names": [
+    "access-control-allow-origin",
+    "x-amz-apigw-id",
+    "x-amzn-requestid",
+    "x-amzn-trace-id"
+   ],
+   "fixture": "submissions_CIK0001067983_berkshire.json",
+   "fixture_is": "trimmed: every filings.recent column cut to its first 40 rows (of 1018); nothing else changed",
+   "fixture_bytes": 7836,
+   "fixture_sha256": "2dac60f2ebe0e6593bac5ad6b3a724bc6798ae8efd9a3ae4e3477bda0442fa43"
+  }
+ ]
+}

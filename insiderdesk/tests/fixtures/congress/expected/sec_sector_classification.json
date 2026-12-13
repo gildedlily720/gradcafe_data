@@ -1,0 +1,1214 @@
+{
+ "description": "Expected fine sector for every registrant observed live on data.sec.gov on 2026-12-13, under the classification order of docs/sources/committee_sectors.draft.yaml (schema_version 1). See ../MANIFEST.md for how it was verified.",
+ "input_fixture": "tests/fixtures/congress/sec/observed_registrants.derived.json",
+ "mapping": "docs/sources/committee_sectors.draft.yaml",
+ "field_meaning": {
+  "expected_sector": "key of the draft's `sectors` map, or null when the registrant is deliberately left unclassified",
+  "expected_rule": "issuer_override | crypto_rule | sic | crypto_keyword | non_sector_asset | keyword_or_ticker_hint | unclassified",
+  "expected_coarse": "the draft sector's `coarse` value (vocabulary of src/insiderdesk/sectors.py), null when unclassified",
+  "raw_fixture": "raw submissions response saved for this registrant, when one was kept"
+ },
+ "counts": {
+  "records": 76,
+  "classified": 64,
+  "unclassified": 12
+ },
+ "records": [
+  {
+   "cik": "4962",
+   "name": "AMERICAN EXPRESS CO",
+   "tickers": [
+    "AXP"
+   ],
+   "entityType": "operating",
+   "sic": "6199",
+   "sicDescription": "Finance Services",
+   "ownerOrg": "02 Finance",
+   "expected_sector": "consumer_finance_payments",
+   "expected_rule": "sic",
+   "expected_coarse": "financials",
+   "raw_fixture": null
+  },
+  {
+   "cik": "12927",
+   "name": "BOEING CO",
+   "tickers": [
+    "BA",
+    "BA-PA"
+   ],
+   "entityType": "operating",
+   "sic": "3721",
+   "sicDescription": "Aircraft",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": "defense_aerospace",
+   "expected_rule": "sic",
+   "expected_coarse": "defense",
+   "raw_fixture": null
+  },
+  {
+   "cik": "18230",
+   "name": "CATERPILLAR INC",
+   "tickers": [
+    "CAT"
+   ],
+   "entityType": "operating",
+   "sic": "3531",
+   "sicDescription": "Construction Machinery & Equip",
+   "ownerOrg": "06 Technology",
+   "expected_sector": null,
+   "expected_rule": "unclassified",
+   "expected_coarse": null,
+   "raw_fixture": null
+  },
+  {
+   "cik": "19617",
+   "name": "JPMORGAN CHASE & CO",
+   "tickers": [
+    "JPM",
+    "JPM-PC",
+    "AMJB",
+    "JPM-PD",
+    "JPM-PJ",
+    "JPM-PK",
+    "JPM-PL",
+    "JPM-PM",
+    "VYLD"
+   ],
+   "entityType": "operating",
+   "sic": "6021",
+   "sicDescription": "National Commercial Banks",
+   "ownerOrg": "02 Finance",
+   "expected_sector": "banking",
+   "expected_rule": "sic",
+   "expected_coarse": "financials",
+   "raw_fixture": "tests/fixtures/congress/sec/CIK0000019617.json.first-4096-bytes.slice"
+  },
+  {
+   "cik": "21344",
+   "name": "COCA COLA CO",
+   "tickers": [
+    "KO"
+   ],
+   "entityType": "operating",
+   "sic": "2080",
+   "sicDescription": "Beverages",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": null,
+   "expected_rule": "unclassified",
+   "expected_coarse": null,
+   "raw_fixture": null
+  },
+  {
+   "cik": "27904",
+   "name": "DELTA AIR LINES, INC.",
+   "tickers": [
+    "DAL"
+   ],
+   "entityType": "operating",
+   "sic": "4512",
+   "sicDescription": "Air Transportation, Scheduled",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "airlines",
+   "expected_rule": "sic",
+   "expected_coarse": "transportation",
+   "raw_fixture": "tests/fixtures/congress/sec/CIK0000027904.json"
+  },
+  {
+   "cik": "34088",
+   "name": "EXXON MOBIL CORP",
+   "tickers": [],
+   "entityType": "operating",
+   "sic": "2911",
+   "sicDescription": "Petroleum Refining",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "oil_gas",
+   "expected_rule": "sic",
+   "expected_coarse": "energy",
+   "raw_fixture": "tests/fixtures/congress/sec/CIK0000034088.json"
+  },
+  {
+   "cik": "36104",
+   "name": "US BANCORP \\DE\\",
+   "tickers": [
+    "USB",
+    "USB-PA",
+    "USB-PH",
+    "USB-PP",
+    "USB-PQ",
+    "USB-PR",
+    "USB-PS"
+   ],
+   "entityType": "operating",
+   "sic": "6021",
+   "sicDescription": "National Commercial Banks",
+   "ownerOrg": "02 Finance",
+   "expected_sector": "banking",
+   "expected_rule": "sic",
+   "expected_coarse": "financials",
+   "raw_fixture": "tests/fixtures/congress/sec/CIK0000036104.json"
+  },
+  {
+   "cik": "40533",
+   "name": "GENERAL DYNAMICS CORP",
+   "tickers": [
+    "GD"
+   ],
+   "entityType": "operating",
+   "sic": "3730",
+   "sicDescription": "Ship & Boat Building & Repairing",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": "defense_aerospace",
+   "expected_rule": "issuer_override",
+   "expected_coarse": "defense",
+   "raw_fixture": null
+  },
+  {
+   "cik": "64803",
+   "name": "CVS HEALTH Corp",
+   "tickers": [
+    "CVS"
+   ],
+   "entityType": "operating",
+   "sic": "5912",
+   "sicDescription": "Retail-Drug Stores and Proprietary Stores",
+   "ownerOrg": "07 Trade & Services",
+   "expected_sector": "health_services",
+   "expected_rule": "sic",
+   "expected_coarse": "healthcare",
+   "raw_fixture": null
+  },
+  {
+   "cik": "73309",
+   "name": "NUCOR CORP",
+   "tickers": [
+    "NUE"
+   ],
+   "entityType": "operating",
+   "sic": "3312",
+   "sicDescription": "Steel Works, Blast Furnaces & Rolling Mills (Coke Ovens)",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": null,
+   "expected_rule": "unclassified",
+   "expected_coarse": null,
+   "raw_fixture": null
+  },
+  {
+   "cik": "78003",
+   "name": "PFIZER INC",
+   "tickers": [
+    "PFE"
+   ],
+   "entityType": "operating",
+   "sic": "2834",
+   "sicDescription": "Pharmaceutical Preparations",
+   "ownerOrg": "03 Life Sciences",
+   "expected_sector": "pharma_biotech",
+   "expected_rule": "sic",
+   "expected_coarse": "healthcare",
+   "raw_fixture": "tests/fixtures/congress/sec/CIK0000078003.json"
+  },
+  {
+   "cik": "80661",
+   "name": "PROGRESSIVE CORP/OH/",
+   "tickers": [
+    "PGR"
+   ],
+   "entityType": "operating",
+   "sic": "6331",
+   "sicDescription": "Fire, Marine & Casualty Insurance",
+   "ownerOrg": "02 Finance",
+   "expected_sector": "insurance",
+   "expected_rule": "sic",
+   "expected_coarse": "financials",
+   "raw_fixture": null
+  },
+  {
+   "cik": "87347",
+   "name": "SLB LIMITED/NV",
+   "tickers": [
+    "SLB"
+   ],
+   "entityType": "operating",
+   "sic": "1389",
+   "sicDescription": "Oil & Gas Field Services, NEC",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "oil_gas",
+   "expected_rule": "sic",
+   "expected_coarse": "energy",
+   "raw_fixture": null
+  },
+  {
+   "cik": "97745",
+   "name": "THERMO FISHER SCIENTIFIC INC.",
+   "tickers": [
+    "TMO"
+   ],
+   "entityType": "operating",
+   "sic": "3829",
+   "sicDescription": "Measuring & Controlling Devices, NEC",
+   "ownerOrg": "08 Industrial Applications and Services",
+   "expected_sector": null,
+   "expected_rule": "unclassified",
+   "expected_coarse": null,
+   "raw_fixture": null
+  },
+  {
+   "cik": "100493",
+   "name": "TYSON FOODS, INC.",
+   "tickers": [
+    "TSN"
+   ],
+   "entityType": "operating",
+   "sic": "2015",
+   "sicDescription": "Poultry Slaughtering and Processing",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": "agriculture_food",
+   "expected_rule": "sic",
+   "expected_coarse": "agriculture_food",
+   "raw_fixture": null
+  },
+  {
+   "cik": "100885",
+   "name": "UNION PACIFIC CORP",
+   "tickers": [
+    "UNP"
+   ],
+   "entityType": "operating",
+   "sic": "4011",
+   "sicDescription": "Railroads, Line-Haul Operating",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "railroads_trucking",
+   "expected_rule": "sic",
+   "expected_coarse": "transportation",
+   "raw_fixture": null
+  },
+  {
+   "cik": "101829",
+   "name": "RTX Corp",
+   "tickers": [
+    "RTX"
+   ],
+   "entityType": "operating",
+   "sic": "3724",
+   "sicDescription": "Aircraft Engines & Engine Parts",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": "defense_aerospace",
+   "expected_rule": "sic",
+   "expected_coarse": "defense",
+   "raw_fixture": null
+  },
+  {
+   "cik": "202058",
+   "name": "L3HARRIS TECHNOLOGIES, INC. /DE/",
+   "tickers": [
+    "LHX"
+   ],
+   "entityType": "operating",
+   "sic": "3812",
+   "sicDescription": "Search, Detection, Navigation, Guidance, Aeronautical Sys",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": "defense_aerospace",
+   "expected_rule": "sic",
+   "expected_coarse": "defense",
+   "raw_fixture": null
+  },
+  {
+   "cik": "310522",
+   "name": "FEDERAL NATIONAL MORTGAGE ASSOCIATION FANNIE MAE",
+   "tickers": [
+    "FNMA",
+    "FNMFN",
+    "FNMAM",
+    "FNMAN",
+    "FNMAI",
+    "FNMAT",
+    "FNMAK",
+    "FNMAL",
+    "FNMFM",
+    "FNMAO",
+    "FNMAG",
+    "FNMFO",
+    "FNMAH",
+    "FNMAJ",
+    "FNMAP",
+    "FNMAS"
+   ],
+   "entityType": "operating",
+   "sic": "6111",
+   "sicDescription": "Federal & Federally-Sponsored Credit Agencies",
+   "ownerOrg": "02 Finance",
+   "expected_sector": "consumer_finance_payments",
+   "expected_rule": "sic",
+   "expected_coarse": "financials",
+   "raw_fixture": null
+  },
+  {
+   "cik": "315189",
+   "name": "DEERE & CO",
+   "tickers": [
+    "DE"
+   ],
+   "entityType": "operating",
+   "sic": "3523",
+   "sicDescription": "Farm Machinery & Equipment",
+   "ownerOrg": "06 Technology",
+   "expected_sector": "agriculture_food",
+   "expected_rule": "sic",
+   "expected_coarse": "agriculture_food",
+   "raw_fixture": null
+  },
+  {
+   "cik": "318154",
+   "name": "AMGEN INC",
+   "tickers": [
+    "AMGN"
+   ],
+   "entityType": "operating",
+   "sic": "2836",
+   "sicDescription": "Biological Products, (No Diagnostic Substances)",
+   "ownerOrg": "03 Life Sciences",
+   "expected_sector": "pharma_biotech",
+   "expected_rule": "sic",
+   "expected_coarse": "healthcare",
+   "raw_fixture": null
+  },
+  {
+   "cik": "320193",
+   "name": "Apple Inc.",
+   "tickers": [
+    "AAPL"
+   ],
+   "entityType": "operating",
+   "sic": "3571",
+   "sicDescription": "Electronic Computers",
+   "ownerOrg": "06 Technology",
+   "expected_sector": "computer_hardware",
+   "expected_rule": "sic",
+   "expected_coarse": "technology",
+   "raw_fixture": null
+  },
+  {
+   "cik": "707549",
+   "name": "LAM RESEARCH CORP",
+   "tickers": [
+    "LRCX"
+   ],
+   "entityType": "operating",
+   "sic": "3559",
+   "sicDescription": "Special Industry Machinery, NEC",
+   "ownerOrg": "06 Technology",
+   "expected_sector": "semiconductors",
+   "expected_rule": "issuer_override",
+   "expected_coarse": "technology",
+   "raw_fixture": null
+  },
+  {
+   "cik": "731766",
+   "name": "UNITEDHEALTH GROUP INC",
+   "tickers": [
+    "UNH"
+   ],
+   "entityType": "operating",
+   "sic": "6324",
+   "sicDescription": "Hospital & Medical Service Plans",
+   "ownerOrg": "02 Finance",
+   "expected_sector": "health_insurance",
+   "expected_rule": "sic",
+   "expected_coarse": "healthcare",
+   "raw_fixture": null
+  },
+  {
+   "cik": "732712",
+   "name": "VERIZON COMMUNICATIONS INC",
+   "tickers": [
+    "VZ"
+   ],
+   "entityType": "operating",
+   "sic": "4813",
+   "sicDescription": "Telephone Communications (No Radiotelephone)",
+   "ownerOrg": "06 Technology",
+   "expected_sector": "telecom",
+   "expected_rule": "sic",
+   "expected_coarse": "telecom_media",
+   "raw_fixture": null
+  },
+  {
+   "cik": "753308",
+   "name": "NEXTERA ENERGY INC",
+   "tickers": [
+    "NEE",
+    "NEE-PN",
+    "NEE-PS",
+    "NEE-PT",
+    "NEE-PU",
+    "NEE-PV",
+    "NEE-PW"
+   ],
+   "entityType": "operating",
+   "sic": "4911",
+   "sicDescription": "Electric Services",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "utilities",
+   "expected_rule": "sic",
+   "expected_coarse": "utilities",
+   "raw_fixture": null
+  },
+  {
+   "cik": "789019",
+   "name": "MICROSOFT CORP",
+   "tickers": [
+    "MSFT"
+   ],
+   "entityType": "operating",
+   "sic": "7372",
+   "sicDescription": "Services-Prepackaged Software",
+   "ownerOrg": "06 Technology",
+   "expected_sector": "software_internet",
+   "expected_rule": "sic",
+   "expected_coarse": "technology",
+   "raw_fixture": null
+  },
+  {
+   "cik": "797468",
+   "name": "OCCIDENTAL PETROLEUM CORP /DE/",
+   "tickers": [
+    "OXY",
+    "OXY-WT"
+   ],
+   "entityType": "operating",
+   "sic": "1311",
+   "sicDescription": "Crude Petroleum & Natural Gas",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "oil_gas",
+   "expected_rule": "sic",
+   "expected_coarse": "energy",
+   "raw_fixture": null
+  },
+  {
+   "cik": "804328",
+   "name": "QUALCOMM INC/DE",
+   "tickers": [
+    "QCOM"
+   ],
+   "entityType": "operating",
+   "sic": "3663",
+   "sicDescription": "Radio & Tv Broadcasting & Communications Equipment",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": "semiconductors",
+   "expected_rule": "issuer_override",
+   "expected_coarse": "technology",
+   "raw_fixture": null
+  },
+  {
+   "cik": "815097",
+   "name": "Carnival Corp Ltd.",
+   "tickers": [
+    "CCL"
+   ],
+   "entityType": "operating",
+   "sic": "4400",
+   "sicDescription": "Water Transportation",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "shipping_maritime",
+   "expected_rule": "sic",
+   "expected_coarse": "transportation",
+   "raw_fixture": null
+  },
+  {
+   "cik": "823768",
+   "name": "WASTE MANAGEMENT INC",
+   "tickers": [
+    "WM"
+   ],
+   "entityType": "operating",
+   "sic": "4953",
+   "sicDescription": "Refuse Systems",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "waste_environmental",
+   "expected_rule": "sic",
+   "expected_coarse": "utilities",
+   "raw_fixture": null
+  },
+  {
+   "cik": "831259",
+   "name": "FREEPORT-MCMORAN INC",
+   "tickers": [
+    "FCX"
+   ],
+   "entityType": "operating",
+   "sic": "1000",
+   "sicDescription": "Metal Mining",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "mining",
+   "expected_rule": "sic",
+   "expected_coarse": "materials",
+   "raw_fixture": null
+  },
+  {
+   "cik": "858877",
+   "name": "CISCO SYSTEMS, INC.",
+   "tickers": [
+    "CSCO"
+   ],
+   "entityType": "operating",
+   "sic": "3576",
+   "sicDescription": "Computer Communications Equipment",
+   "ownerOrg": "06 Technology",
+   "expected_sector": "computer_hardware",
+   "expected_rule": "sic",
+   "expected_coarse": "technology",
+   "raw_fixture": null
+  },
+  {
+   "cik": "860730",
+   "name": "HCA Healthcare, Inc.",
+   "tickers": [
+    "HCA"
+   ],
+   "entityType": "operating",
+   "sic": "8062",
+   "sicDescription": "Services-General Medical & Surgical Hospitals, NEC",
+   "ownerOrg": "08 Industrial Applications and Services",
+   "expected_sector": "health_services",
+   "expected_rule": "sic",
+   "expected_coarse": "healthcare",
+   "raw_fixture": null
+  },
+  {
+   "cik": "878927",
+   "name": "OLD DOMINION FREIGHT LINE, INC.",
+   "tickers": [
+    "ODFL"
+   ],
+   "entityType": "operating",
+   "sic": "4213",
+   "sicDescription": "Trucking (No Local)",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "railroads_trucking",
+   "expected_rule": "sic",
+   "expected_coarse": "transportation",
+   "raw_fixture": null
+  },
+  {
+   "cik": "882184",
+   "name": "HORTON D R INC /DE/",
+   "tickers": [
+    "DHI"
+   ],
+   "entityType": "operating",
+   "sic": "1531",
+   "sicDescription": "Operative Builders",
+   "ownerOrg": "05 Real Estate & Construction",
+   "expected_sector": "real_estate_housing",
+   "expected_rule": "sic",
+   "expected_coarse": "real_estate",
+   "raw_fixture": null
+  },
+  {
+   "cik": "884394",
+   "name": "SPDR S&P 500 ETF TRUST",
+   "tickers": [
+    "SPY"
+   ],
+   "entityType": "other",
+   "sic": "",
+   "sicDescription": "",
+   "ownerOrg": "",
+   "expected_sector": null,
+   "expected_rule": "non_sector_asset",
+   "expected_coarse": null,
+   "raw_fixture": "tests/fixtures/congress/sec/CIK0000884394.json"
+  },
+  {
+   "cik": "927653",
+   "name": "MCKESSON CORP",
+   "tickers": [
+    "MCK"
+   ],
+   "entityType": "operating",
+   "sic": "5122",
+   "sicDescription": "Wholesale-Drugs, Proprietaries & Druggists' Sundries",
+   "ownerOrg": "07 Trade & Services",
+   "expected_sector": "health_services",
+   "expected_rule": "sic",
+   "expected_coarse": "healthcare",
+   "raw_fixture": null
+  },
+  {
+   "cik": "931015",
+   "name": "Polaris Inc.",
+   "tickers": [
+    "PII"
+   ],
+   "entityType": "operating",
+   "sic": "3790",
+   "sicDescription": "Miscellaneous Transportation Equipment",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": null,
+   "expected_rule": "unclassified",
+   "expected_coarse": null,
+   "raw_fixture": null
+  },
+  {
+   "cik": "936468",
+   "name": "LOCKHEED MARTIN CORP",
+   "tickers": [
+    "LMT"
+   ],
+   "entityType": "operating",
+   "sic": "3760",
+   "sicDescription": "Guided Missiles & Space Vehicles & Parts",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": "defense_aerospace",
+   "expected_rule": "sic",
+   "expected_coarse": "defense",
+   "raw_fixture": "tests/fixtures/congress/sec/CIK0000936468.json"
+  },
+  {
+   "cik": "1018724",
+   "name": "AMAZON COM INC",
+   "tickers": [
+    "AMZN"
+   ],
+   "entityType": "operating",
+   "sic": "5961",
+   "sicDescription": "Retail-Catalog & Mail-Order Houses",
+   "ownerOrg": "07 Trade & Services",
+   "expected_sector": null,
+   "expected_rule": "unclassified",
+   "expected_coarse": null,
+   "raw_fixture": null
+  },
+  {
+   "cik": "1045810",
+   "name": "NVIDIA CORP",
+   "tickers": [
+    "NVDA"
+   ],
+   "entityType": "operating",
+   "sic": "3674",
+   "sicDescription": "Semiconductors & Related Devices",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": "semiconductors",
+   "expected_rule": "sic",
+   "expected_coarse": "technology",
+   "raw_fixture": "tests/fixtures/congress/sec/CIK0001045810.json"
+  },
+  {
+   "cik": "1048911",
+   "name": "FEDEX CORP",
+   "tickers": [
+    "FDX"
+   ],
+   "entityType": "operating",
+   "sic": "4513",
+   "sicDescription": "Air Courier Services",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "airlines",
+   "expected_rule": "sic",
+   "expected_coarse": "transportation",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1050446",
+   "name": "Strategy Inc",
+   "tickers": [
+    "MSTR",
+    "STRC",
+    "STRD",
+    "STRF",
+    "STRK"
+   ],
+   "entityType": "operating",
+   "sic": "6199",
+   "sicDescription": "Finance Services",
+   "ownerOrg": "09 Crypto Assets",
+   "expected_sector": "crypto_digital_assets",
+   "expected_rule": "crypto_rule",
+   "expected_coarse": "financials",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1067983",
+   "name": "BERKSHIRE HATHAWAY INC",
+   "tickers": [
+    "BRK-B",
+    "BRK-A"
+   ],
+   "entityType": "operating",
+   "sic": "6331",
+   "sicDescription": "Fire, Marine & Casualty Insurance",
+   "ownerOrg": "02 Finance",
+   "expected_sector": "insurance",
+   "expected_rule": "sic",
+   "expected_coarse": "financials",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1090727",
+   "name": "UNITED PARCEL SERVICE INC",
+   "tickers": [
+    "UPS"
+   ],
+   "entityType": "operating",
+   "sic": "4210",
+   "sicDescription": "Trucking & Courier Services (No Air)",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "railroads_trucking",
+   "expected_rule": "sic",
+   "expected_coarse": "transportation",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1092796",
+   "name": "SMITH & WESSON BRANDS, INC.",
+   "tickers": [
+    "SWBI"
+   ],
+   "entityType": "operating",
+   "sic": "3480",
+   "sicDescription": "Ordnance & Accessories, (No Vehicles/Guided Missiles)",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": null,
+   "expected_rule": "unclassified",
+   "expected_coarse": null,
+   "raw_fixture": null
+  },
+  {
+   "cik": "1099219",
+   "name": "METLIFE INC",
+   "tickers": [
+    "MET",
+    "MET-PA",
+    "MET-PE",
+    "MET-PF"
+   ],
+   "entityType": "operating",
+   "sic": "6311",
+   "sicDescription": "Life Insurance",
+   "ownerOrg": "02 Finance",
+   "expected_sector": "insurance",
+   "expected_rule": "sic",
+   "expected_coarse": "financials",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1121788",
+   "name": "GARMIN LTD",
+   "tickers": [
+    "GRMN"
+   ],
+   "entityType": "operating",
+   "sic": "3812",
+   "sicDescription": "Search, Detection, Navigation, Guidance, Aeronautical Sys",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": null,
+   "expected_rule": "issuer_override",
+   "expected_coarse": null,
+   "raw_fixture": null
+  },
+  {
+   "cik": "1133421",
+   "name": "NORTHROP GRUMMAN CORP /DE/",
+   "tickers": [
+    "NOC"
+   ],
+   "entityType": "operating",
+   "sic": "3812",
+   "sicDescription": "Search, Detection, Navigation, Guidance, Aeronautical Sys",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": "defense_aerospace",
+   "expected_rule": "sic",
+   "expected_coarse": "defense",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1156375",
+   "name": "CME GROUP INC.",
+   "tickers": [
+    "CME"
+   ],
+   "entityType": "operating",
+   "sic": "6200",
+   "sicDescription": "Security & Commodity Brokers, Dealers, Exchanges & Services",
+   "ownerOrg": "09 Crypto Assets",
+   "expected_sector": "capital_markets",
+   "expected_rule": "sic",
+   "expected_coarse": "financials",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1164727",
+   "name": "NEWMONT Corp /DE/",
+   "tickers": [
+    "NEM",
+    "NEMCL"
+   ],
+   "entityType": "operating",
+   "sic": "1040",
+   "sicDescription": "Gold and Silver Ores",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "mining",
+   "expected_rule": "sic",
+   "expected_coarse": "materials",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1166691",
+   "name": "COMCAST CORP",
+   "tickers": [
+    "CMCSA",
+    "CCZ"
+   ],
+   "entityType": "operating",
+   "sic": "4841",
+   "sicDescription": "Cable & Other Pay Television Services",
+   "ownerOrg": "06 Technology",
+   "expected_sector": "broadcasting_cable",
+   "expected_rule": "sic",
+   "expected_coarse": "telecom_media",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1222333",
+   "name": "SPDR GOLD TRUST",
+   "tickers": [
+    "GLD"
+   ],
+   "entityType": "operating",
+   "sic": "6221",
+   "sicDescription": "Commodity Contracts Brokers & Dealers",
+   "ownerOrg": "09 Crypto Assets",
+   "expected_sector": null,
+   "expected_rule": "non_sector_asset",
+   "expected_coarse": null,
+   "raw_fixture": null
+  },
+  {
+   "cik": "1283699",
+   "name": "T-Mobile US, Inc.",
+   "tickers": [
+    "TMUS",
+    "TMUSI",
+    "TMUSL",
+    "TMUSZ"
+   ],
+   "entityType": "operating",
+   "sic": "4812",
+   "sicDescription": "Radiotelephone Communications",
+   "ownerOrg": "06 Technology",
+   "expected_sector": "telecom",
+   "expected_rule": "sic",
+   "expected_coarse": "telecom_media",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1318605",
+   "name": "Tesla, Inc.",
+   "tickers": [
+    "TSLA"
+   ],
+   "entityType": "operating",
+   "sic": "3711",
+   "sicDescription": "Motor Vehicles & Passenger Car Bodies",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": "autos",
+   "expected_rule": "sic",
+   "expected_coarse": "autos",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1324404",
+   "name": "CF Industries Holdings, Inc.",
+   "tickers": [
+    "CF"
+   ],
+   "entityType": "operating",
+   "sic": "2870",
+   "sicDescription": "Agricultural Chemicals",
+   "ownerOrg": "08 Industrial Applications and Services",
+   "expected_sector": "agriculture_food",
+   "expected_rule": "sic",
+   "expected_coarse": "agriculture_food",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1326160",
+   "name": "Duke Energy CORP",
+   "tickers": [
+    "DUK",
+    "DUKB",
+    "DUK-PA",
+    "DUKU"
+   ],
+   "entityType": "operating",
+   "sic": "4931",
+   "sicDescription": "Electric & Other Services Combined",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "utilities",
+   "expected_rule": "sic",
+   "expected_coarse": "utilities",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1326801",
+   "name": "Meta Platforms, Inc.",
+   "tickers": [
+    "META",
+    "METAM"
+   ],
+   "entityType": "operating",
+   "sic": "7370",
+   "sicDescription": "Services-Computer Programming, Data Processing, Etc.",
+   "ownerOrg": "06 Technology",
+   "expected_sector": "software_internet",
+   "expected_rule": "sic",
+   "expected_coarse": "technology",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1396009",
+   "name": "Vulcan Materials CO",
+   "tickers": [
+    "VMC"
+   ],
+   "entityType": "operating",
+   "sic": "1400",
+   "sicDescription": "Mining & Quarrying of  Nonmetallic Minerals (No Fuels)",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "mining",
+   "expected_rule": "sic",
+   "expected_coarse": "materials",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1403161",
+   "name": "VISA INC.",
+   "tickers": [
+    "V"
+   ],
+   "entityType": "operating",
+   "sic": "7389",
+   "sicDescription": "Services-Business Services, NEC",
+   "ownerOrg": "07 Trade & Services",
+   "expected_sector": "consumer_finance_payments",
+   "expected_rule": "issuer_override",
+   "expected_coarse": "financials",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1434588",
+   "name": "Grand Canyon Education, Inc.",
+   "tickers": [
+    "LOPE"
+   ],
+   "entityType": "operating",
+   "sic": "8200",
+   "sicDescription": "Services-Educational Services",
+   "ownerOrg": "07 Trade & Services",
+   "expected_sector": "education_services",
+   "expected_rule": "sic",
+   "expected_coarse": "services",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1501585",
+   "name": "HUNTINGTON INGALLS INDUSTRIES, INC.",
+   "tickers": [
+    "HII"
+   ],
+   "entityType": "operating",
+   "sic": "3730",
+   "sicDescription": "Ship & Boat Building & Repairing",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": "defense_aerospace",
+   "expected_rule": "issuer_override",
+   "expected_coarse": "defense",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1506307",
+   "name": "KINDER MORGAN, INC.",
+   "tickers": [
+    "KMI",
+    "EP-PC"
+   ],
+   "entityType": "operating",
+   "sic": "4922",
+   "sicDescription": "Natural Gas Transmission",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "oil_gas",
+   "expected_rule": "sic",
+   "expected_coarse": "energy",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1507605",
+   "name": "MARA Holdings, Inc.",
+   "tickers": [
+    "MARA"
+   ],
+   "entityType": "operating",
+   "sic": "6199",
+   "sicDescription": "Finance Services",
+   "ownerOrg": "09 Crypto Assets",
+   "expected_sector": "crypto_digital_assets",
+   "expected_rule": "crypto_rule",
+   "expected_coarse": "financials",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1588489",
+   "name": "Grayscale Bitcoin Trust ETF",
+   "tickers": [
+    "GBTC"
+   ],
+   "entityType": "operating",
+   "sic": "6221",
+   "sicDescription": "Commodity Contracts Brokers & Dealers",
+   "ownerOrg": "09 Crypto Assets",
+   "expected_sector": "crypto_digital_assets",
+   "expected_rule": "crypto_keyword",
+   "expected_coarse": "financials",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1590976",
+   "name": "MALIBU BOATS, INC.",
+   "tickers": [
+    "MBUU"
+   ],
+   "entityType": "operating",
+   "sic": "3730",
+   "sicDescription": "Ship & Boat Building & Repairing",
+   "ownerOrg": "04 Manufacturing",
+   "expected_sector": null,
+   "expected_rule": "unclassified",
+   "expected_coarse": null,
+   "raw_fixture": null
+  },
+  {
+   "cik": "1613103",
+   "name": "Medtronic plc",
+   "tickers": [
+    "MDT"
+   ],
+   "entityType": "operating",
+   "sic": "3845",
+   "sicDescription": "Electromedical & Electrotherapeutic Apparatus",
+   "ownerOrg": "08 Industrial Applications and Services",
+   "expected_sector": "medical_devices",
+   "expected_rule": "sic",
+   "expected_coarse": "healthcare",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1652044",
+   "name": "Alphabet Inc.",
+   "tickers": [
+    "GOOGL",
+    "GOOG",
+    "GOOGM",
+    "GOOGN"
+   ],
+   "entityType": "operating",
+   "sic": "7370",
+   "sicDescription": "Services-Computer Programming, Data Processing, Etc.",
+   "ownerOrg": "06 Technology",
+   "expected_sector": "software_internet",
+   "expected_rule": "sic",
+   "expected_coarse": "technology",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1679788",
+   "name": "Coinbase Global, Inc.",
+   "tickers": [
+    "COIN"
+   ],
+   "entityType": "operating",
+   "sic": "6199",
+   "sicDescription": "Finance Services",
+   "ownerOrg": "09 Crypto Assets",
+   "expected_sector": "crypto_digital_assets",
+   "expected_rule": "crypto_rule",
+   "expected_coarse": "financials",
+   "raw_fixture": "tests/fixtures/congress/sec/CIK0001679788.json"
+  },
+  {
+   "cik": "1744489",
+   "name": "Walt Disney Co",
+   "tickers": [
+    "DIS"
+   ],
+   "entityType": "operating",
+   "sic": "7990",
+   "sicDescription": "Services-Miscellaneous Amusement & Recreation",
+   "ownerOrg": "07 Trade & Services",
+   "expected_sector": null,
+   "expected_rule": "unclassified",
+   "expected_coarse": null,
+   "raw_fixture": null
+  },
+  {
+   "cik": "1751788",
+   "name": "DOW INC.",
+   "tickers": [
+    "DOW"
+   ],
+   "entityType": "operating",
+   "sic": "2821",
+   "sicDescription": "Plastic Materials, Synth Resins & Nonvulcan Elastomers",
+   "ownerOrg": "08 Industrial Applications and Services",
+   "expected_sector": "chemicals",
+   "expected_rule": "sic",
+   "expected_coarse": "materials",
+   "raw_fixture": null
+  },
+  {
+   "cik": "1980994",
+   "name": "iShares Bitcoin Trust ETF",
+   "tickers": [
+    "IBIT"
+   ],
+   "entityType": "operating",
+   "sic": "6221",
+   "sicDescription": "Commodity Contracts Brokers & Dealers",
+   "ownerOrg": "09 Crypto Assets",
+   "expected_sector": "crypto_digital_assets",
+   "expected_rule": "crypto_keyword",
+   "expected_coarse": "financials",
+   "raw_fixture": "tests/fixtures/congress/sec/CIK0001980994.json"
+  },
+  {
+   "cik": "2012383",
+   "name": "BlackRock, Inc.",
+   "tickers": [
+    "BLK"
+   ],
+   "entityType": "operating",
+   "sic": "6211",
+   "sicDescription": "Security Brokers, Dealers & Flotation Companies",
+   "ownerOrg": "02 Finance",
+   "expected_sector": "capital_markets",
+   "expected_rule": "sic",
+   "expected_coarse": "financials",
+   "raw_fixture": null
+  },
+  {
+   "cik": "2115436",
+   "name": "ExxonMobil Holdings Corp",
+   "tickers": [
+    "XOM"
+   ],
+   "entityType": "operating",
+   "sic": "2911",
+   "sicDescription": "Petroleum Refining",
+   "ownerOrg": "01 Energy & Transportation",
+   "expected_sector": "oil_gas",
+   "expected_rule": "sic",
+   "expected_coarse": "energy",
+   "raw_fixture": "tests/fixtures/congress/sec/CIK0002115436.json"
+  }
+ ]
+}

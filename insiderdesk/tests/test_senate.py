@@ -1,0 +1,1455 @@
+"""Senate eFD source: parsers against captured pages, the gate classifier, the handshake client.
+
+Everything here runs offline. The fixtures are raw captures made on 2026-12-13 and the golden
+files were derived without the parser under test (``tests/fixtures/senate/MANIFEST.md`` says how).
+``FakeSite`` replays the site's gate the way the real one was seen to answer; where a test needs
+an answer nobody has seen (a refusal, a changed agreement text), the test says that it is made up.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import hashlib
+import json
+import logging
+import os
+import re
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import parse_qsl
+
+import httpx
+import pytest
+import respx
+
+from helpers import FIXTURES, no_sleep, run
+from insiderdesk.config import Settings
+from insiderdesk.http import Http
+from insiderdesk.models import SRC_SENATE
+from insiderdesk.sources import senate
+from insiderdesk.sources.ptr import ReportRef
+from insiderdesk.sources.senate import (
+    AgreementChanged,
+    AgreementRequired,
+    SenateEFD,
+    SenateError,
+    SenateNotFound,
+    SenateRefused,
+    classify,
+    parse_agreement,
+    parse_paper_page,
+    parse_ptr_page,
+    parse_search,
+)
+from insiderdesk.store import Store
+from insiderdesk.timeutil import iso
+
+SENATE = FIXTURES / "senate"
+DOCS = FIXTURES.parent.parent / "docs"
+ACCEPTED_SHA256 = "a28497d13861e886c61c800339d2956bc3cdcab9e3610e973f0c74952ba5a9d8"
+NOW = datetime(2026, 12, 13, 5, 0, tzinfo=timezone.utc)
+SINCE = date(2026, 11, 13)
+REQUEST_ID = "0.1a2b3c4d.1797138000.5e6f7a8b"  # the shape of the site's X-Request-ID; the value is made up
+
+REPORT_FIXTURES = sorted(p.name for p in SENATE.glob("ptr_*.html")) + sorted(
+    p.name for p in SENATE.glob("paper_*.html")
+)
+SEARCH_FIXTURES = sorted(p.name for p in SENATE.glob("search_*.json"))
+HOME_FIXTURES = ["home_agreement.html", "home_agreement_gate_notice.html"]
+
+
+def raw(name: str) -> bytes:
+    return (SENATE / name).read_bytes()
+
+
+def golden(name: str) -> dict:
+    return json.loads((SENATE / "expected" / f"{Path(name).stem}.json").read_text(encoding="utf-8"))
+
+
+def ref_for(name: str) -> ReportRef:
+    """The ReportRef a report fixture is parsed with: built from the search row that listed it."""
+    refs, _, warnings = parse_search(
+        {"result": "ok", "recordsTotal": 1, "data": [golden(name)["search_row"]]}
+    )
+    assert warnings == [] and len(refs) == 1
+    return refs[0]
+
+
+def report(name: str, html: str | bytes | None = None):
+    parser = parse_paper_page if name.startswith("paper_") else parse_ptr_page
+    return parser(raw(name) if html is None else html, ref_for(name))
+
+
+def edited(name: str, pattern: str, replacement: str) -> str:
+    """A captured page with exactly one spot changed (for cases no capture holds)."""
+    text, count = re.subn(pattern, replacement, raw(name).decode("utf-8"), count=1, flags=re.S)
+    assert count == 1, pattern
+    return text
+
+
+# --- parsers against the golden files ---------------------------------------------------------------
+def test_every_fixture_has_a_golden_file_and_the_other_way_round():
+    parsed = set(REPORT_FIXTURES) | set(SEARCH_FIXTURES) | set(HOME_FIXTURES)
+    assert len(REPORT_FIXTURES) == 16 and len(SEARCH_FIXTURES) == 5
+    assert {golden(name)["fixture"] for name in parsed} == parsed
+    assert {p.stem for p in (SENATE / "expected").glob("*.json")} == {Path(name).stem for name in parsed}
+
+
+@pytest.mark.parametrize("name", REPORT_FIXTURES)
+def test_report_fixture_parses_to_exactly_its_golden(name: str):
+    want = golden(name)
+    ref = ref_for(name)
+    assert dataclasses.asdict(ref) == want["ref"]
+    for page in (raw(name), raw(name).decode("utf-8")):  # bytes and str input give the same result
+        got = dataclasses.asdict(report(name, page))
+        assert got.pop("ref") == want["ref"]
+        assert got == want["report"]
+
+
+@pytest.mark.parametrize("name", SEARCH_FIXTURES)
+def test_search_fixture_parses_to_exactly_its_golden(name: str):
+    want = golden(name)
+    refs, total, warnings = parse_search(json.loads(raw(name)))
+    assert total == want["records_total"] and warnings == want["warnings"]
+    assert [dataclasses.asdict(ref) for ref in refs] == want["refs"]
+
+
+def test_facts_read_off_the_raw_pages_by_hand():
+    """Independent of the golden files: values typed while reading the captured HTML."""
+    exchange = report("ptr_exchange_row.html")
+    (row,) = exchange.rows
+    assert (row.tx_type, row.ticker, row.owner, row.tx_date) == ("exchange", "AMCR", "spouse", "2025-04-30")
+    assert row.details["tickers"] == [None, "AMCR"]
+    assert row.details["assets"] == [
+        "BERY - Berry Global Group, Inc. (Exchanged)",
+        "Amcor plc Ordinary Shares (Received)",
+    ]
+    # Filed 08/08/2026 @ 8:05 PM in Washington is already 9 August in UTC, which is what the link text shows.
+    assert exchange.filed_at == "2026-08-09T00:05:00Z" and exchange.ref.filing_date == "2026-08-08"
+    assert exchange.ref.extra["link_date"] == "2026-08-09"
+
+    no_minutes = report("ptr_filed_stamp_without_minutes.html")  # "Filed 07/24/2026 @ 3 PM"
+    assert (no_minutes.filed_at, no_minutes.filed_precision) == ("2026-07-24T19:00:00Z", "minute")
+    assert no_minutes.filer_name == "Bernie Moreno" and no_minutes.extra["courtesy_title"] == "Mr."
+
+    late = report("ptr_filed_late_evening_utc_next_day.html")  # "Filed 12/02/2026 @ 11:32 PM", winter time
+    assert late.filed_at == "2026-12-03T04:32:00Z" and late.ref.filing_date == "2026-12-02"
+    assert late.extra["report_date"] == "2026-12-02" and late.ref.extra["link_date"] == "2026-12-03"
+
+    bond = report("ptr_corporate_bonds_child_owner.html").rows[0]
+    assert (bond.owner, bond.asset_type, bond.asset_type_raw, bond.ticker) == (
+        "child",
+        "other",
+        "Corporate Bond",
+        None,
+    )
+    assert bond.details == {"rate_coupon": "5.6%", "matures": "2033-09-15"}
+    assert (bond.amount_min, bond.amount_max, bond.comment) == (1001.0, 15000.0, None)
+
+    (top,) = report("ptr_non_public_stock_over_50m.html").rows
+    assert (top.amount_min, top.amount_max, top.amount_raw) == (50000001.0, None, "Over $50,000,000")
+    assert top.details == {
+        "company": "Greenbrier Hotel Corporation and Affiliates (White Sulphur Springs, WV)",
+        "description": "Hospitality",
+    }
+
+    in_name = report("ptr_ticker_inside_asset_name.html").rows[0]
+    assert in_name.ticker is None and in_name.asset_name == "AAPL - Apple Inc. - Common Stock"
+    assert in_name.details == {"ticker_in_name": "AAPL"}
+
+    second = report("ptr_amendment_2.html")
+    assert second.ref.amendment == 2 and second.extra["amendment"] == 2
+    assert second.ref.original_report_date == "2024-11-15" and second.ref.filing_date == "2026-08-05"
+    assert len(report("ptr_longest_33_rows.html").rows) == 33
+
+    scanned = report("paper_scanned_4_pages.html")
+    assert scanned.paper and scanned.rows == [] and scanned.extra["pages"] == 4
+    assert (
+        scanned.extra["images"][0] == "https://efd-media-public.senate.gov/media/2026/2/000/000/000000513.gif"
+    )
+    assert (scanned.filed_at, scanned.filed_precision) == ("2026-08-21T00:00:00Z", "date")
+
+
+def test_the_fixture_set_covers_every_value_seen_on_the_site():
+    rows = [row for name in REPORT_FIXTURES for row in report(name).rows]
+    assert {row.owner for row in rows} == {"self", "spouse", "joint", "child"}
+    assert {row.tx_type for row in rows} == {"purchase", "sale_full", "sale_partial", "exchange"}
+    assert {row.asset_type_raw for row in rows} == {
+        "Stock",
+        "Municipal Security",
+        "Corporate Bond",
+        "Non-Public Stock",
+        "Other",
+    }
+    assert {row.amount_raw for row in rows} == {
+        "$1,001 - $15,000",
+        "$15,001 - $50,000",
+        "$50,001 - $100,000",
+        "$100,001 - $250,000",
+        "$250,001 - $500,000",
+        "$500,001 - $1,000,000",
+        "$1,000,001 - $5,000,000",
+        "Over $50,000,000",
+    }
+    assert {report(name).extra["courtesy_title"] for name in REPORT_FIXTURES if name.startswith("ptr_")} == {
+        "The Honorable",
+        "Mr.",
+        "Mrs.",
+        "Ms.",
+    }
+    assert all(row.amount_min is not None and row.tx_date for row in rows)
+
+
+def test_search_rows_keep_the_site_s_name_quirks_traceable():
+    refs, total, _ = parse_search(json.loads(raw("search_12mo_page1.json")))
+    assert (len(refs), total) == (100, 156)
+    assert all(
+        ref.source == SRC_SENATE and ref.url.startswith("https://efdsearch.senate.gov/search/view/")
+        for ref in refs
+    )
+    by_last = {ref.extra["raw_last"]: ref for ref in refs}
+    moran = by_last["Moran,  "]  # trailing comma and spaces in the site's own data
+    assert (moran.last_name, moran.filer_name) == ("Moran", "Jerry Moran")
+    paper = next(ref for ref in refs if ref.paper)
+    assert (
+        "/search/view/paper/" in paper.url
+        and paper.extra["raw_first"] == "RICHARD "
+        and paper.first_name == "RICHARD"
+    )
+    amended = [ref for ref in refs if ref.amendment]
+    assert amended and all(ref.original_report_date == ref.extra["link_date"] for ref in amended)
+    assert all(ref.original_report_date is None for ref in refs if not ref.amendment)
+
+
+def test_parse_search_skips_rows_it_cannot_tie_to_a_report_and_never_guesses():
+    good = golden("ptr_one_row_stock_sale.html")["search_row"]
+    uuid = "e67c6e56-c81e-4e74-b960-849a460165e2"
+    rows = [
+        good,
+        good[:4],  # four columns
+        [*good[:3], "no link here", good[4]],
+        [*good[:3], f'<a href="/search/view/annual/{uuid}/">Annual Report for CY 2025</a>', good[4]],
+        [
+            *good[:3],
+            f'<a href="https://example.org/search/view/ptr/{uuid}/">Periodic Transaction Report for 09/14/2026</a>',
+            good[4],
+        ],
+        [*good[:3], f'<a href="/search/view/ptr/{uuid}/">Annual Report for CY 2025</a>', good[4]],
+        [
+            *good[:3],
+            '<a href="/search/view/ptr/not-a-uuid/">Periodic Transaction Report for 09/14/2026</a>',
+            good[4],
+        ],
+        [*good[:4], "yesterday"],  # the link is fine, the date column is not
+    ]
+    refs, total, warnings = parse_search({"result": "ok", "recordsTotal": 8, "data": rows})
+    assert total == 8 and [ref.report_id for ref in refs] == [uuid, uuid]
+    assert refs[0].filing_date == "2026-09-14" and refs[1].filing_date is None
+    assert len(warnings) == 7 and sum("skipped" in w for w in warnings) == 6
+    assert "date column" in warnings[-1]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"result": "error", "data": [], "recordsTotal": 0},
+        {"result": "ok", "data": None, "recordsTotal": 0},
+        {"result": "ok", "data": []},
+        {"result": "ok", "data": [], "recordsTotal": "12"},
+        ["not", "an", "object"],
+    ],
+)
+def test_parse_search_refuses_an_answer_without_the_verified_shape(payload):
+    with pytest.raises(SenateError):
+        parse_search(payload)
+
+
+# --- pages that are not what was asked for ----------------------------------------------------------
+@pytest.mark.parametrize(
+    "name",
+    [
+        "home_agreement.html",
+        "home_agreement_gate_notice.html",
+        "not_found_404.html",
+        "search_form_page.html",
+        "paper_scanned_4_pages.html",
+    ],
+)
+def test_parse_ptr_page_refuses_any_other_page(name: str):
+    with pytest.raises(SenateError, match="not an electronic PTR page"):
+        parse_ptr_page(raw(name), ref_for("ptr_one_row_stock_sale.html"))
+
+
+@pytest.mark.parametrize(
+    "name", ["home_agreement.html", "not_found_404.html", "search_form_page.html", "ptr_exchange_row.html"]
+)
+def test_parse_paper_page_refuses_any_other_page(name: str):
+    with pytest.raises(SenateError, match="not a scanned filing page"):
+        parse_paper_page(raw(name), ref_for("paper_scanned_4_pages.html"))
+
+
+def test_a_table_that_changed_its_columns_or_went_missing_is_not_read_as_an_empty_report():
+    name = "ptr_corporate_bonds_child_owner.html"
+    with pytest.raises(SenateError, match="verified columns"):
+        report(name, edited(name, r'<th scope="col">Ticker</th>', '<th scope="col">Symbol</th>'))
+    with pytest.raises(SenateError, match="verified columns"):
+        report(name, edited(name, r"<table.*?</table>", ""))
+
+
+@pytest.mark.parametrize(
+    ("pattern", "replacement"), [(r"<tbody>.*?</tbody>", "<tbody></tbody>"), (r"<table.*?</table>", "")]
+)
+def test_a_report_that_states_zero_transactions_is_legal(pattern: str, replacement: str):
+    """Made up from a capture (no real report without rows was seen): an empty table, or none, and "0 total"."""
+    name = "ptr_corporate_bonds_child_owner.html"
+    page = edited(name, pattern, replacement).replace("(2 transactions total)", "(0 transactions total)")
+    empty = report(name, page)
+    assert empty.rows == [] and empty.warnings == [] and empty.filer_name == "John Fetterman"
+    assert empty.extra["stated_total"] == 0 and empty.filed_at == "2026-10-07T22:13:00Z"
+
+
+@pytest.mark.parametrize(
+    ("pattern", "replacement", "expected_warning", "check"),
+    [
+        (
+            r"<td>Child</td>",
+            "<td>Trustee</td>",
+            "unknown owner 'Trustee'",
+            lambda r: (r.rows[0].owner, r.rows[0].owner_raw) == (None, "Trustee"),
+        ),
+        (
+            r"<td>Purchase</td>",
+            "<td>Gift</td>",
+            "unknown transaction type 'Gift'",
+            lambda r: (r.rows[0].tx_type, r.rows[0].tx_type_raw) == (None, "Gift"),
+        ),
+        (
+            r"<td>\$1,001 - \$15,000</td>",
+            "<td>a lot</td>",
+            "amount not understood: 'a lot'",
+            lambda r: (
+                (r.rows[0].amount_min, r.rows[0].amount_max, r.rows[0].amount_raw) == (None, None, "a lot")
+            ),
+        ),
+        (r"09/16/2026", "sometime", "transaction date not understood", lambda r: r.rows[0].tx_date is None),
+        (
+            r"\(2 transactions total\)",
+            "(3 transactions total)",
+            "2 rows were read but the page states 3 transactions",
+            lambda r: len(r.rows) == 2,
+        ),
+        (
+            r"The Honorable John",
+            "Dr. John",
+            "without a known courtesy title",
+            lambda r: r.filer_name == "Dr. John Fetterman",
+        ),
+        (
+            r" @ 6:13 PM",
+            "",
+            "has no time of day",
+            lambda r: (r.filed_at, r.filed_precision) == ("2026-10-07T00:00:00Z", "date"),
+        ),
+        (
+            r"Filed  10/07/2026 @ 6:13 PM",
+            "",
+            "no 'Filed' stamp",
+            lambda r: (r.filed_at, r.filed_precision) == ("2026-10-07T00:00:00Z", "date"),
+        ),
+        (
+            r"for 10/07/2026",
+            "for 10/07/2026 (Amendment 1)",
+            "the page says amendment 1, the search row said 0",
+            lambda r: r.extra["amendment"] == 1,
+        ),
+        (
+            r"Filed  10/07/2026",
+            "Filed  10/08/2026",
+            "the page was filed on 2026-10-08, the search row said 2026-10-07",
+            lambda r: r.filed_at == "2026-10-08T22:13:00Z",
+        ),
+    ],
+)
+def test_oddities_become_warnings_and_the_rest_is_still_returned(
+    pattern, replacement, expected_warning, check
+):
+    name = "ptr_corporate_bonds_child_owner.html"
+    odd = report(name, edited(name, pattern, replacement))
+    assert len(odd.warnings) == 1 and expected_warning in odd.warnings[0]
+    assert check(odd)
+
+
+def test_a_row_with_the_wrong_number_of_cells_is_skipped_with_a_warning():
+    name = "ptr_corporate_bonds_child_owner.html"
+    odd = report(name, edited(name, r"<td>--</td>(\s*</tr>)", r"\1"))  # the first row loses its comment cell
+    assert [row.row for row in odd.rows] == ["1"]
+    assert len(odd.warnings) == 2
+    assert (
+        "8 cells instead of 9" in odd.warnings[0]
+        and "1 rows were read but the page states 2" in odd.warnings[1]
+    )
+
+
+def test_ticker_cells_nobody_has_seen_yet_are_not_guessed():
+    """Made up from the exchange capture: two linked symbols, and link text that is not a symbol."""
+    name = "ptr_exchange_row.html"
+    two_links = edited(
+        name,
+        r'--(\s*<br/>\s*<a href="https://finance.yahoo.com/quote/AMCR")',
+        r'<a href="https://finance.yahoo.com/quote/BERY" target="_blank">BERY</a>\1',
+    )
+    (row,) = (both := report(name, two_links)).rows
+    assert row.ticker is None and row.details["tickers"] == ["BERY", "AMCR"]
+    assert len(both.warnings) == 1 and "lists 2 symbols (BERY, AMCR)" in both.warnings[0]
+
+    (row,) = (unread := report(name, edited(name, r">AMCR</a>", ">amcor plc</a>"))).rows
+    assert row.ticker is None and row.details["ticker_raw"] == "-- / amcor plc"
+    assert len(unread.warnings) == 1 and "ticker text not understood" in unread.warnings[0]
+
+
+def test_asset_types_outside_the_sample_fall_back_safely():
+    """Made up: options were not in the sample. Raw text is kept, the class follows the documented rule."""
+    name = "ptr_one_row_stock_sale.html"
+    (option,) = report(name, edited(name, r"<td>Stock</td>", "<td>Stock Option</td>")).rows
+    assert (option.asset_type, option.asset_type_raw) == ("option", "Stock Option")
+    (crypto,) = report(name, edited(name, r"<td>Stock</td>", "<td>Cryptocurrency</td>")).rows
+    assert (crypto.asset_type, crypto.asset_type_raw) == ("other", "Cryptocurrency")
+    assert "ticker_in_name" not in crypto.details and option.details == {"ticker_in_name": "EA"}
+
+
+# --- the agreement page -----------------------------------------------------------------------------
+@pytest.mark.parametrize("name", HOME_FIXTURES)
+def test_parse_agreement_reads_both_committed_home_pages(name: str):
+    want = golden(name)["agreement"]
+    for page in (raw(name), raw(name).decode("utf-8")):
+        agreement = parse_agreement(page)
+        assert agreement.sha256 == ACCEPTED_SHA256 == want["canonical_text_sha256"]
+        assert agreement.heading == want["heading"] and agreement.lead == want["lead"]
+        assert agreement.citation == want["citation"] and agreement.items == want["items"]
+        assert agreement.checkbox_label == want["checkbox_label"]
+    text = agreement.text()
+    assert text.startswith(
+        "Get Access\n\nYou must agree to the following to be able to search reports.\n\nTitle 1 of"
+    )
+    assert (
+        "\n1. It shall be unlawful for any person to obtain or use a report:\n   1. for any unlawful purpose;\n"
+        in text
+    )
+    assert "\n   2. for any commercial purpose, other than by news and communications media" in text
+    assert "\n   4. for use, directly or indirectly, in the solicitation of money" in text
+    assert "\n2. The Attorney General may bring a civil action against any person" in text
+    assert text.endswith(
+        "\n\n[checkbox] I understand the prohibitions on obtaining and use of financial disclosure reports."
+    )
+    assert agreement.csrf_token == "x" * 64 and agreement.csrf_token not in repr(agreement)
+
+
+def test_the_documents_print_the_agreement_exactly_as_the_page_shows_it():
+    agreement = parse_agreement(raw("home_agreement.html"))
+    for document in ("SENATE_AGREEMENT.md", "sources/senate.md"):
+        text = (DOCS / document).read_text(encoding="utf-8")
+        assert agreement.text() in text, document
+        assert ACCEPTED_SHA256 in text, document
+    assert (
+        Settings().senate_agreement_sha256 == ACCEPTED_SHA256 and Settings().senate_accept_agreement is False
+    )
+
+
+def test_the_recipe_in_the_agreement_document_reproduces_the_fingerprint():
+    """docs/SENATE_AGREEMENT.md tells the reader how to check the fingerprint by hand; do exactly that."""
+    document = (DOCS / "SENATE_AGREEMENT.md").read_text(encoding="utf-8")
+    block = re.search(r"```text\nGet Access\n\n(You must agree.*?)\n```", document, flags=re.S).group(1)
+    lines = [line.strip() for line in block.splitlines() if line.strip()]
+    parts = [re.sub(r"^(\d+\. |\[checkbox\] )", "", line) for line in lines]
+    canonical = "\n".join(parts)
+    assert hashlib.sha256(canonical.encode("utf-8")).hexdigest() == ACCEPTED_SHA256
+    assert (len(parts), len(canonical), len(canonical.encode("utf-8"))) == (9, 1000, 1001)
+    assert 'parts = [re.sub(r"^(\\d+\\. |\\[checkbox\\] )", "", line) for line in lines]' in document
+
+
+def test_the_fingerprint_ignores_whitespace_and_nothing_else():
+    page = raw("home_agreement.html").decode("utf-8")
+    assert parse_agreement(page.replace("\n", " \r\n\t ")).sha256 == ACCEPTED_SHA256
+    assert parse_agreement(page.replace("$10,000", "$50,000")).sha256 != ACCEPTED_SHA256
+    assert (
+        parse_agreement(page.replace("for any unlawful purpose;", "for any unlawful purpose,")).sha256
+        != ACCEPTED_SHA256
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["search_form_page.html", "not_found_404.html", "ptr_exchange_row.html", "data_403_csrf_failed.html"],
+)
+def test_parse_agreement_refuses_a_page_that_is_not_the_agreement_page(name: str):
+    with pytest.raises(SenateError, match="not the eFD agreement page") as caught:
+        parse_agreement(raw(name))
+    assert not isinstance(caught.value, AgreementChanged)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "replacement", "refusal"),
+    [
+        # text the fingerprint rule would not cover
+        (
+            r"(<hr>\s*<form )",
+            r"<p>By continuing you also agree to something new.</p>\1",
+            "no longer has the layout",
+        ),
+        (r"(<hr>\s*<form )", r"<ul><li>One more condition.</li></ul>\1", "text outside the layout"),
+        (r"(<hr>\s*<form )", r"One more condition, as loose text.\1", "text outside the layout"),
+        (r"<label>(.*?)</label>", r"\1", "no longer has the layout"),
+        (r"<h4>.*?</h4>", "", "no longer has the layout"),
+        # a form that would submit something else, or somewhere else
+        (
+            r'value="1" name="prohibition_agreement"',
+            'value="yes" name="prohibition_agreement"',
+            "not the form verified",
+        ),
+        (
+            r'(<input type="hidden" name="csrfmiddlewaretoken")',
+            r'<input type="hidden" name="newsletter" value="1">\1',
+            "not the form verified",
+        ),
+        (
+            r'<form action="" method="POST"',
+            '<form action="/somewhere/else/" method="POST"',
+            "not the form verified",
+        ),
+        (r'<form action="" method="POST"', '<form action="" method="GET"', "not the form verified"),
+        # text the rule does cover: it parses, with another fingerprint
+        (r'<ol class="card__list">', '<ol class="card__list"><li>A new first item.</li>', None),
+    ],
+)
+def test_text_or_fields_outside_the_verified_layout_never_pass_as_the_accepted_agreement(
+    pattern, replacement, refusal
+):
+    """Made up: what a redesigned agreement card could look like. None of it may be accepted unseen."""
+    page = edited("home_agreement.html", pattern, replacement)
+    if refusal is None:
+        changed = parse_agreement(page)
+        assert changed.sha256 != ACCEPTED_SHA256 and changed.text().count("\n1. A new first item.\n") == 1
+    else:
+        with pytest.raises(AgreementChanged, match=refusal):
+            parse_agreement(page)
+
+
+def test_no_fixture_keeps_a_form_token_value():
+    token = re.compile(rb'name="csrfmiddlewaretoken" value="([^"]*)"')
+    found = [value for path in SENATE.glob("*.html") for value in token.findall(path.read_bytes())]
+    assert len(found) == 3 and set(found) == {b"x" * 64}
+
+
+# --- telling the site's answers apart ---------------------------------------------------------------
+HTML = {"Content-Type": "text/html; charset=utf-8"}
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "body", "verdict"),
+    [
+        # captured gate answers
+        (403, HTML, raw("data_403_agreement_required.txt"), "agreement_required"),
+        (403, HTML, raw("data_403_agreement_required.txt").decode() + "\n", "agreement_required"),
+        (403, HTML, raw("data_403_csrf_failed.html"), "csrf_failed"),
+        (404, HTML, raw("not_found_404.html"), "not_found"),
+        (200, HTML, raw("home_agreement.html"), "agreement_required"),
+        (200, HTML, raw("home_agreement_gate_notice.html"), "agreement_required"),
+        # captured pages behind the agreement
+        (200, HTML, raw("search_form_page.html"), "ok"),
+        (200, HTML, raw("ptr_exchange_row.html"), "ok"),
+        (200, HTML, raw("paper_scanned_4_pages.html").decode("utf-8"), "ok"),
+        (200, {"content-type": "application/json"}, raw("search_30d_newest_first.json"), "ok"),
+        # redirects exactly as captured (empty bodies), then variants of them
+        (302, {"Location": "/search/home/"}, b"", "agreement_required"),
+        (302, {"Location": "/search/"}, b"", "unknown_report"),
+        (302, {"location": "https://efdsearch.senate.gov/search/home/"}, None, "agreement_required"),
+        (302, {"Location": "https://example.org/search/home/"}, b"", "refused"),
+        (302, {"Location": "/somewhere/else/"}, b"", "refused"),
+        (302, {}, b"", "refused"),
+        # made up: refusals were never seen, so anything unknown counts as one
+        (
+            403,
+            HTML,
+            b"<html><head><title>Access Denied</title></head><body>Reference #18.2f</body></html>",
+            "refused",
+        ),
+        (403, None, b"", "refused"),
+        (429, {"Retry-After": "60"}, b"Too Many Requests", "refused"),
+        (200, HTML, b"<html><head><title>Just a moment...</title></head><body></body></html>", "refused"),
+        (200, HTML, b"", "refused"),
+        (503, HTML, b"Service Unavailable", "refused"),
+    ],
+)
+def test_classify(status, headers, body, verdict):
+    assert classify(status, headers, body) == verdict
+
+
+# --- the client against a replay of the site --------------------------------------------------------
+def answer(status: int, body: bytes = b"", *cookies: str, **headers: str) -> httpx.Response:
+    lines = [("Content-Type", "text/html; charset=utf-8"), ("X-Request-ID", REQUEST_ID)]
+    lines += [(name.replace("_", "-"), value) for name, value in headers.items()]
+    lines += [("Set-Cookie", cookie) for cookie in cookies]
+    return httpx.Response(status, headers=lines, content=body)
+
+
+class FakeSite:
+    """The eFD gate, replayed from the captures of 2026-12-13 (docs/sources/senate.md, sections 3 to 6).
+
+    Cookie values contain the word SECRET so a test can prove that none of them is ever logged.
+    """
+
+    def __init__(self, router: respx.MockRouter) -> None:
+        self.log: list[str] = []  # "METHOD path" of every request, in order
+        self.requests: list[httpx.Request] = []
+        self.home_page = raw("home_agreement.html")
+        self.search_pages = {0: raw("search_30d_newest_first.json")}  # ``start`` -> answer
+        self.reports: dict[str, bytes] = {}  # report id -> page
+        self.sessions: set[str] = set()  # the session ids the site still honours
+        self.keeps_sessions = True
+        self.csrf = "CSRFSECRET0001"
+        self.issued = 0
+        self.canned: dict[str, object] = {}  # "METHOD path" -> factory of an answer that overrides the gate
+        router.get(senate.HOME_URL).mock(side_effect=self._home)
+        router.post(senate.HOME_URL).mock(side_effect=self._accept)
+        router.get(senate.SEARCH_URL).mock(side_effect=self._search_page)
+        router.post(senate.DATA_URL).mock(side_effect=self._data)
+        router.get(
+            url__regex=r"^https://efdsearch\.senate\.gov/search/view/(?:ptr|paper)/(?P<report_id>[^/]+)/$"
+        ).mock(side_effect=self._report)
+
+    def _seen(self, request: httpx.Request) -> tuple[dict[str, str], httpx.Response | None]:
+        key = f"{request.method} {request.url.path}"
+        self.log.append(key)
+        self.requests.append(request)
+        cookies = dict(pair.split("=", 1) for pair in request.headers.get("cookie", "").split("; ") if pair)
+        return cookies, self.canned[key]() if key in self.canned else None
+
+    def _home(self, request: httpx.Request) -> httpx.Response:
+        cookies, canned = self._seen(request)
+        if canned is not None:
+            return canned
+        page, set_cookies = (
+            self.home_page,
+            [
+                f"csrftoken={self.csrf}; Max-Age=31449600; Path=/; SameSite=Lax; Secure",
+                "bm_s=BMSECRET; Domain=.senate.gov; Path=/; Max-Age=2678400; Secure; HttpOnly",
+            ],
+        )
+        if "messages" in cookies:  # the notice of a bounced request is shown once, then its cookie is deleted
+            page = raw("home_agreement_gate_notice.html")
+            set_cookies.append('messages=""; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/')
+        return answer(200, page, *set_cookies)
+
+    @staticmethod
+    def _bounce() -> httpx.Response:
+        """What a page request without the agreement gets: 302 to the agreement page and a notice cookie."""
+        return answer(
+            302, b"", "messages=NOTICE; HttpOnly; Path=/; SameSite=Strict; Secure", Location="/search/home/"
+        )
+
+    def _accept(self, request: httpx.Request) -> httpx.Response:
+        cookies, canned = self._seen(request)
+        if canned is not None:
+            return canned
+        form = dict(parse_qsl(request.content.decode(), keep_blank_values=True))
+        as_verified = (
+            form == {"prohibition_agreement": "1", "csrfmiddlewaretoken": "x" * 64}
+            and request.headers.get("referer") == senate.HOME_URL
+            and cookies.get("csrftoken") == self.csrf
+        )
+        if not as_verified:
+            return answer(403, raw("data_403_csrf_failed.html"))
+        self.issued += 1
+        session = f"SESSIONSECRET{self.issued:04d}"
+        if self.keeps_sessions:
+            self.sessions.add(session)
+        return answer(
+            302, b"", f"sessionid={session}; HttpOnly; Path=/; SameSite=Strict; Secure", Location="/search/"
+        )
+
+    def _search_page(self, request: httpx.Request) -> httpx.Response:
+        cookies, canned = self._seen(request)
+        if canned is not None:
+            return canned
+        if cookies.get("sessionid") not in self.sessions:
+            return self._bounce()
+        return answer(
+            200,
+            raw("search_form_page.html"),
+            f"csrftoken={self.csrf}; Max-Age=31449600; Path=/; SameSite=Lax; Secure",
+        )
+
+    def _data(self, request: httpx.Request) -> httpx.Response:
+        cookies, canned = self._seen(request)
+        if canned is not None:
+            return canned
+        csrf_passes = (
+            request.headers.get("referer", "").startswith("https://efdsearch.senate.gov/")
+            and cookies.get("csrftoken") == self.csrf
+            and request.headers.get("x-csrftoken") == self.csrf
+        )
+        if not csrf_passes:
+            return answer(403, raw("data_403_csrf_failed.html"))
+        if cookies.get("sessionid") not in self.sessions:
+            return answer(403, raw("data_403_agreement_required.txt"), Connection="close")
+        form = dict(parse_qsl(request.content.decode(), keep_blank_values=True))
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/json", "X-Request-ID": REQUEST_ID},
+            content=self.search_pages[int(form["start"])],
+        )
+
+    def _report(self, request: httpx.Request, report_id: str) -> httpx.Response:
+        cookies, canned = self._seen(request)
+        if canned is not None:
+            return canned
+        if cookies.get("sessionid") not in self.sessions:
+            return self._bounce()
+        if report_id not in self.reports:
+            return answer(302, b"", Location="/search/")
+        return answer(200, self.reports[report_id])
+
+    def form(self, index: int) -> dict[str, str]:
+        return dict(parse_qsl(self.requests[index].content.decode(), keep_blank_values=True))
+
+    def cookies(self, index: int) -> dict[str, str]:
+        header = self.requests[index].headers.get("cookie", "")
+        return dict(pair.split("=", 1) for pair in header.split("; ") if pair)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = NOW
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+@pytest.fixture
+def site():
+    with respx.mock(assert_all_called=False) as router:
+        yield FakeSite(router)
+
+
+@pytest.fixture
+def opted_in(settings: Settings) -> Settings:
+    settings.senate_accept_agreement = True
+    return settings
+
+
+def drive(settings: Settings, store: Store | None, scenario, *, clock=None, sleep=no_sleep):
+    """Run ``scenario(client, http)`` with a fresh HTTP layer and client on one event loop."""
+
+    async def go():
+        async with Http(settings, store, sleep=sleep) as http:
+            return await scenario(SenateEFD(http, settings, store, now=clock or Clock()), http)
+
+    return run(go())
+
+
+HANDSHAKE = ["GET /search/home/", "POST /search/home/"]
+SEARCH = "POST /search/report/data/"
+
+
+def test_the_feed_is_off_by_default_and_sends_nothing(site: FakeSite, settings: Settings, store: Store):
+    async def scenario(client: SenateEFD, http: Http):
+        assert client.source == SRC_SENATE
+        on, why = client.enabled()
+        assert on is False
+        assert "SENATE_EFD_ACCEPT_AGREEMENT=true" in why and "`insiderdesk senate-agreement`" in why
+        for call in (
+            client.discover(SINCE),
+            client.fetch(ref_for("ptr_exchange_row.html")),
+            client.accept_agreement(),
+        ):
+            with pytest.raises(AgreementRequired, match="SENATE_EFD_ACCEPT_AGREEMENT"):
+                await call
+
+    drive(settings, store, scenario)
+    assert site.log == []
+    assert store.kv_get(senate.KV_SESSION) is None and store.kv_get(senate.KV_ACCEPTED) is None
+
+
+def test_reading_the_agreement_works_while_the_feed_is_off_and_submits_nothing(
+    site: FakeSite, settings: Settings, store: Store
+):
+    async def scenario(client: SenateEFD, http: Http):
+        return await client.agreement()
+
+    agreement = drive(settings, store, scenario)
+    assert agreement.sha256 == ACCEPTED_SHA256 and agreement.text().startswith("Get Access")
+    assert site.log == ["GET /search/home/"]
+    assert "referer" not in site.requests[0].headers and "cookie" not in site.requests[0].headers
+    assert store.kv_get(senate.KV_CHANGED) is None and store.kv_get(senate.KV_ACCEPTED) is None
+
+
+def test_first_discover_does_the_handshake_then_the_search_as_verified(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    async def scenario(client: SenateEFD, http: Http):
+        assert client.enabled() == (True, "")
+        return await client.discover(SINCE), http.blocked_for(senate.DATA_URL)
+
+    refs, blocked = drive(opted_in, store, scenario)
+    assert site.log == [*HANDSHAKE, SEARCH]  # no fourth request: the 302 after the form was not followed
+    home, accept, search = site.requests
+    assert all(request.headers["user-agent"] == opted_in.user_agent for request in site.requests)
+
+    assert "referer" not in home.headers and "cookie" not in home.headers
+
+    assert site.form(1) == {"prohibition_agreement": "1", "csrfmiddlewaretoken": "x" * 64}
+    assert accept.headers["referer"] == "https://efdsearch.senate.gov/search/home/"
+    assert accept.headers["content-type"] == "application/x-www-form-urlencoded"
+    assert "x-csrftoken" not in accept.headers and "x-requested-with" not in accept.headers
+    assert site.cookies(1) == {"csrftoken": "CSRFSECRET0001", "bm_s": "BMSECRET"}
+
+    assert search.headers["referer"] == "https://efdsearch.senate.gov/search/"
+    assert search.headers["x-csrftoken"] == "CSRFSECRET0001"
+    assert search.headers["x-requested-with"] == "XMLHttpRequest"
+    assert site.cookies(2) == {
+        "csrftoken": "CSRFSECRET0001",
+        "bm_s": "BMSECRET",
+        "sessionid": "SESSIONSECRET0001",
+    }
+    assert site.form(2) == {
+        "start": "0",
+        "length": "100",
+        "report_types": "[11]",
+        "filer_types": "[]",
+        "submitted_start_date": "11/13/2026 00:00:00",
+        "submitted_end_date": "",
+        "candidate_state": "",
+        "senator_state": "",
+        "office_id": "",
+        "first_name": "",
+        "last_name": "",
+        "order[0][column]": "4",
+        "order[0][dir]": "desc",
+    }
+
+    assert [dataclasses.asdict(ref) for ref in refs] == golden("search_30d_newest_first.json")["refs"]
+    assert refs[0].filing_date == "2026-12-09" and refs[0].filing_date >= refs[-1].filing_date  # newest first
+    assert store.kv_get(senate.KV_ACCEPTED) == {"accepted_at": iso(NOW), "sha256": ACCEPTED_SHA256}
+    assert blocked == 0
+
+
+def test_the_form_is_not_submitted_when_the_site_shows_another_text(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    """Made up: the captured page with the penalty changed, i.e. an agreement the operator has not read."""
+    site.home_page = site.home_page.replace(b"$10,000", b"$50,000")
+    new_sha256 = parse_agreement(site.home_page).sha256
+    assert new_sha256 != ACCEPTED_SHA256
+
+    async def scenario(client: SenateEFD, http: Http):
+        with pytest.raises(AgreementChanged, match="insiderdesk senate-agreement"):
+            await client.discover(SINCE)
+        assert site.log == ["GET /search/home/"]  # read, compared, not submitted
+        on, why = client.enabled()
+        assert on is False and f"SENATE_EFD_AGREEMENT_SHA256={new_sha256}" in why
+        assert "changed" in why and "`insiderdesk senate-agreement`" in why
+        for call in (
+            client.discover(SINCE),
+            client.fetch(ref_for("ptr_exchange_row.html")),
+            client.accept_agreement(),
+        ):
+            with pytest.raises(AgreementChanged):
+                await call
+        assert site.log == ["GET /search/home/"]  # and nothing more is sent while the record stands
+
+    drive(opted_in, store, scenario)
+    assert store.kv_get(senate.KV_CHANGED) == {
+        "sha256": new_sha256,
+        "seen_at": iso(NOW),
+        "accepted_sha256": ACCEPTED_SHA256,
+    }
+    assert store.kv_get(senate.KV_ACCEPTED) is None and store.kv_get(senate.KV_SESSION) is None
+
+    # A new process sees the record too. Once the operator has read the new text and set its fingerprint,
+    # the feed works again and the record is cleared.
+    async def later(client: SenateEFD, http: Http):
+        assert client.enabled()[0] is False
+        opted_in.senate_agreement_sha256 = new_sha256
+        assert client.enabled() == (True, "")
+        return await client.discover(SINCE)
+
+    assert len(drive(opted_in, store, later)) == 11
+    assert site.log == ["GET /search/home/", *HANDSHAKE, SEARCH]
+    assert store.kv_get(senate.KV_CHANGED) is None
+    assert store.kv_get(senate.KV_ACCEPTED)["sha256"] == new_sha256
+
+
+def test_an_agreement_page_with_a_new_layout_switches_the_feed_off(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    """Made up: a paragraph added to the card. The fingerprint rule would not cover it, so nothing is accepted."""
+    site.home_page = edited(
+        "home_agreement.html", r"(<hr>\s*<form )", r"<p>One more condition.</p>\1"
+    ).encode()
+
+    async def scenario(client: SenateEFD, http: Http):
+        with pytest.raises(AgreementChanged, match="layout"):
+            await client.discover(SINCE)
+        return client.enabled()
+
+    on, why = drive(opted_in, store, scenario)
+    assert site.log == ["GET /search/home/"]
+    assert on is False and "layout" in why and "`insiderdesk senate-agreement`" in why
+    assert store.kv_get(senate.KV_CHANGED)["sha256"] is None
+
+
+def test_a_lapsed_session_costs_exactly_one_new_handshake_and_one_retry(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    site.reports["5ecc9b5c-07c1-4ec1-bd4a-2db759eff299"] = raw("ptr_exchange_row.html")
+
+    async def scenario(client: SenateEFD, http: Http):
+        first = await client.discover(SINCE)
+        site.sessions.clear()  # the site forgets the session, as it does when one lapses
+        site.log.clear()
+        second = await client.discover(SINCE)
+        search_log = list(site.log)
+        search_cookies = [site.cookies(index).get("sessionid") for index in range(-4, 0)]
+        site.sessions.clear()
+        site.log.clear()
+        fetched = await client.fetch(ref_for("ptr_exchange_row.html"))
+        return (
+            first,
+            second,
+            search_log,
+            search_cookies,
+            fetched,
+            http.blocked_for(senate.HOST),
+            http.stats[senate.HOST].blocked_until,
+        )
+
+    first, second, search_log, search_cookies, fetched, blocked, blocked_until = drive(
+        opted_in, store, scenario
+    )
+    assert search_log == [SEARCH, *HANDSHAKE, SEARCH]  # the 53-byte 403, one handshake, one retry
+    # The rejected session is not shown to the home page: the handshake runs the way a new visitor's does.
+    assert search_cookies == ["SESSIONSECRET0001", None, None, "SESSIONSECRET0002"]
+    assert second == first and len(second) == 11
+    view = "GET /search/view/ptr/5ecc9b5c-07c1-4ec1-bd4a-2db759eff299/"
+    assert site.log == [view, *HANDSHAKE, view]  # the 302 to the agreement page was not followed either
+    # The bounce left its one-shot notice, so this handshake read the agreement off the page with the notice.
+    assert [("messages" in site.cookies(index)) for index in range(-4, 0)] == [False, True, False, False]
+    assert dataclasses.asdict(fetched)["rows"] == golden("ptr_exchange_row.html")["report"]["rows"]
+    # The two 403s were answers of the application, not refusals: the HTTP layer keeps no cool-down for them.
+    assert blocked == 0 and blocked_until == 0
+    assert site.issued == 3 and store.kv_get(senate.KV_PAUSED) is None
+
+
+def test_an_agreement_that_does_not_stick_is_submitted_once_and_then_the_feed_pauses(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    """Made up: the site accepts the form but keeps asking for it. The form must not be sent in a loop."""
+    site.keeps_sessions = False
+    clock = Clock()
+
+    async def scenario(client: SenateEFD, http: Http):
+        with pytest.raises(AgreementRequired, match="right after it had been accepted"):
+            await client.discover(SINCE)
+        assert site.log == [*HANDSHAKE, SEARCH]
+        on, why = client.enabled()
+        assert on is False and "paused until 2026-12-14T05:00:00Z" in why
+        with pytest.raises(SenateRefused):
+            await client.discover(SINCE)
+        assert site.log == [*HANDSHAKE, SEARCH]
+        clock.now = NOW + timedelta(hours=24, seconds=1)
+        return client.enabled()
+
+    assert drive(opted_in, store, scenario, clock=clock) == (True, "")
+
+
+def test_paging_reads_every_row_and_keeps_one_ref_per_report(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    site.search_pages = {0: raw("search_12mo_page1.json"), 100: raw("search_12mo_page2.json")}
+
+    async def scenario(client: SenateEFD, http: Http):
+        return await client.discover(date(2025, 12, 13))
+
+    refs = drive(opted_in, store, scenario)
+    assert site.log == [*HANDSHAKE, SEARCH, SEARCH]
+    assert [site.form(2)["start"], site.form(3)["start"]] == ["0", "100"]
+    assert site.form(3)["submitted_start_date"] == "12/13/2025 00:00:00"
+    wanted = golden("search_12mo_page1.json")["refs"] + golden("search_12mo_page2.json")["refs"]
+    assert [dataclasses.asdict(ref) for ref in refs] == wanted
+    assert len({ref.report_id for ref in refs}) == 156
+    assert sum(ref.paper for ref in refs) == 10 and sum(1 for ref in refs if ref.amendment) == 17
+
+
+def test_a_row_that_shows_up_on_two_pages_is_returned_once(site: FakeSite, opted_in: Settings, store: Store):
+    """Made up from the captures: a filing arrives between two requests, so page 2 repeats the last row of page 1."""
+    first, second = json.loads(raw("search_12mo_page1.json")), json.loads(raw("search_12mo_page2.json"))
+    second["data"] = [first["data"][-1], *second["data"][:-1]]
+    site.search_pages = {0: raw("search_12mo_page1.json"), 100: json.dumps(second).encode()}
+
+    async def scenario(client: SenateEFD, http: Http):
+        return await client.discover(date(2025, 12, 13))
+
+    refs = drive(opted_in, store, scenario)
+    ids = [ref.report_id for ref in refs]
+    assert len(ids) == len(set(ids)) == 155
+    assert ids[:100] == [ref["report_id"] for ref in golden("search_12mo_page1.json")["refs"]]
+
+
+def test_an_ignored_date_filter_is_noticed_instead_of_trusted(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    """The captured answer to a date the site could not read: recordsTotal 2442, rows older than asked for."""
+    site.search_pages = {0: raw("search_bad_date_filter_ignored.json")}
+
+    async def scenario(client: SenateEFD, http: Http):
+        with pytest.raises(SenateError, match="date filter was not applied") as caught:
+            await client.discover(date(2026, 12, 8))  # rows: 12/09, 12/07 (one day early: tolerated), 12/04
+        return caught.value
+
+    error = drive(opted_in, store, scenario)
+    assert "79f071aa-f042-4d52-b525-8ebc5808d09c" in str(error) and "2026-12-04" in str(error)
+    assert not isinstance(error, SenateRefused | AgreementRequired)
+    assert site.log == [*HANDSHAKE, SEARCH]  # it stopped at the first page instead of reading 2,442 rows
+    assert store.kv_get(senate.KV_PAUSED) is None
+
+
+def test_a_search_that_never_ends_stops_at_the_page_cap(site: FakeSite, opted_in: Settings, store: Store):
+    """Made up: every page claims 2,442 rows and no row is old enough to give the ignored filter away."""
+    endless = raw("search_bad_date_filter_ignored.json")
+    site.search_pages = {start: endless for start in range(0, 3 * senate.MAX_PAGES, 3)}
+
+    async def scenario(client: SenateEFD, http: Http):
+        with pytest.raises(SenateError, match="did not end within 30 pages"):
+            await client.discover(date(2026, 12, 1))
+
+    drive(opted_in, store, scenario)
+    assert site.log.count(SEARCH) == senate.MAX_PAGES == 30
+
+
+def test_an_empty_search_answer_is_an_empty_list(site: FakeSite, opted_in: Settings, store: Store):
+    site.search_pages = {0: raw("search_empty_result.json")}
+
+    async def scenario(client: SenateEFD, http: Http):
+        return await client.discover(date(2026, 12, 12))
+
+    assert drive(opted_in, store, scenario) == []
+    assert site.log == [*HANDSHAKE, SEARCH]
+
+
+@pytest.mark.parametrize(
+    ("canned", "status"),
+    [
+        (
+            lambda: answer(
+                403, b"<html><head><title>Access Denied</title></head><body>Reference #18.2f</body></html>"
+            ),
+            403,
+        ),
+        (lambda: answer(429, b"Too Many Requests", Retry_After="1"), 429),
+        (lambda: answer(200, b"<html><head><title>Just a moment...</title></head><body></body></html>"), 200),
+    ],
+)
+def test_a_refusal_by_the_edge_stops_the_feed_without_a_retry(
+    site: FakeSite, opted_in: Settings, store: Store, canned, status: int
+):
+    """Made up: no refusal was ever seen. An unknown 403, a 429 and a challenge page all count as one."""
+    clock = Clock()
+
+    async def scenario(client: SenateEFD, http: Http):
+        await client.discover(SINCE)
+        site.log.clear()
+        site.canned[SEARCH] = canned
+        with pytest.raises(SenateRefused) as caught:
+            await client.discover(SINCE)
+        assert site.log == [SEARCH]  # one request: not retried, and the agreement was not submitted again
+        on, why = client.enabled()
+        assert on is False and "paused until 2026-12-14T05:00:00Z" in why and REQUEST_ID in why
+        with pytest.raises(SenateRefused) as again:
+            await client.fetch(ref_for("ptr_exchange_row.html"))
+        with pytest.raises(SenateRefused):
+            await client.accept_agreement()
+        assert site.log == [SEARCH]  # nothing is sent during the pause
+        clock.now = NOW + timedelta(hours=23, minutes=59)
+        assert client.enabled()[0] is False
+        clock.now = NOW + timedelta(hours=24, minutes=1)
+        assert client.enabled() == (True, "")
+        return caught.value, again.value, http.blocked_for(senate.DATA_URL)
+
+    first, again, blocked = drive(opted_in, store, scenario, clock=clock)
+    assert (first.status, first.request_id) == (status, REQUEST_ID)
+    assert (again.status, again.request_id) == (status, REQUEST_ID)
+    assert store.kv_get(senate.KV_PAUSED)["until"] == "2026-12-14T05:00:00Z"
+    assert blocked == 0  # the pause is this source's own record; the shared HTTP layer is left alone
+
+
+def test_a_refusal_before_any_session_exists_accepts_nothing(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    site.canned["GET /search/home/"] = lambda: answer(403, b"<html><title>Access Denied</title></html>")
+
+    async def scenario(client: SenateEFD, http: Http):
+        with pytest.raises(SenateRefused):
+            await client.discover(SINCE)
+
+    drive(opted_in, store, scenario)
+    assert site.log == ["GET /search/home/"]
+    assert store.kv_get(senate.KV_ACCEPTED) is None and store.kv_get(senate.KV_SESSION) is None
+
+
+def test_reading_the_agreement_by_hand_lifts_a_pause(site: FakeSite, opted_in: Settings, store: Store):
+    async def scenario(client: SenateEFD, http: Http):
+        await client.discover(SINCE)
+        site.canned[SEARCH] = lambda: answer(429)
+        with pytest.raises(SenateRefused):
+            await client.discover(SINCE)
+        del site.canned[SEARCH]
+        assert client.enabled()[0] is False
+        await client.agreement()  # what `insiderdesk senate-agreement` does
+        assert client.enabled() == (True, "")
+        return await client.discover(SINCE)
+
+    assert len(drive(opted_in, store, scenario)) == 11
+    assert store.kv_get(senate.KV_PAUSED) is None
+
+
+def test_the_session_is_stored_and_a_new_client_needs_no_second_handshake(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    async def scenario(client: SenateEFD, http: Http):
+        return await client.discover(SINCE)
+
+    first = drive(opted_in, store, scenario)
+    assert site.log == [*HANDSHAKE, SEARCH]
+    stored = store.kv_get(senate.KV_SESSION)
+    assert stored["saved_at"] == iso(NOW)
+    assert {cookie["name"]: cookie["domain"] for cookie in stored["cookies"]} == {
+        "csrftoken": "efdsearch.senate.gov",
+        "sessionid": "efdsearch.senate.gov",
+        "bm_s": ".senate.gov",
+    }
+
+    site.log.clear()
+    second = drive(
+        opted_in, store, scenario
+    )  # a new HTTP layer with an empty jar, a new client, the same store
+    assert site.log == [SEARCH]
+    assert second == first
+    assert site.cookies(-1) == {
+        "csrftoken": "CSRFSECRET0001",
+        "sessionid": "SESSIONSECRET0001",
+        "bm_s": "BMSECRET",
+    }
+    assert site.requests[-1].headers["x-csrftoken"] == "CSRFSECRET0001"
+    assert site.issued == 1
+
+    site.log.clear()
+    assert drive(opted_in, None, scenario) == first  # without a store nothing is remembered: handshake again
+    assert site.log == [*HANDSHAKE, SEARCH]
+
+
+def test_a_stored_session_from_another_format_or_host_is_ignored(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    store.kv_set(
+        senate.KV_SESSION,
+        {
+            "cookies": [
+                {"name": "sessionid", "value": "ELSEWHERE", "domain": "example.org", "path": "/"},
+                {
+                    "name": "sessionid",
+                    "value": "OLD",
+                    "domain": "efdsearch.senate.gov",
+                    "path": "/",
+                    "expires": 1,
+                },
+                "garbage",
+            ]
+        },
+    )
+
+    async def scenario(client: SenateEFD, http: Http):
+        return await client.discover(SINCE)
+
+    assert len(drive(opted_in, store, scenario)) == 11
+    assert site.log == [*HANDSHAKE, SEARCH] and "cookie" not in site.requests[0].headers
+
+
+def test_fetch_returns_the_parsed_report_and_names_an_unknown_id(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    site.reports = {
+        "5ecc9b5c-07c1-4ec1-bd4a-2db759eff299": raw("ptr_exchange_row.html"),
+        "ec20cd93-6702-4a29-b3a6-983f4b17f365": raw("paper_scanned_4_pages.html"),
+    }
+    missing = dataclasses.replace(
+        ref_for("ptr_exchange_row.html"),
+        report_id="00000000-0000-0000-0000-000000000000",
+        url="https://efdsearch.senate.gov/search/view/ptr/00000000-0000-0000-0000-000000000000/",
+    )
+
+    async def scenario(client: SenateEFD, http: Http):
+        electronic = await client.fetch(ref_for("ptr_exchange_row.html"))
+        scanned = await client.fetch(ref_for("paper_scanned_4_pages.html"))
+        site.log.clear()
+        with pytest.raises(SenateNotFound, match="no such report"):
+            await client.fetch(missing)  # answered 302 to /search/, as captured for an id that does not exist
+        assert site.log == ["GET /search/view/ptr/00000000-0000-0000-0000-000000000000/"]
+        site.canned[site.log[0]] = lambda: answer(404, raw("not_found_404.html"))
+        with pytest.raises(SenateNotFound):
+            await client.fetch(missing)
+        return electronic, scanned, client.enabled()
+
+    electronic, scanned, enabled = drive(opted_in, store, scenario)
+    for name, got in (("ptr_exchange_row.html", electronic), ("paper_scanned_4_pages.html", scanned)):
+        as_dict = dataclasses.asdict(got)
+        assert as_dict.pop("ref") == golden(name)["ref"] and as_dict == golden(name)["report"]
+    assert site.requests[2].headers["referer"] == "https://efdsearch.senate.gov/search/"
+    assert "x-csrftoken" not in site.requests[2].headers
+    assert enabled == (True, "")  # a missing report is not a refusal
+    assert (
+        site.issued == 1 and store.kv_get(senate.KV_PAUSED) is None
+    )  # and no reason to ask for a new session
+
+
+def test_fetch_refuses_urls_that_are_not_report_pages_and_pages_that_are_not_the_report(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    ref = ref_for("ptr_exchange_row.html")
+    site.reports[ref.report_id] = raw("search_form_page.html")  # made up: a 200 that is some other eFD page
+
+    async def scenario(client: SenateEFD, http: Http):
+        for url in (
+            "https://example.org/search/view/ptr/5ecc9b5c-07c1-4ec1-bd4a-2db759eff299/",
+            "http://efdsearch.senate.gov/search/view/ptr/5ecc9b5c-07c1-4ec1-bd4a-2db759eff299/",
+            "https://efdsearch.senate.gov/search/home/",
+        ):
+            with pytest.raises(SenateError, match="not an eFD report page"):
+                await client.fetch(dataclasses.replace(ref, url=url))
+        assert site.log == []
+        with pytest.raises(SenateError, match="not an electronic PTR page"):
+            await client.fetch(ref)
+
+    drive(opted_in, store, scenario)
+
+
+def test_a_csrf_failure_reloads_the_search_page_once_and_retries_once(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    """Made up: the site stops accepting the CSRF cookie it issued. The failure page itself is a capture."""
+
+    async def scenario(client: SenateEFD, http: Http):
+        await client.discover(SINCE)
+        site.log.clear()
+        site.csrf = "CSRFSECRET0002"  # the search page sets it, as it was seen to do for an agreed session
+        refs = await client.discover(SINCE)
+        recovered = list(site.log)
+        reload = site.requests[-2]
+        assert "referer" not in reload.headers and "x-csrftoken" not in reload.headers
+        assert site.requests[-1].headers["x-csrftoken"] == "CSRFSECRET0002"
+        assert {c["name"]: c["value"] for c in store.kv_get(senate.KV_SESSION)["cookies"]}[
+            "csrftoken"
+        ] == "CSRFSECRET0002"
+
+        site.log.clear()
+        site.canned[SEARCH] = lambda: answer(403, raw("data_403_csrf_failed.html"))
+        with pytest.raises(SenateError, match="did not accept a CSRF token") as caught:
+            await client.discover(SINCE)
+        return refs, recovered, caught.value, client.enabled(), http.blocked_for(senate.DATA_URL)
+
+    refs, recovered, error, enabled, blocked = drive(opted_in, store, scenario)
+    assert len(refs) == 11 and recovered == [SEARCH, "GET /search/", SEARCH]
+    assert site.log == [SEARCH, "GET /search/", SEARCH]  # one reload, one retry, then it gives up
+    assert not isinstance(error, SenateRefused | AgreementRequired)
+    assert enabled == (True, "") and blocked == 0 and site.issued == 1
+    assert store.kv_get(senate.KV_SESSION) is None  # the next poll starts with a fresh handshake
+
+
+def test_a_csrf_failure_with_a_lapsed_session_ends_in_one_handshake(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    """Made up: both cookies stopped working. The search page redirects to the agreement, so the handshake runs."""
+
+    async def scenario(client: SenateEFD, http: Http):
+        await client.discover(SINCE)
+        site.log.clear()
+        site.csrf = "CSRFSECRET0002"
+        site.sessions.clear()
+        return await client.discover(SINCE)
+
+    assert len(drive(opted_in, store, scenario)) == 11
+    assert site.log == [SEARCH, "GET /search/", *HANDSHAKE, SEARCH]
+    assert site.cookies(-1) == {
+        "csrftoken": "CSRFSECRET0002",
+        "bm_s": "BMSECRET",
+        "sessionid": "SESSIONSECRET0002",
+    }
+
+
+def test_a_stored_session_without_the_csrf_cookie_gets_one_from_the_search_page(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    async def scenario(client: SenateEFD, http: Http):
+        return await client.discover(SINCE)
+
+    drive(opted_in, store, scenario)
+    saved = store.kv_get(senate.KV_SESSION)
+    saved["cookies"] = [cookie for cookie in saved["cookies"] if cookie["name"] != "csrftoken"]
+    store.kv_set(senate.KV_SESSION, saved)
+    site.log.clear()
+
+    assert len(drive(opted_in, store, scenario)) == 11
+    assert site.log == ["GET /search/", SEARCH] and site.issued == 1
+
+
+def test_discover_takes_a_datetime_for_a_date(site: FakeSite, opted_in: Settings, store: Store):
+    async def scenario(client: SenateEFD, http: Http):
+        return await client.discover(datetime(2026, 11, 13, 17, 30, tzinfo=timezone.utc))
+
+    assert len(drive(opted_in, store, scenario)) == 11
+    assert site.form(2)["submitted_start_date"] == "11/13/2026 00:00:00"
+
+
+def test_a_form_that_is_not_accepted_as_verified_is_not_submitted_again(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    """Made up: the site answers the form with the agreement page again instead of the 302 to /search/."""
+    site.canned["POST /search/home/"] = lambda: answer(200, site.home_page)
+
+    async def scenario(client: SenateEFD, http: Http):
+        with pytest.raises(SenateError, match="did not accept the agreement form") as caught:
+            await client.discover(SINCE)
+        with pytest.raises(SenateRefused):
+            await client.discover(SINCE)
+        return caught.value, client.enabled()
+
+    error, (on, why) = drive(opted_in, store, scenario)
+    assert site.log == HANDSHAKE
+    assert not isinstance(error, SenateRefused) and on is False and "paused until" in why
+    assert store.kv_get(senate.KV_ACCEPTED) is None and store.kv_get(senate.KV_SESSION) is None
+
+
+def test_a_search_answer_that_is_not_json_is_not_parsed(site: FakeSite, opted_in: Settings, store: Store):
+    """Made up: the data endpoint answers 200 with an eFD page instead of JSON."""
+    site.canned[SEARCH] = lambda: answer(200, raw("search_form_page.html"))
+
+    async def scenario(client: SenateEFD, http: Http):
+        with pytest.raises(SenateError, match="without JSON"):
+            await client.discover(SINCE)
+
+    drive(opted_in, store, scenario)
+    assert site.log == [*HANDSHAKE, SEARCH]
+
+
+def test_the_home_page_of_an_agreed_session_may_redirect_and_the_text_is_still_read(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    """Made up: what the home page answers to an agreed session was not observed. If it redirects, the text is
+    read as a new visitor would see it, and the stored session is left alone."""
+
+    async def scenario(client: SenateEFD, http: Http):
+        await client.discover(SINCE)
+        site.log.clear()
+        answers = iter([answer(302, b"", Location="/search/")])
+        site.canned["GET /search/home/"] = lambda: next(answers, None)
+        return await client.agreement()
+
+    agreement = drive(opted_in, store, scenario)
+    assert agreement.sha256 == ACCEPTED_SHA256
+    assert site.log == ["GET /search/home/", "GET /search/home/"]
+    assert "sessionid" in site.cookies(-2) and "sessionid" not in site.cookies(-1)
+    assert {cookie["name"] for cookie in store.kv_get(senate.KV_SESSION)["cookies"]} >= {
+        "sessionid",
+        "csrftoken",
+    }
+
+
+def test_two_calls_at_once_share_one_handshake(site: FakeSite, opted_in: Settings, store: Store):
+    site.reports = {
+        "5ecc9b5c-07c1-4ec1-bd4a-2db759eff299": raw("ptr_exchange_row.html"),
+        "ec20cd93-6702-4a29-b3a6-983f4b17f365": raw("paper_scanned_4_pages.html"),
+    }
+
+    async def yielding_sleep(_seconds: float) -> None:
+        await asyncio.sleep(0)  # lets the other call run while this one waits for its pacing slot
+
+    async def scenario(client: SenateEFD, http: Http):
+        return await asyncio.gather(
+            client.fetch(ref_for("ptr_exchange_row.html")),
+            client.fetch(ref_for("paper_scanned_4_pages.html")),
+            client.discover(SINCE),
+        )
+
+    electronic, scanned, refs = drive(opted_in, store, scenario, sleep=yielding_sleep)
+    assert len(electronic.rows) == 1 and scanned.paper and len(refs) == 11
+    assert site.log.count("GET /search/home/") == 1 and site.log.count("POST /search/home/") == 1
+    assert site.issued == 1 and len(site.log) == 5
+
+
+def test_cookie_and_token_values_never_reach_the_log_or_an_error_message(
+    site: FakeSite, opted_in: Settings, store: Store, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.DEBUG)
+    messages: list[str] = []
+
+    async def scenario(client: SenateEFD, http: Http):
+        await client.discover(SINCE)
+        site.sessions.clear()
+        await client.discover(SINCE)
+        messages.append(repr(await client.agreement()))
+        site.csrf = "CSRFSECRET0002"
+        await client.discover(SINCE)
+        for canned in (
+            lambda: answer(403, raw("data_403_csrf_failed.html")),
+            lambda: answer(403, b"<title>Access Denied</title> sessionid=SESSIONSECRET0002"),
+        ):
+            site.canned[SEARCH] = canned
+            with pytest.raises(SenateError) as caught:
+                await client.discover(SINCE)
+            messages.append(str(caught.value))
+        messages.append(client.enabled()[1])
+
+    drive(opted_in, store, scenario)
+    assert any(record.name == "insiderdesk.sources.senate" for record in caplog.records)
+    for text in (caplog.text, *messages):
+        assert "SECRET" not in text and "x" * 64 not in text
+
+
+# --- the real site ----------------------------------------------------------------------------------
+LIVE_OPT_IN = os.environ.get("SENATE_EFD_ACCEPT_AGREEMENT", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+    "y",
+}
+
+
+@pytest.mark.live
+@pytest.mark.skipif(
+    not LIVE_OPT_IN,
+    reason="needs SENATE_EFD_ACCEPT_AGREEMENT=true in the environment: the operator's own acceptance of the eFD agreement",
+)
+def test_live_search_and_one_report(tmp_path: Path):
+    """Against efdsearch.senate.gov itself: a handful of requests, only with the operator's opt-in."""
+    settings = Settings.load(dict(os.environ), use_files=False)
+    settings.db_path = tmp_path / "live.db"
+    store = Store(settings.db_path)
+
+    async def go():
+        async with Http(settings, store) as http:
+            client = SenateEFD(http, settings, store)
+            refs = await client.discover((datetime.now(timezone.utc) - timedelta(days=30)).date())
+            electronic = next((ref for ref in refs if not ref.paper), None)
+            return refs, await client.fetch(electronic) if electronic else None
+
+    try:
+        refs, fetched = run(go())
+    finally:
+        store.close()
+    assert all(ref.source == SRC_SENATE and ref.filing_date for ref in refs)
+    assert len({ref.report_id for ref in refs}) == len(refs)
+    if fetched is not None:
+        assert fetched.filed_precision == "minute" and fetched.filed_at
+        assert fetched.extra["stated_total"] == len(fetched.rows)
+        assert fetched.warnings == []

@@ -1,0 +1,34 @@
+{
+  "doc_id": "9116421",
+  "source": {
+    "pdf": "ptr_paper/9116421.pdf",
+    "url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/9116421.pdf",
+    "index_year": 2026,
+    "index_filing_type": "P",
+    "index_filing_date": "2026-12-03",
+    "index_state_dst": "KY05"
+  },
+  "page_count": 1,
+  "has_text_layer": false,
+  "fonts": [],
+  "pdfplumber_extract_text_per_page": [
+    ""
+  ],
+  "pdftotext_layout_output": "\f",
+  "page_images": [
+    {
+      "page": 1,
+      "width_px": 2200,
+      "height_px": 1696,
+      "bits_per_component": 1,
+      "encoding": "ccitt",
+      "ppi": 200
+    }
+  ],
+  "page_size_pt": [
+    792,
+    610.56
+  ],
+  "expected_parse_status": "needs_ocr",
+  "transactions": null
+}

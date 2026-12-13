@@ -1,0 +1,46 @@
+{
+  "doc_id": "20034452",
+  "source": {
+    "pdf": "ptr/20034452.pdf",
+    "url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20034452.pdf",
+    "index_year": 2026,
+    "index_filing_type": "P",
+    "index_filing_date": "2026-05-15",
+    "index_state_dst": "TN09"
+  },
+  "page_count": 1,
+  "filer": {
+    "name": "Hon. Steve Cohen",
+    "status": "Member",
+    "state_district": "TN09"
+  },
+  "signed_name": "Hon. Steve Cohen",
+  "signed_date": "2026-05-15",
+  "ipo": false,
+  "document_comments": null,
+  "transactions": [
+    {
+      "n": 1,
+      "transaction_id": "2000154444",
+      "owner": null,
+      "asset_raw": "SONY FINL GROUP INC U/ADR (SFGYY) [ST]",
+      "asset_name": "SONY FINL GROUP INC U/ADR",
+      "ticker": "SFGYY",
+      "asset_type": "ST",
+      "transaction_type": "P",
+      "transaction_date": "2025-12-26",
+      "notification_date": "2026-01-21",
+      "amount_raw": "$1,001 - $15,000",
+      "amount_kind": "range",
+      "amount_min": 1001,
+      "amount_max": 15000,
+      "amount_exact": null,
+      "cap_gains_over_200": false,
+      "filing_status": "Amended",
+      "subholding_of": "Stephens SEP IRA",
+      "location": null,
+      "description": null,
+      "comments": null
+    }
+  ]
+}

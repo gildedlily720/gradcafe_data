@@ -1,0 +1,43 @@
+{
+  "doc_id": "8221321",
+  "source": {
+    "pdf": "ptr_paper/8221321.pdf",
+    "url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/8221321.pdf",
+    "index_year": 2026,
+    "index_filing_type": "P",
+    "index_filing_date": "2026-02-09",
+    "index_state_dst": "TN03"
+  },
+  "page_count": 2,
+  "has_text_layer": false,
+  "fonts": [],
+  "pdfplumber_extract_text_per_page": [
+    "",
+    ""
+  ],
+  "pdftotext_layout_output": "\f\f",
+  "page_images": [
+    {
+      "page": 1,
+      "width_px": 2200,
+      "height_px": 1696,
+      "bits_per_component": 1,
+      "encoding": "ccitt",
+      "ppi": 200
+    },
+    {
+      "page": 2,
+      "width_px": 2200,
+      "height_px": 1696,
+      "bits_per_component": 1,
+      "encoding": "ccitt",
+      "ppi": 200
+    }
+  ],
+  "page_size_pt": [
+    792,
+    610.55
+  ],
+  "expected_parse_status": "needs_ocr",
+  "transactions": null
+}

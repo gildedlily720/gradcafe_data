@@ -1,0 +1,122 @@
+{
+ "fixture": "ptr_courtesy_title_ms.html",
+ "report_id": "3f315067-5f69-42b3-b32d-063ce735957b",
+ "search_row": [
+  "Tina",
+  "Smith",
+  "Smith, Tina (Senator)",
+  "<a href=\"/search/view/ptr/3f315067-5f69-42b3-b32d-063ce735957b/\" target=\"_blank\">Periodic Transaction Report for 05/10/2026</a>",
+  "05/10/2026"
+ ],
+ "ref": {
+  "source": "senate_ptr",
+  "report_id": "3f315067-5f69-42b3-b32d-063ce735957b",
+  "url": "https://efdsearch.senate.gov/search/view/ptr/3f315067-5f69-42b3-b32d-063ce735957b/",
+  "filer_name": "Tina Smith",
+  "filing_date": "2026-05-10",
+  "first_name": "Tina",
+  "last_name": "Smith",
+  "state_district": null,
+  "amendment": 0,
+  "original_report_date": null,
+  "paper": false,
+  "extra": {
+   "office": "Smith, Tina (Senator)",
+   "link_text": "Periodic Transaction Report for 05/10/2026",
+   "link_date": "2026-05-10",
+   "raw_first": "Tina",
+   "raw_last": "Smith"
+  }
+ },
+ "report": {
+  "filer_name": "Tina Smith",
+  "filed_at": "2026-05-10T17:56:00Z",
+  "filed_precision": "minute",
+  "rows": [
+   {
+    "row": "4",
+    "tx_date": "2026-05-07",
+    "owner": "spouse",
+    "owner_raw": "Spouse",
+    "ticker": "PODD",
+    "asset_name": "Insulet Corporation - Common Stock",
+    "asset_type": "stock",
+    "asset_type_raw": "Stock",
+    "tx_type": "sale_full",
+    "tx_type_raw": "Sale (Full)",
+    "amount_min": 100001.0,
+    "amount_max": 250000.0,
+    "amount_raw": "$100,001 - $250,000",
+    "notified_date": null,
+    "comment": null,
+    "details": {}
+   },
+   {
+    "row": "3",
+    "tx_date": "2026-05-07",
+    "owner": "spouse",
+    "owner_raw": "Spouse",
+    "ticker": "DXCM",
+    "asset_name": "DexCom, Inc. - Common Stock",
+    "asset_type": "stock",
+    "asset_type_raw": "Stock",
+    "tx_type": "sale_full",
+    "tx_type_raw": "Sale (Full)",
+    "amount_min": 100001.0,
+    "amount_max": 250000.0,
+    "amount_raw": "$100,001 - $250,000",
+    "notified_date": null,
+    "comment": null,
+    "details": {}
+   },
+   {
+    "row": "2",
+    "tx_date": "2026-04-29",
+    "owner": "spouse",
+    "owner_raw": "Spouse",
+    "ticker": "PODD",
+    "asset_name": "Insulet Corporation - Common Stock",
+    "asset_type": "stock",
+    "asset_type_raw": "Stock",
+    "tx_type": "sale_partial",
+    "tx_type_raw": "Sale (Partial)",
+    "amount_min": 100001.0,
+    "amount_max": 250000.0,
+    "amount_raw": "$100,001 - $250,000",
+    "notified_date": null,
+    "comment": null,
+    "details": {}
+   },
+   {
+    "row": "1",
+    "tx_date": "2026-04-29",
+    "owner": "spouse",
+    "owner_raw": "Spouse",
+    "ticker": "DXCM",
+    "asset_name": "DexCom, Inc. - Common Stock",
+    "asset_type": "stock",
+    "asset_type_raw": "Stock",
+    "tx_type": "sale_partial",
+    "tx_type_raw": "Sale (Partial)",
+    "amount_min": 100001.0,
+    "amount_max": 250000.0,
+    "amount_raw": "$100,001 - $250,000",
+    "notified_date": null,
+    "comment": null,
+    "details": {}
+   }
+  ],
+  "paper": false,
+  "warnings": [],
+  "extra": {
+   "report_title": "Periodic Transaction Report for 05/10/2026",
+   "report_date": "2026-05-10",
+   "amendment": 0,
+   "filer_heading": "Ms. Tina Smith (Smith, Tina)",
+   "courtesy_title": "Ms.",
+   "filer_last_first": "Smith, Tina",
+   "filed_text": "Filed 05/10/2026 @ 1:56 PM",
+   "stated_total": 4
+  }
+ }
+}

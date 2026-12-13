@@ -1,0 +1,92 @@
+{
+ "fixture": "ptr_filed_stamp_without_minutes.html",
+ "report_id": "bccf83ce-dd72-4ab6-8564-b3bbb1d2ee55",
+ "search_row": [
+  "Bernie",
+  "Moreno",
+  "Moreno, Bernardo (Senator)",
+  "<a href=\"/search/view/ptr/bccf83ce-dd72-4ab6-8564-b3bbb1d2ee55/\" target=\"_blank\">Periodic Transaction Report for 07/24/2026</a>",
+  "07/24/2026"
+ ],
+ "ref": {
+  "source": "senate_ptr",
+  "report_id": "bccf83ce-dd72-4ab6-8564-b3bbb1d2ee55",
+  "url": "https://efdsearch.senate.gov/search/view/ptr/bccf83ce-dd72-4ab6-8564-b3bbb1d2ee55/",
+  "filer_name": "Bernie Moreno",
+  "filing_date": "2026-07-24",
+  "first_name": "Bernie",
+  "last_name": "Moreno",
+  "state_district": null,
+  "amendment": 0,
+  "original_report_date": null,
+  "paper": false,
+  "extra": {
+   "office": "Moreno, Bernardo (Senator)",
+   "link_text": "Periodic Transaction Report for 07/24/2026",
+   "link_date": "2026-07-24",
+   "raw_first": "Bernie",
+   "raw_last": "Moreno"
+  }
+ },
+ "report": {
+  "filer_name": "Bernie Moreno",
+  "filed_at": "2026-07-24T19:00:00Z",
+  "filed_precision": "minute",
+  "rows": [
+   {
+    "row": "2",
+    "tx_date": "2026-06-24",
+    "owner": "self",
+    "owner_raw": "Self",
+    "ticker": null,
+    "asset_name": "BofA Finance LLC Trigger Autocallable Contingent Yield Notes",
+    "asset_type": "other",
+    "asset_type_raw": "Other",
+    "tx_type": "sale_full",
+    "tx_type_raw": "Sale (Full)",
+    "amount_min": 1001.0,
+    "amount_max": 15000.0,
+    "amount_raw": "$1,001 - $15,000",
+    "notified_date": null,
+    "comment": "Linked to the Least Performing of the Invesco QQQ TrustSM, Series 1 and the iShares Russell 2000 Value ETF",
+    "details": {
+     "company": "Bank of America Corporation (Charlotte, NC)",
+     "description": "Equity Index-Linked Note"
+    }
+   },
+   {
+    "row": "1",
+    "tx_date": "2026-06-22",
+    "owner": "self",
+    "owner_raw": "Self",
+    "ticker": null,
+    "asset_name": "Canadian Imperial Bank of Commerce Trigger Autocallable Contingent Yield Notes",
+    "asset_type": "other",
+    "asset_type_raw": "Other",
+    "tx_type": "sale_full",
+    "tx_type_raw": "Sale (Full)",
+    "amount_min": 1001.0,
+    "amount_max": 15000.0,
+    "amount_raw": "$1,001 - $15,000",
+    "notified_date": null,
+    "comment": "Linked to the Least Performing of the S&P 500 Index and the EURO STOXX 50 Index",
+    "details": {
+     "company": "Canadian Imperial Bank of Commerce (Toronto, Ontario)",
+     "description": "Equity Index-Linked Note"
+    }
+   }
+  ],
+  "paper": false,
+  "warnings": [],
+  "extra": {
+   "report_title": "Periodic Transaction Report for 07/24/2026",
+   "report_date": "2026-07-24",
+   "amendment": 0,
+   "filer_heading": "Mr. Bernie Moreno (Moreno, Bernardo)",
+   "courtesy_title": "Mr.",
+   "filer_last_first": "Moreno, Bernardo",
+   "filed_text": "Filed 07/24/2026 @ 3 PM",
+   "stated_total": 2
+  }
+ }
+}

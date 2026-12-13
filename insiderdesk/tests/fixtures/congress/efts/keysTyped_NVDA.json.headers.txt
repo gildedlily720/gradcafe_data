@@ -1,0 +1,14 @@
+HTTP/1.1 200 Connection Established
+
+HTTP/2 200 
+content-type: application/json
+x-amzn-trace-id: Root=1-6b1e2212-61a972cb078857e72eb32efc;Parent=0369ae596addef54;Sampled=0;Lineage=1:5d26ccd7:0
+x-amzn-requestid: 07b1f118-80ee-4ee5-846d-d8c984620dfe
+access-control-allow-origin: *
+x-amz-apigw-id: ITpC6GcCIAMEvBg=
+x-amz-cf-pop: ORD56-P2
+x-amz-cf-id: GucOOggyVm5uTEuwciBvOzKFznTyYtjahptpYuRj0meLxxC-7bMsvA==
+date: Sun, 13 Dec 2026 06:04:38 GMT
+content-length: 699
+strict-transport-security: max-age=31536000 ; includeSubDomains ; preload
+

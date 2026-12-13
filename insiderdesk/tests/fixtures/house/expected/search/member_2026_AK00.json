@@ -1,0 +1,37 @@
+{
+  "fixture": "search/member_2026_AK00.html",
+  "request": {
+    "method": "POST",
+    "path": "/FinancialDisclosure/ViewMemberSearchResult",
+    "form": {
+      "LastName": "",
+      "FilingYear": "2026",
+      "State": "AK",
+      "District": "00"
+    }
+  },
+  "rows": [
+    {
+      "href": "public_disc/ptr-pdfs/2026/20020055.pdf",
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20020055.pdf",
+      "pdf_dir": "ptr-pdfs",
+      "url_year": 2026,
+      "doc_id": "20020055",
+      "office": "AK00",
+      "filing_year": "2026",
+      "filing": "PTR Original"
+    },
+    {
+      "href": "public_disc/ptr-pdfs/2026/20034920.pdf",
+      "pdf_url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20034920.pdf",
+      "pdf_dir": "ptr-pdfs",
+      "url_year": 2026,
+      "doc_id": "20034920",
+      "office": "AK00",
+      "filing_year": "2026",
+      "filing": "PTR Original"
+    }
+  ],
+  "row_count": 2,
+  "note": "Name anchor text intentionally omitted from this golden; see the raw fixture."
+}

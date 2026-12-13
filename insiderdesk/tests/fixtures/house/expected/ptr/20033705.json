@@ -1,0 +1,69 @@
+{
+  "doc_id": "20033705",
+  "source": {
+    "pdf": "ptr/20033705.pdf",
+    "url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20033705.pdf",
+    "index_year": 2026,
+    "index_filing_type": "P",
+    "index_filing_date": "2026-01-01",
+    "index_state_dst": "IN06"
+  },
+  "page_count": 2,
+  "filer": {
+    "name": "Hon. Jefferson Shreve",
+    "status": "Member",
+    "state_district": "IN06"
+  },
+  "signed_name": "Hon. Jefferson Shreve",
+  "signed_date": "2026-01-01",
+  "ipo": false,
+  "document_comments": null,
+  "transactions": [
+    {
+      "n": 1,
+      "transaction_id": null,
+      "owner": null,
+      "asset_raw": "JP Morgan 3-year auto callable buffer note [CS]",
+      "asset_name": "JP Morgan 3-year auto callable buffer note",
+      "ticker": null,
+      "asset_type": "CS",
+      "transaction_type": "P",
+      "transaction_date": "2025-12-30",
+      "notification_date": "2025-12-30",
+      "amount_raw": "$5,000,001 - $25,000,000",
+      "amount_kind": "range",
+      "amount_min": 5000001,
+      "amount_max": 25000000,
+      "amount_exact": null,
+      "cap_gains_over_200": false,
+      "filing_status": "New",
+      "subholding_of": "Advisory Account holding Structured Notes",
+      "location": null,
+      "description": "Structured Note",
+      "comments": null
+    },
+    {
+      "n": 2,
+      "transaction_id": null,
+      "owner": null,
+      "asset_raw": "Prudential RILA - 10% Buffer 3-year Alliance Bernstein 500 Plus Index [VA]",
+      "asset_name": "Prudential RILA - 10% Buffer 3-year Alliance Bernstein 500 Plus Index",
+      "ticker": null,
+      "asset_type": "VA",
+      "transaction_type": "P",
+      "transaction_date": "2025-12-29",
+      "notification_date": "2025-12-30",
+      "amount_raw": "$5,000,001 - $25,000,000",
+      "amount_kind": "range",
+      "amount_min": 5000001,
+      "amount_max": 25000000,
+      "amount_exact": null,
+      "cap_gains_over_200": false,
+      "filing_status": "New",
+      "subholding_of": "Registered Index Linked Annuity (RILA)",
+      "location": null,
+      "description": "Buffered Index Annuity",
+      "comments": null
+    }
+  ]
+}

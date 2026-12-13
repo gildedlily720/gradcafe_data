@@ -1,0 +1,12 @@
+HTTP/1.1 200 Connection Established
+
+HTTP/2 404 
+x-amzn-requestid: 7ebb16e1-d2a4-42ed-8683-185171ccde5e
+access-control-allow-origin: *
+x-amz-apigw-id: IT1OuEWOoAMEFtA=
+x-amzn-trace-id: Root=1-6b1e3590-bd2305966c5d4aada9f6ddec
+content-type: application/json
+content-length: 297
+date: Sun, 13 Dec 2026 06:05:05 GMT
+strict-transport-security: max-age=31536000 ; preload
+

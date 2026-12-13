@@ -1,0 +1,46 @@
+{
+  "doc_id": "20037958",
+  "source": {
+    "pdf": "ptr/20037958.pdf",
+    "url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20037958.pdf",
+    "index_year": 2026,
+    "index_filing_type": "P",
+    "index_filing_date": "2026-12-03",
+    "index_state_dst": "CA16"
+  },
+  "page_count": 1,
+  "filer": {
+    "name": "Hon. Sam T. Liccardo",
+    "status": "Member",
+    "state_district": "CA16"
+  },
+  "signed_name": "Hon. Sam T. Liccardo",
+  "signed_date": "2026-12-03",
+  "ipo": false,
+  "document_comments": null,
+  "transactions": [
+    {
+      "n": 1,
+      "transaction_id": null,
+      "owner": null,
+      "asset_raw": "Federal Home Loan Bank bonds [GS]",
+      "asset_name": "Federal Home Loan Bank bonds",
+      "ticker": null,
+      "asset_type": "GS",
+      "transaction_type": "P",
+      "transaction_date": "2026-11-30",
+      "notification_date": "2026-11-30",
+      "amount_raw": "$15,001 - $50,000",
+      "amount_kind": "range",
+      "amount_min": 15001,
+      "amount_max": 50000,
+      "amount_exact": null,
+      "cap_gains_over_200": false,
+      "filing_status": "New",
+      "subholding_of": "Schwab > Schwab IRA -- Sam Liccardo",
+      "location": null,
+      "description": "Maturity Date: 12/03/46",
+      "comments": null
+    }
+  ]
+}

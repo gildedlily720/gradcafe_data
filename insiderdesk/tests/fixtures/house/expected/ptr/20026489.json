@@ -1,0 +1,46 @@
+{
+  "doc_id": "20026489",
+  "source": {
+    "pdf": "ptr/20026489.pdf",
+    "url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2025/20026489.pdf",
+    "index_year": 2025,
+    "index_filing_type": "P",
+    "index_filing_date": "2025-01-01",
+    "index_state_dst": "GA10"
+  },
+  "page_count": 1,
+  "filer": {
+    "name": "Hon. Michael A. Collins",
+    "status": "Member",
+    "state_district": "GA10"
+  },
+  "signed_name": "Hon. Michael A. Collins",
+  "signed_date": "2025-01-01",
+  "ipo": false,
+  "document_comments": null,
+  "transactions": [
+    {
+      "n": 1,
+      "transaction_id": null,
+      "owner": null,
+      "asset_raw": "Ski Mask Dog [CT]",
+      "asset_name": "Ski Mask Dog",
+      "ticker": null,
+      "asset_type": "CT",
+      "transaction_type": "P",
+      "transaction_date": "2024-12-03",
+      "notification_date": "2024-12-03",
+      "amount_raw": "$1,001 - $15,000",
+      "amount_kind": "range",
+      "amount_min": 1001,
+      "amount_max": 15000,
+      "amount_exact": null,
+      "cap_gains_over_200": false,
+      "filing_status": "New",
+      "subholding_of": null,
+      "location": null,
+      "description": null,
+      "comments": null
+    }
+  ]
+}

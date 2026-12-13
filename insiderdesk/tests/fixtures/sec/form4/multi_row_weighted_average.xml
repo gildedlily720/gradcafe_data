@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SYNTHETIC fixture written for insiderdesk tests. Not a real SEC filing. -->
+<ownershipDocument>
+  <schemaVersion>X0508</schemaVersion>
+  <documentType>4</documentType>
+  <periodOfReport>2026-12-09</periodOfReport>
+  <notSubjectToSection16>0</notSubjectToSection16>
+  <issuer>
+    <issuerCik>0000999002</issuerCik>
+    <issuerName>Example Biosciences Corp</issuerName>
+    <issuerTradingSymbol>EXBI</issuerTradingSymbol>
+  </issuer>
+  <reportingOwner>
+    <reportingOwnerId>
+      <rptOwnerCik>0000999102</rptOwnerCik>
+      <rptOwnerName>BRAMBLETON OTIS R</rptOwnerName>
+    </reportingOwnerId>
+    <reportingOwnerRelationship>
+      <isDirector>0</isDirector>
+      <isOfficer>1</isOfficer>
+      <isTenPercentOwner>0</isTenPercentOwner>
+      <isOther>0</isOther>
+      <officerTitle>EVP &amp; Chief Financial Officer</officerTitle>
+    </reportingOwnerRelationship>
+  </reportingOwner>
+  <aff10b5One>0</aff10b5One>
+  <nonDerivativeTable>
+    <nonDerivativeTransaction>
+      <securityTitle><value>Common Stock</value></securityTitle>
+      <transactionDate><value>2026-12-09</value></transactionDate>
+      <transactionCoding>
+        <transactionFormType>4</transactionFormType>
+        <transactionCode>P</transactionCode>
+        <equitySwapInvolved>0</equitySwapInvolved>
+      </transactionCoding>
+      <transactionAmounts>
+        <transactionShares><value>4,000</value></transactionShares>
+        <transactionPricePerShare>
+          <value>12.10</value>
+          <footnoteId id="F1"/>
+        </transactionPricePerShare>
+        <transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode>
+      </transactionAmounts>
+      <postTransactionAmounts>
+        <sharesOwnedFollowingTransaction><value>54,000</value></sharesOwnedFollowingTransaction>
+      </postTransactionAmounts>
+      <ownershipNature>
+        <directOrIndirectOwnership><value>D</value></directOrIndirectOwnership>
+      </ownershipNature>
+    </nonDerivativeTransaction>
+    <nonDerivativeTransaction>
+      <securityTitle><value>Common Stock</value></securityTitle>
+      <transactionDate><value>2026-12-10</value></transactionDate>
+      <transactionCoding>
+        <transactionFormType>4</transactionFormType>
+        <transactionCode>P</transactionCode>
+        <equitySwapInvolved>0</equitySwapInvolved>
+      </transactionCoding>
+      <transactionAmounts>
+        <transactionShares><value>3,000</value></transactionShares>
+        <transactionPricePerShare>
+          <value>12.35</value>
+          <footnoteId id="F2"/>
+        </transactionPricePerShare>
+        <transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode>
+      </transactionAmounts>
+      <postTransactionAmounts>
+        <sharesOwnedFollowingTransaction><value>57,000</value></sharesOwnedFollowingTransaction>
+      </postTransactionAmounts>
+      <ownershipNature>
+        <directOrIndirectOwnership><value>D</value></directOrIndirectOwnership>
+      </ownershipNature>
+    </nonDerivativeTransaction>
+    <nonDerivativeTransaction>
+      <securityTitle><value>Common Stock</value></securityTitle>
+      <transactionDate><value>2026-12-10</value></transactionDate>
+      <transactionCoding>
+        <transactionFormType>4</transactionFormType>
+        <transactionCode>P</transactionCode>
+        <equitySwapInvolved>0</equitySwapInvolved>
+      </transactionCoding>
+      <transactionAmounts>
+        <transactionShares><value>3,000</value></transactionShares>
+        <transactionPricePerShare>
+          <value>12.405</value>
+          <footnoteId id="F3"/>
+        </transactionPricePerShare>
+        <transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode>
+      </transactionAmounts>
+      <postTransactionAmounts>
+        <sharesOwnedFollowingTransaction><value>60,000</value></sharesOwnedFollowingTransaction>
+      </postTransactionAmounts>
+      <ownershipNature>
+        <directOrIndirectOwnership><value>D</value></directOrIndirectOwnership>
+      </ownershipNature>
+    </nonDerivativeTransaction>
+  </nonDerivativeTable>
+  <footnotes>
+    <footnote id="F1">The price reported in Column 4 is a weighted average price. These shares were purchased in
+      multiple transactions at prices ranging from $12.02 to $12.18, inclusive. The reporting person undertakes to
+      provide to the Issuer, any security holder of the Issuer, or the staff of the Securities and Exchange
+      Commission, upon request, full information regarding the number of shares purchased at each separate price
+      within the range set forth in this footnote.</footnote>
+    <footnote id="F2">The price reported in Column 4 is a weighted average price. These shares were purchased in
+      multiple transactions at prices ranging from $12.30 to $12.39, inclusive. See the undertaking in footnote 1.</footnote>
+    <footnote id="F3">The price reported in Column 4 is a weighted average price. These shares were purchased in
+      multiple transactions at prices ranging from $12.40 to $12.41, inclusive. See the undertaking in footnote 1.</footnote>
+  </footnotes>
+  <remarks></remarks>
+  <ownerSignature>
+    <signatureName>/s/ Otis R. Brambleton</signatureName>
+    <signatureDate>2026-12-11</signatureDate>
+  </ownerSignature>
+</ownershipDocument>

@@ -1,0 +1,1279 @@
+{
+ "_about": "Redacted transcript of every HTTP exchange made with efdsearch.senate.gov during the 2026-12-13 recon. Derived file, NOT a raw capture: cookie values and CSRF token values are removed (names and attributes kept). Response bodies that are kept as raw fixtures are referenced by file name in body_fixture. The agreement form was never submitted, so no exchange here carries an accepted session. The gzip exchange (Content-Encoding: gzip) reports the DECODED body length and hash.",
+ "exchanges": [
+  {
+   "seq": 1,
+   "client": "curl",
+   "server_date_header": "Sun, 13 Dec 2026 04:08:17 GMT",
+   "note": "robots.txt lookup, no cookies",
+   "request": {
+    "method": "GET",
+    "url": "https://efdsearch.senate.gov/robots.txt",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*"
+    },
+    "cookies_sent": [],
+    "form": null,
+    "csrf_header": null
+   },
+   "response": {
+    "status": 404,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "x-frame-options": "DENY",
+     "Content-Length": "7546",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:08:17 GMT",
+     "Connection": "keep-alive",
+     "X-Request-ID": "0.c751c317.1797134897.cbb02c3e",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     }
+    ],
+    "body_bytes": 7546,
+    "body_sha256": "8aea0a9a9af4a69cece11b805255d2693a67d35d22d2210b4e6a2fc06913bdfb",
+    "body_fixture": "not_found_404.html"
+   }
+  },
+  {
+   "seq": 2,
+   "client": "curl",
+   "server_date_header": "Sun, 13 Dec 2026 04:08:36 GMT",
+   "note": "agreement page, no cookies",
+   "request": {
+    "method": "GET",
+    "url": "https://efdsearch.senate.gov/search/home/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*"
+    },
+    "cookies_sent": [],
+    "form": null,
+    "csrf_header": null
+   },
+   "response": {
+    "status": 200,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "x-frame-options": "DENY",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "X-Akamai-Transformed": "0 - 0 -",
+     "Date": "Sun, 13 Dec 2026 04:08:36 GMT",
+     "Content-Length": "12028",
+     "Connection": "keep-alive",
+     "X-Request-ID": "0.c751c317.1797134916.cbb15350",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "csrftoken",
+      "attributes": [
+       "expires=Sun, 12 Dec 2027 04:08:36 GMT",
+       "Max-Age=31449600",
+       "Path=/",
+       "SameSite=Lax",
+       "Secure"
+      ]
+     },
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     },
+     {
+      "name": "bm_s",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Wed, 13 Jan 2027 04:08:36 GMT",
+       "Max-Age=2678400",
+       "Secure",
+       "HttpOnly"
+      ]
+     },
+     {
+      "name": "bm_so",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Mon, 14 Dec 2026 04:08:36 GMT",
+       "Max-Age=86400",
+       "Secure"
+      ]
+     }
+    ],
+    "body_bytes": 12028,
+    "body_sha256": "398a10002938aaf248da7bd2947622b1a4e85fcd6844d869296f180fb5cc6948",
+    "body_fixture": "home_agreement.html"
+   }
+  },
+  {
+   "seq": 3,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:11:13 GMT",
+   "note": "gate probe: GET /search/ with no cookies",
+   "request": {
+    "method": "GET",
+    "url": "https://efdsearch.senate.gov/search/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*"
+    },
+    "cookies_sent": [],
+    "form": null,
+    "csrf_header": null
+   },
+   "response": {
+    "status": 302,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "Location": "/search/home/",
+     "x-frame-options": "DENY",
+     "Content-Length": "0",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:11:13 GMT",
+     "Connection": "keep-alive",
+     "X-Request-ID": "0.51b03b17.1797135073.86f80e25",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "messages",
+      "attributes": [
+       "HttpOnly",
+       "Path=/",
+       "SameSite=Strict",
+       "Secure"
+      ]
+     },
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     },
+     {
+      "name": "bm_s",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Wed, 13 Jan 2027 04:11:13 GMT",
+       "Max-Age=2678400",
+       "Secure",
+       "HttpOnly"
+      ]
+     },
+     {
+      "name": "bm_so",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Mon, 14 Dec 2026 04:11:13 GMT",
+       "Max-Age=86400",
+       "Secure"
+      ]
+     }
+    ],
+    "body_bytes": 0,
+    "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "body_fixture": null
+   }
+  },
+  {
+   "seq": 4,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:11:14 GMT",
+   "note": "gate probe: view ptr zero uuid, no cookies",
+   "request": {
+    "method": "GET",
+    "url": "https://efdsearch.senate.gov/search/view/ptr/00000000-0000-0000-0000-000000000000/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*"
+    },
+    "cookies_sent": [],
+    "form": null,
+    "csrf_header": null
+   },
+   "response": {
+    "status": 302,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "Location": "/search/home/",
+     "x-frame-options": "DENY",
+     "Content-Length": "0",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:11:14 GMT",
+     "Connection": "keep-alive",
+     "X-Request-ID": "0.8e51c317.1797135074.c798c4c9",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "messages",
+      "attributes": [
+       "HttpOnly",
+       "Path=/",
+       "SameSite=Strict",
+       "Secure"
+      ]
+     },
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     },
+     {
+      "name": "bm_s",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Wed, 13 Jan 2027 04:11:14 GMT",
+       "Max-Age=2678400",
+       "Secure",
+       "HttpOnly"
+      ]
+     },
+     {
+      "name": "bm_so",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Mon, 14 Dec 2026 04:11:14 GMT",
+       "Max-Age=86400",
+       "Secure"
+      ]
+     }
+    ],
+    "body_bytes": 0,
+    "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "body_fixture": null
+   }
+  },
+  {
+   "seq": 5,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:11:16 GMT",
+   "note": "gate probe: view paper zero uuid, no cookies",
+   "request": {
+    "method": "GET",
+    "url": "https://efdsearch.senate.gov/search/view/paper/00000000-0000-0000-0000-000000000000/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*"
+    },
+    "cookies_sent": [],
+    "form": null,
+    "csrf_header": null
+   },
+   "response": {
+    "status": 302,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "Location": "/search/home/",
+     "x-frame-options": "DENY",
+     "Content-Length": "0",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:11:16 GMT",
+     "Connection": "keep-alive",
+     "X-Request-ID": "0.c751c317.1797135076.cbbaf168",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "messages",
+      "attributes": [
+       "HttpOnly",
+       "Path=/",
+       "SameSite=Strict",
+       "Secure"
+      ]
+     },
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     }
+    ],
+    "body_bytes": 0,
+    "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "body_fixture": null
+   }
+  },
+  {
+   "seq": 6,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:11:18 GMT",
+   "note": "gate probe: home GET to obtain csrf cookie",
+   "request": {
+    "method": "GET",
+    "url": "https://efdsearch.senate.gov/search/home/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*"
+    },
+    "cookies_sent": [],
+    "form": null,
+    "csrf_header": null
+   },
+   "response": {
+    "status": 200,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "x-frame-options": "DENY",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "X-Akamai-Transformed": "0 - 0 -",
+     "Date": "Sun, 13 Dec 2026 04:11:18 GMT",
+     "Content-Length": "12028",
+     "Connection": "keep-alive",
+     "X-Request-ID": "0.c751c317.1797135077.cbbb06df",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "csrftoken",
+      "attributes": [
+       "expires=Sun, 12 Dec 2027 04:11:18 GMT",
+       "Max-Age=31449600",
+       "Path=/",
+       "SameSite=Lax",
+       "Secure"
+      ]
+     },
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     },
+     {
+      "name": "bm_s",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Wed, 13 Jan 2027 04:11:18 GMT",
+       "Max-Age=2678400",
+       "Secure",
+       "HttpOnly"
+      ]
+     },
+     {
+      "name": "bm_so",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Mon, 14 Dec 2026 04:11:18 GMT",
+       "Max-Age=86400",
+       "Secure"
+      ]
+     }
+    ],
+    "body_bytes": 12028,
+    "body_sha256": "e0e4f3275deef7acf23c677c2689aa010d02a8f20551f5f830380baeaaf5634d",
+    "body_fixture": null
+   }
+  },
+  {
+   "seq": 7,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:11:19 GMT",
+   "note": "gate probe: data POST with valid csrf, agreement NOT accepted",
+   "request": {
+    "method": "POST",
+    "url": "https://efdsearch.senate.gov/search/report/data/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*",
+     "Referer": "https://efdsearch.senate.gov/search/",
+     "X-Requested-With": "XMLHttpRequest",
+     "Content-Length": "192",
+     "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "cookies_sent": [
+     "csrftoken",
+     "33a5c6d97f299a223cb6fc3925909ef7",
+     "bm_s",
+     "bm_so"
+    ],
+    "form": {
+     "start": "0",
+     "length": "1",
+     "report_types": "[11]",
+     "filer_types": "[]",
+     "submitted_start_date": "12/01/2026 00:00:00",
+     "submitted_end_date": "",
+     "candidate_state": "",
+     "senator_state": "",
+     "office_id": "",
+     "first_name": "",
+     "last_name": ""
+    },
+    "csrf_header": "X-CSRFToken sent (value = csrftoken cookie value, 32 chars; redacted)"
+   },
+   "response": {
+    "status": 403,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "x-frame-options": "DENY",
+     "Content-Length": "53",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:11:19 GMT",
+     "Connection": "close",
+     "X-Request-ID": "0.c751c317.1797135079.cbbb085d",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     },
+     {
+      "name": "bm_s",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Wed, 13 Jan 2027 04:11:19 GMT",
+       "Max-Age=2678400",
+       "Secure",
+       "HttpOnly"
+      ]
+     }
+    ],
+    "body_bytes": 53,
+    "body_sha256": "854bedd40129f511167b1d75433619592bf4526f3c137a7fc9b6bfc644ca5fa5",
+    "body_fixture": "data_403_agreement_required.txt"
+   }
+  },
+  {
+   "seq": 8,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:11:21 GMT",
+   "note": "gate probe: GET /search/ with csrf cookie only",
+   "request": {
+    "method": "GET",
+    "url": "https://efdsearch.senate.gov/search/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*"
+    },
+    "cookies_sent": [
+     "csrftoken",
+     "33a5c6d97f299a223cb6fc3925909ef7",
+     "bm_s",
+     "bm_so"
+    ],
+    "form": null,
+    "csrf_header": null
+   },
+   "response": {
+    "status": 302,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "Location": "/search/home/",
+     "x-frame-options": "DENY",
+     "Content-Length": "0",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:11:21 GMT",
+     "Connection": "keep-alive",
+     "X-Request-ID": "0.c751c317.1797135081.cbbb3d70",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "messages",
+      "attributes": [
+       "HttpOnly",
+       "Path=/",
+       "SameSite=Strict",
+       "Secure"
+      ]
+     },
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     },
+     {
+      "name": "bm_s",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Wed, 13 Jan 2027 04:11:21 GMT",
+       "Max-Age=2678400",
+       "Secure",
+       "HttpOnly"
+      ]
+     }
+    ],
+    "body_bytes": 0,
+    "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "body_fixture": null
+   }
+  },
+  {
+   "seq": 9,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:11:22 GMT",
+   "note": "gate probe: data POST, no cookies/csrf/referer",
+   "request": {
+    "method": "POST",
+    "url": "https://efdsearch.senate.gov/search/report/data/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*",
+     "Content-Length": "16",
+     "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "cookies_sent": [],
+    "form": {
+     "start": "0",
+     "length": "1"
+    },
+    "csrf_header": null
+   },
+   "response": {
+    "status": 403,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "x-frame-options": "DENY",
+     "Content-Length": "1852",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:11:22 GMT",
+     "Connection": "close",
+     "X-Request-ID": "0.8e51c317.1797135082.c7994540",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     },
+     {
+      "name": "bm_s",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Wed, 13 Jan 2027 04:11:22 GMT",
+       "Max-Age=2678400",
+       "Secure",
+       "HttpOnly"
+      ]
+     },
+     {
+      "name": "bm_so",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Mon, 14 Dec 2026 04:11:22 GMT",
+       "Max-Age=86400",
+       "Secure"
+      ]
+     }
+    ],
+    "body_bytes": 1852,
+    "body_sha256": "d093ea2970fce2853bedb1f0f9675163c2952c1e3bbfd03396b98779064f9279",
+    "body_fixture": "data_403_csrf_failed.html"
+   }
+  },
+  {
+   "seq": 10,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:13:03 GMT",
+   "note": "gate probe 2: GET /search/ no cookies (to capture messages cookie)",
+   "request": {
+    "method": "GET",
+    "url": "https://efdsearch.senate.gov/search/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*"
+    },
+    "cookies_sent": [],
+    "form": null,
+    "csrf_header": null
+   },
+   "response": {
+    "status": 302,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "Location": "/search/home/",
+     "x-frame-options": "DENY",
+     "Content-Length": "0",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:13:03 GMT",
+     "Connection": "keep-alive",
+     "X-Request-ID": "0.c751c317.1797135183.cbc1a817",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "messages",
+      "attributes": [
+       "HttpOnly",
+       "Path=/",
+       "SameSite=Strict",
+       "Secure"
+      ]
+     },
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     },
+     {
+      "name": "bm_s",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Wed, 13 Jan 2027 04:13:03 GMT",
+       "Max-Age=2678400",
+       "Secure",
+       "HttpOnly"
+      ]
+     },
+     {
+      "name": "bm_so",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Mon, 14 Dec 2026 04:13:03 GMT",
+       "Max-Age=86400",
+       "Secure"
+      ]
+     }
+    ],
+    "body_bytes": 0,
+    "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "body_fixture": null
+   }
+  },
+  {
+   "seq": 11,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:13:04 GMT",
+   "note": "gate probe 2: home GET carrying messages cookie; Accept-Encoding offered",
+   "request": {
+    "method": "GET",
+    "url": "https://efdsearch.senate.gov/search/home/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*",
+     "Accept-Encoding": "gzip, deflate, br"
+    },
+    "cookies_sent": [
+     "messages",
+     "33a5c6d97f299a223cb6fc3925909ef7",
+     "bm_s",
+     "bm_so"
+    ],
+    "form": null,
+    "csrf_header": null
+   },
+   "response": {
+    "status": 200,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "x-frame-options": "DENY",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "X-Akamai-Transformed": "0 - 0 -",
+     "Vary": "Accept-Encoding",
+     "Content-Encoding": "gzip",
+     "Date": "Sun, 13 Dec 2026 04:13:04 GMT",
+     "Content-Length": "3965",
+     "Connection": "keep-alive",
+     "X-Request-ID": "0.c751c317.1797135184.cbc1a9ed",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "messages",
+      "attributes": [
+       "expires=Thu, 01 Jan 1970 00:00:00 GMT",
+       "Max-Age=0",
+       "Path=/",
+       "SameSite=Strict"
+      ]
+     },
+     {
+      "name": "csrftoken",
+      "attributes": [
+       "expires=Sun, 12 Dec 2027 04:13:04 GMT",
+       "Max-Age=31449600",
+       "Path=/",
+       "SameSite=Lax",
+       "Secure"
+      ]
+     },
+     {
+      "name": "bm_s",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Wed, 13 Jan 2027 04:13:04 GMT",
+       "Max-Age=2678400",
+       "Secure",
+       "HttpOnly"
+      ]
+     }
+    ],
+    "body_bytes": 12337,
+    "body_sha256": "8e8932765469b721c61d537ab8abf311141a94152d1aead543147d24be442419",
+    "body_fixture": "home_agreement_gate_notice.html"
+   }
+  },
+  {
+   "seq": 12,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:13:06 GMT",
+   "note": "gate probe 2A: data POST, Referer + csrfmiddlewaretoken form field, no X-CSRFToken/XRW, no agreement",
+   "request": {
+    "method": "POST",
+    "url": "https://efdsearch.senate.gov/search/report/data/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*",
+     "Referer": "https://efdsearch.senate.gov/search/",
+     "Content-Length": "277",
+     "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "cookies_sent": [
+     "33a5c6d97f299a223cb6fc3925909ef7",
+     "csrftoken",
+     "bm_s",
+     "bm_so"
+    ],
+    "form": {
+     "start": "0",
+     "length": "1",
+     "report_types": "[11]",
+     "filer_types": "[]",
+     "submitted_start_date": "12/01/2026 00:00:00",
+     "submitted_end_date": "",
+     "candidate_state": "",
+     "senator_state": "",
+     "office_id": "",
+     "first_name": "",
+     "last_name": "",
+     "csrfmiddlewaretoken": "<redacted 64-char masked token>"
+    },
+    "csrf_header": null
+   },
+   "response": {
+    "status": 403,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "x-frame-options": "DENY",
+     "Content-Length": "53",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:13:06 GMT",
+     "Connection": "close",
+     "X-Request-ID": "0.c751c317.1797135186.cbc1bce7",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     },
+     {
+      "name": "bm_s",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Wed, 13 Jan 2027 04:13:06 GMT",
+       "Max-Age=2678400",
+       "Secure",
+       "HttpOnly"
+      ]
+     }
+    ],
+    "body_bytes": 53,
+    "body_sha256": "854bedd40129f511167b1d75433619592bf4526f3c137a7fc9b6bfc644ca5fa5",
+    "body_fixture": "data_403_agreement_required.txt"
+   }
+  },
+  {
+   "seq": 13,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:13:08 GMT",
+   "note": "gate probe 2B: data POST, Origin (no Referer) + X-CSRFToken, no agreement",
+   "request": {
+    "method": "POST",
+    "url": "https://efdsearch.senate.gov/search/report/data/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*",
+     "Origin": "https://efdsearch.senate.gov",
+     "Content-Length": "192",
+     "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "cookies_sent": [
+     "33a5c6d97f299a223cb6fc3925909ef7",
+     "csrftoken",
+     "bm_s",
+     "bm_so"
+    ],
+    "form": {
+     "start": "0",
+     "length": "1",
+     "report_types": "[11]",
+     "filer_types": "[]",
+     "submitted_start_date": "12/01/2026 00:00:00",
+     "submitted_end_date": "",
+     "candidate_state": "",
+     "senator_state": "",
+     "office_id": "",
+     "first_name": "",
+     "last_name": ""
+    },
+    "csrf_header": "X-CSRFToken sent (value = csrftoken cookie value, 32 chars; redacted)"
+   },
+   "response": {
+    "status": 403,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "x-frame-options": "DENY",
+     "Content-Length": "53",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:13:08 GMT",
+     "Connection": "close",
+     "X-Request-ID": "0.c751c317.1797135188.cbc1ead1",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "bm_s",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Wed, 13 Jan 2027 04:13:08 GMT",
+       "Max-Age=2678400",
+       "Secure",
+       "HttpOnly"
+      ]
+     }
+    ],
+    "body_bytes": 53,
+    "body_sha256": "854bedd40129f511167b1d75433619592bf4526f3c137a7fc9b6bfc644ca5fa5",
+    "body_fixture": "data_403_agreement_required.txt"
+   }
+  },
+  {
+   "seq": 14,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:13:09 GMT",
+   "note": "gate probe 2: site root, no cookies",
+   "request": {
+    "method": "GET",
+    "url": "https://efdsearch.senate.gov/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*"
+    },
+    "cookies_sent": [],
+    "form": null,
+    "csrf_header": null
+   },
+   "response": {
+    "status": 302,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "Location": "/search/home/",
+     "x-frame-options": "DENY",
+     "Content-Length": "0",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:13:09 GMT",
+     "Connection": "keep-alive",
+     "X-Request-ID": "0.c751c317.1797135189.cbc1feb1",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "messages",
+      "attributes": [
+       "HttpOnly",
+       "Path=/",
+       "SameSite=Strict",
+       "Secure"
+      ]
+     },
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     },
+     {
+      "name": "bm_s",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Wed, 13 Jan 2027 04:13:09 GMT",
+       "Max-Age=2678400",
+       "Secure",
+       "HttpOnly"
+      ]
+     },
+     {
+      "name": "bm_so",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Mon, 14 Dec 2026 04:13:09 GMT",
+       "Max-Age=86400",
+       "Secure"
+      ]
+     }
+    ],
+    "body_bytes": 0,
+    "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "body_fixture": null
+   }
+  },
+  {
+   "seq": 15,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:15:04 GMT",
+   "note": "route probe: GET on data endpoint, no cookies",
+   "request": {
+    "method": "GET",
+    "url": "https://efdsearch.senate.gov/search/report/data/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*"
+    },
+    "cookies_sent": [],
+    "form": null,
+    "csrf_header": null
+   },
+   "response": {
+    "status": 403,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "x-frame-options": "DENY",
+     "Content-Length": "53",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:15:04 GMT",
+     "Connection": "keep-alive",
+     "X-Request-ID": "0.c751c317.1797135304.cbc91f13",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     }
+    ],
+    "body_bytes": 53,
+    "body_sha256": "854bedd40129f511167b1d75433619592bf4526f3c137a7fc9b6bfc644ca5fa5",
+    "body_fixture": "data_403_agreement_required.txt"
+   }
+  },
+  {
+   "seq": 16,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:15:06 GMT",
+   "note": "route probe: bogus view kind, zero uuid",
+   "request": {
+    "method": "GET",
+    "url": "https://efdsearch.senate.gov/search/view/bogus/00000000-0000-0000-0000-000000000000/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*"
+    },
+    "cookies_sent": [],
+    "form": null,
+    "csrf_header": null
+   },
+   "response": {
+    "status": 404,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "x-frame-options": "DENY",
+     "Content-Length": "7546",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:15:06 GMT",
+     "Connection": "keep-alive",
+     "X-Request-ID": "0.c751c317.1797135306.cbc9384a",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     }
+    ],
+    "body_bytes": 7546,
+    "body_sha256": "8aea0a9a9af4a69cece11b805255d2693a67d35d22d2210b4e6a2fc06913bdfb",
+    "body_fixture": "not_found_404.html"
+   }
+  },
+  {
+   "seq": 17,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:15:07 GMT",
+   "note": "route probe: ptr view with a non-uuid id",
+   "request": {
+    "method": "GET",
+    "url": "https://efdsearch.senate.gov/search/view/ptr/not-a-uuid/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*"
+    },
+    "cookies_sent": [],
+    "form": null,
+    "csrf_header": null
+   },
+   "response": {
+    "status": 302,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "Location": "/search/home/",
+     "x-frame-options": "DENY",
+     "Content-Length": "0",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:15:07 GMT",
+     "Connection": "keep-alive",
+     "X-Request-ID": "0.51b03b17.1797135307.86fee03d",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "messages",
+      "attributes": [
+       "HttpOnly",
+       "Path=/",
+       "SameSite=Strict",
+       "Secure"
+      ]
+     },
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     },
+     {
+      "name": "bm_s",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Wed, 13 Jan 2027 04:15:07 GMT",
+       "Max-Age=2678400",
+       "Secure",
+       "HttpOnly"
+      ]
+     },
+     {
+      "name": "bm_so",
+      "attributes": [
+       "Domain=.senate.gov",
+       "Path=/",
+       "Expires=Mon, 14 Dec 2026 04:15:07 GMT",
+       "Max-Age=86400",
+       "Secure"
+      ]
+     }
+    ],
+    "body_bytes": 0,
+    "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "body_fixture": null
+   }
+  },
+  {
+   "seq": 18,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:15:09 GMT",
+   "note": "route probe: nonexistent path under /search/",
+   "request": {
+    "method": "GET",
+    "url": "https://efdsearch.senate.gov/search/nonexistent-path/",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*"
+    },
+    "cookies_sent": [],
+    "form": null,
+    "csrf_header": null
+   },
+   "response": {
+    "status": 404,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/html; charset=utf-8",
+     "x-frame-options": "DENY",
+     "Content-Length": "7546",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:15:09 GMT",
+     "Connection": "keep-alive",
+     "X-Request-ID": "0.8e51c317.1797135309.c7a675f4",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     }
+    ],
+    "body_bytes": 7546,
+    "body_sha256": "8aea0a9a9af4a69cece11b805255d2693a67d35d22d2210b4e6a2fc06913bdfb",
+    "body_fixture": "not_found_404.html"
+   }
+  },
+  {
+   "seq": 19,
+   "client": "python-requests",
+   "server_date_header": "Sun, 13 Dec 2026 04:15:11 GMT",
+   "note": "public stylesheet (list numbering of agreement text)",
+   "request": {
+    "method": "GET",
+    "url": "https://efdsearch.senate.gov/static/css/main.css",
+    "headers": {
+     "User-Agent": "insiderdesk-dev/0.1 (public filings research tool)",
+     "Accept": "*/*"
+    },
+    "cookies_sent": [],
+    "form": null,
+    "csrf_header": null
+   },
+   "response": {
+    "status": 200,
+    "headers": {
+     "Server": "gunicorn",
+     "Content-Type": "text/css; charset=\"utf-8\"",
+     "Cache-Control": "max-age=60, public, private",
+     "Access-Control-Allow-Origin": "*",
+     "Last-Modified": "Mon, 16 Nov 2026 15:03:16 GMT",
+     "ETag": "\"6afb6184-61d7f\"",
+     "Content-Length": "400767",
+     "x-content-type-options": "nosniff",
+     "referrer-policy": "same-origin",
+     "Date": "Sun, 13 Dec 2026 04:15:11 GMT",
+     "Connection": "keep-alive",
+     "X-Request-ID": "0.8e51c317.1797135311.c7a68b88",
+     "Strict-Transport-Security": "max-age=31536000"
+    },
+    "set_cookies": [
+     {
+      "name": "33a5c6d97f299a223cb6fc3925909ef7",
+      "attributes": [
+       "path=/",
+       "HttpOnly",
+       "Secure",
+       "SameSite=None"
+      ]
+     }
+    ],
+    "body_bytes": 400767,
+    "body_sha256": "cdf77cb8ffed945c64dde5d02ec19a1866c16481d1bded36e03abd6513a6cba1",
+    "body_fixture": null
+   }
+  }
+ ]
+}

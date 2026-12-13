@@ -1,0 +1,6 @@
+{
+ "description": "Starter alias table for House Clerk index rows that no general rule can resolve. Key = squash(Last)|norm(First)|norm(Suffix)|STATEDST as defined in docs/sources/congress.md section 5.2; value = bioguide id, or null to pin a row as 'not a member'.",
+ "aliases": {
+  "amata|aumua||AS00": "R000600"
+ }
+}

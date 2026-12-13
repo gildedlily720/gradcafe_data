@@ -1,0 +1,41 @@
+                                                                                                                              Filing ID #20034589
+
+                           P                               T                                             R
+               Clerk of the House of Representatives • Legislative Resource Center • B81 Cannon Building • Washington, DC 20515
+
+
+F          I
+Name:                 Hon. Steve Cohen
+Status:               Member
+State/District: TN09
+
+
+T
+ID         Owner Asset                                            Transaction Date                 Notification Amount                 Cap.
+                                                                  Type                             Date                                Gains >
+                                                                                                                                       $200?
+
+                       US Treas Bill Mat 10/29/2026 DTD           P                 05/04/2026 05/12/2026             $50,001 -
+                       10/30/2025 [GS]                                                                                $100,000
+                       F      S      : New
+                       S            O : Stephens Advantage Account
+
+* For the complete list of asset type abbreviations, please visit https://fd.house.gov/reference/asset-type-codes.aspx.
+
+
+I                      V               D
+     Stephens Advantage Account
+     L        : US
+
+
+
+I               P           O
+     Yes        No
+
+
+C                                  S
+    I CERTIFY that the statements I have made on the attached Periodic Transaction Report are true, complete, and correct to the best of
+my knowledge and belief. Further, I CERTIFY that I have disclosed all transactions as required by the STOCK Act.
+
+Digitally Signed: Hon. Steve Cohen , 05/20/2026
+

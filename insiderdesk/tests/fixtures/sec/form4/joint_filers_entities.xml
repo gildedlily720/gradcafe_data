@@ -1,0 +1,91 @@
+<?xml version="1.0"?>
+<!-- SYNTHETIC fixture written for insiderdesk tests. Not a real SEC filing. -->
+<ownershipDocument>
+  <schemaVersion>X0508</schemaVersion>
+  <documentType>4</documentType>
+  <periodOfReport>2026-12-09</periodOfReport>
+  <notSubjectToSection16>0</notSubjectToSection16>
+  <issuer>
+    <issuerCik>0000999002</issuerCik>
+    <issuerName>Example Biosciences Corp</issuerName>
+    <issuerTradingSymbol>EXBI</issuerTradingSymbol>
+  </issuer>
+  <reportingOwner>
+    <reportingOwnerId>
+      <rptOwnerCik>0000999120</rptOwnerCik>
+      <rptOwnerName>Example Ventures Fund II, L.P.</rptOwnerName>
+    </reportingOwnerId>
+    <reportingOwnerRelationship>
+      <isDirector>0</isDirector>
+      <isOfficer>0</isOfficer>
+      <isTenPercentOwner>1</isTenPercentOwner>
+      <isOther>0</isOther>
+    </reportingOwnerRelationship>
+  </reportingOwner>
+  <reportingOwner>
+    <reportingOwnerId>
+      <rptOwnerCik>0000999121</rptOwnerCik>
+      <rptOwnerName>Example Ventures GP LLC</rptOwnerName>
+    </reportingOwnerId>
+    <reportingOwnerRelationship>
+      <isDirector>0</isDirector>
+      <isOfficer>0</isOfficer>
+      <isTenPercentOwner>1</isTenPercentOwner>
+      <isOther>0</isOther>
+    </reportingOwnerRelationship>
+  </reportingOwner>
+  <reportingOwner>
+    <reportingOwnerId>
+      <rptOwnerCik>0000999122</rptOwnerCik>
+      <rptOwnerName>Example Capital Management Inc</rptOwnerName>
+    </reportingOwnerId>
+    <reportingOwnerRelationship>
+      <isDirector>0</isDirector>
+      <isOfficer>0</isOfficer>
+      <isTenPercentOwner>1</isTenPercentOwner>
+      <isOther>0</isOther>
+    </reportingOwnerRelationship>
+  </reportingOwner>
+  <aff10b5One>0</aff10b5One>
+  <nonDerivativeTable>
+    <nonDerivativeTransaction>
+      <securityTitle><value>Common Stock</value></securityTitle>
+      <transactionDate><value>2026-12-09</value></transactionDate>
+      <transactionCoding>
+        <transactionFormType>4</transactionFormType>
+        <transactionCode>P</transactionCode>
+        <equitySwapInvolved>0</equitySwapInvolved>
+      </transactionCoding>
+      <transactionAmounts>
+        <transactionShares><value>100000</value></transactionShares>
+        <transactionPricePerShare><value>6.50</value></transactionPricePerShare>
+        <transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode>
+      </transactionAmounts>
+      <postTransactionAmounts>
+        <sharesOwnedFollowingTransaction><value>2600000</value></sharesOwnedFollowingTransaction>
+      </postTransactionAmounts>
+      <ownershipNature>
+        <directOrIndirectOwnership>
+          <value>D</value>
+          <footnoteId id="F1"/>
+        </directOrIndirectOwnership>
+      </ownershipNature>
+    </nonDerivativeTransaction>
+  </nonDerivativeTable>
+  <footnotes>
+    <footnote id="F1">The shares are held directly by Example Ventures Fund II, L.P. Example Ventures GP LLC is the general partner of the fund and Example Capital Management Inc is its investment manager. Each of them may be deemed to share beneficial ownership of the shares held by the fund.</footnote>
+  </footnotes>
+  <remarks></remarks>
+  <ownerSignature>
+    <signatureName>Example Ventures Fund II, L.P., by Example Ventures GP LLC, its general partner, /s/ Authorized Signatory</signatureName>
+    <signatureDate>2026-12-11</signatureDate>
+  </ownerSignature>
+  <ownerSignature>
+    <signatureName>Example Ventures GP LLC, /s/ Authorized Signatory</signatureName>
+    <signatureDate>2026-12-11</signatureDate>
+  </ownerSignature>
+  <ownerSignature>
+    <signatureName>Example Capital Management Inc, /s/ Authorized Signatory</signatureName>
+    <signatureDate>2026-12-11</signatureDate>
+  </ownerSignature>
+</ownershipDocument>

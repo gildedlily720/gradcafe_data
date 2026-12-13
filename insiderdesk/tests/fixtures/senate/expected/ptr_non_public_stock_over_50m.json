@@ -1,0 +1,71 @@
+{
+ "fixture": "ptr_non_public_stock_over_50m.html",
+ "report_id": "0a93a20c-2a0f-4979-80ca-cc2f61297527",
+ "search_row": [
+  "James Conley",
+  "Justice, II",
+  "Justice II,  James Conley (Senator)",
+  "<a href=\"/search/view/ptr/0a93a20c-2a0f-4979-80ca-cc2f61297527/\" target=\"_blank\">Periodic Transaction Report for 09/28/2026</a>",
+  "09/28/2026"
+ ],
+ "ref": {
+  "source": "senate_ptr",
+  "report_id": "0a93a20c-2a0f-4979-80ca-cc2f61297527",
+  "url": "https://efdsearch.senate.gov/search/view/ptr/0a93a20c-2a0f-4979-80ca-cc2f61297527/",
+  "filer_name": "James Conley Justice, II",
+  "filing_date": "2026-09-28",
+  "first_name": "James Conley",
+  "last_name": "Justice, II",
+  "state_district": null,
+  "amendment": 0,
+  "original_report_date": null,
+  "paper": false,
+  "extra": {
+   "office": "Justice II, James Conley (Senator)",
+   "link_text": "Periodic Transaction Report for 09/28/2026",
+   "link_date": "2026-09-28",
+   "raw_first": "James Conley",
+   "raw_last": "Justice, II"
+  }
+ },
+ "report": {
+  "filer_name": "James Conley Justice II",
+  "filed_at": "2026-09-28T18:13:00Z",
+  "filed_precision": "minute",
+  "rows": [
+   {
+    "row": "1",
+    "tx_date": "2026-08-14",
+    "owner": "self",
+    "owner_raw": "Self",
+    "ticker": null,
+    "asset_name": "Greenbrier Hotel Corporation and Affiliates",
+    "asset_type": "other",
+    "asset_type_raw": "Non-Public Stock",
+    "tx_type": "sale_partial",
+    "tx_type_raw": "Sale (Partial)",
+    "amount_min": 50000001.0,
+    "amount_max": null,
+    "amount_raw": "Over $50,000,000",
+    "notified_date": null,
+    "comment": null,
+    "details": {
+     "company": "Greenbrier Hotel Corporation and Affiliates (White Sulphur Springs, WV)",
+     "description": "Hospitality"
+    }
+   }
+  ],
+  "paper": false,
+  "warnings": [],
+  "extra": {
+   "report_title": "Periodic Transaction Report for 09/28/2026",
+   "report_date": "2026-09-28",
+   "amendment": 0,
+   "filer_heading": "Mr. James Conley Justice II (Justice II, James Conley)",
+   "courtesy_title": "Mr.",
+   "filer_last_first": "Justice II, James Conley",
+   "filed_text": "Filed 09/28/2026 @ 2:13 PM",
+   "stated_total": 1
+  }
+ }
+}

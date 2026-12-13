@@ -1,0 +1,4768 @@
+{
+ "description": "Hand-verified mapping from House Clerk index rows (2025FD.txt) to bioguide ids. See ../MANIFEST.md for how each record was verified.",
+ "index_fixture": "tests/fixtures/congress/house_index/2025FD.zip :: 2025FD.txt",
+ "roster_fixtures": [
+  "tests/fixtures/congress/roster/legislators-current.json",
+  "tests/fixtures/congress/roster/legislators-historical.slice-last-term-ended-2019-01-03-or-later.json"
+ ],
+ "default_rules": {
+  "grace_days_after_term_end": 400,
+  "lead_days_before_term_start": 60,
+  "alias_table": "tests/fixtures/congress/expected/house_alias_table.starter.json",
+  "historical_roster_cutoff": "last term ended on or after 2019-01-03"
+ },
+ "field_meaning": {
+  "row": "one index row, verbatim; when rows_in_group > 1 it stands for that many rows with the same name key, filing type and result",
+  "expected_bioguide": "what the documented default rules (with the starter alias table) return for this row (null = no match)",
+  "acceptable": "every answer a correct matcher may give for this row; anything else is a wrong match",
+  "identity": "who the filer is according to the roster (null when not a member, or when it cannot be established)"
+ },
+ "counts": {
+  "records": 89,
+  "ptr_keys": 0,
+  "hard_case_records": 89
+ },
+ "records": [
+  {
+   "id": 1,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Amata",
+    "First": "Aumua",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "AS00",
+    "Year": "2025",
+    "FilingDate": "5/5/2026",
+    "DocID": "10076091"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "R000600",
+   "acceptable": [
+    "R000600"
+   ],
+   "expected_method": "alias",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "alias-table"
+   ],
+   "identity": {
+    "bioguide": "R000600",
+    "roster_file": "legislators-current",
+    "official_full": "Aumua Amata Coleman Radewagen",
+    "first": "Aumua Amata",
+    "middle": "Coleman",
+    "nickname": null,
+    "last": "Radewagen",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "AS",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "AS",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "at-large-or-delegate",
+    "alias-table"
+   ],
+   "note": "Sitting delegate for American Samoa. The index splits her chiefly title and given name ('Aumua Amata') across Last and First and omits the surname Radewagen: no rule can recover it, so it is the one entry of the starter alias table."
+  },
+  {
+   "id": 2,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Arenholz",
+    "First": "Ashley Hinson",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "IA02",
+    "Year": "2025",
+    "FilingDate": "8/13/2026",
+    "DocID": "10076278"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "H001091",
+   "acceptable": [
+    "H001091"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "medium",
+   "expected_notes": [
+    "roster-surname-in-first-field",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "H001091",
+    "roster_file": "legislators-current",
+    "official_full": "Ashley Hinson",
+    "first": "Ashley",
+    "middle": null,
+    "nickname": null,
+    "last": "Hinson",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "IA",
+     "district": 2,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "IA",
+     "district": 2,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "roster-surname-in-first-field"
+   ],
+   "note": "Index Last is a surname the roster does not know; the roster surname sits at the end of First. Matched by the roster-surname-in-First rule (medium confidence)."
+  },
+  {
+   "id": 3,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Arenholz",
+    "First": "Ashley Hinson",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "IA02",
+    "Year": "2025",
+    "FilingDate": "4/27/2026",
+    "DocID": "30027159"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "H001091",
+   "acceptable": [
+    "H001091"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "medium",
+   "expected_notes": [
+    "roster-surname-in-first-field",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "H001091",
+    "roster_file": "legislators-current",
+    "official_full": "Ashley Hinson",
+    "first": "Ashley",
+    "middle": null,
+    "nickname": null,
+    "last": "Hinson",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "IA",
+     "district": 2,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "IA",
+     "district": 2,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "roster-surname-in-first-field"
+   ],
+   "note": "Index Last is a surname the roster does not know; the roster surname sits at the end of First. Matched by the roster-surname-in-First rule (medium confidence)."
+  },
+  {
+   "id": 4,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "McBath",
+    "First": "Lucia Kay Ms",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "GA07",
+    "Year": "2025",
+    "FilingDate": "9/11/2026",
+    "DocID": "10074842"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "M001208",
+   "acceptable": [
+    "M001208"
+   ],
+   "expected_method": "state",
+   "expected_confidence": "medium",
+   "expected_notes": [
+    "district-mismatch",
+    "last-exact",
+    "first-shared-prefix-3"
+   ],
+   "identity": {
+    "bioguide": "M001208",
+    "roster_file": "legislators-current",
+    "official_full": "Lucy McBath",
+    "first": "Lucy",
+    "middle": null,
+    "nickname": null,
+    "last": "McBath",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "GA",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "GA",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "nickname",
+    "extra-tokens-in-first",
+    "honorific-in-first",
+    "district-differs-from-roster-term"
+   ],
+   "note": "Stale district in the index (GA07; she sits for GA-6 in the 119th Congress). Lucia vs roster first 'Lucy'. Honorific 'Ms' inside First."
+  },
+  {
+   "id": 5,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "McBath",
+    "First": "Lucia Kay Ms",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "GA07",
+    "Year": "2025",
+    "FilingDate": "4/1/2026",
+    "DocID": "30026776"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "M001208",
+   "acceptable": [
+    "M001208"
+   ],
+   "expected_method": "state",
+   "expected_confidence": "medium",
+   "expected_notes": [
+    "district-mismatch",
+    "last-exact",
+    "first-shared-prefix-3"
+   ],
+   "identity": {
+    "bioguide": "M001208",
+    "roster_file": "legislators-current",
+    "official_full": "Lucy McBath",
+    "first": "Lucy",
+    "middle": null,
+    "nickname": null,
+    "last": "McBath",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "GA",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "GA",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "nickname",
+    "extra-tokens-in-first",
+    "honorific-in-first",
+    "district-differs-from-roster-term"
+   ],
+   "note": "Stale district in the index (GA07; she sits for GA-6 in the 119th Congress). Lucia vs roster first 'Lucy'. Honorific 'Ms' inside First."
+  },
+  {
+   "id": 6,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Paulina Luna",
+    "First": "Anna",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "FL13",
+    "Year": "2025",
+    "FilingDate": "5/15/2026",
+    "DocID": "10076371"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "L000596",
+   "acceptable": [
+    "L000596"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-index-has-extra-head",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "L000596",
+    "roster_file": "legislators-current",
+    "official_full": "Anna Paulina Luna",
+    "first": "Anna",
+    "middle": "Paulina",
+    "nickname": null,
+    "last": "Luna",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "FL",
+     "district": 13,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "FL",
+     "district": 13,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "multi-word-surname",
+    "middle-name-in-index-last"
+   ],
+   "note": "Index Last carries the middle name: 'Paulina Luna'; roster last 'Luna', middle 'Paulina'."
+  },
+  {
+   "id": 7,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Coleman",
+    "First": "Bonnie Watson",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "NJ12",
+    "Year": "2025",
+    "FilingDate": "6/9/2026",
+    "DocID": "9116156"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "W000822",
+   "acceptable": [
+    "W000822"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-split-across-first",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "W000822",
+    "roster_file": "legislators-current",
+    "official_full": "Bonnie Watson Coleman",
+    "first": "Bonnie",
+    "middle": null,
+    "nickname": null,
+    "last": "Watson Coleman",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "NJ",
+     "district": 12,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "NJ",
+     "district": 12,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "surname-split-across-fields"
+   ],
+   "note": "Two-word roster surname 'Watson Coleman' split across First and Last."
+  },
+  {
+   "id": 8,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Coleman",
+    "First": "Bonnie Watson",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "NJ12",
+    "Year": "2025",
+    "FilingDate": "6/10/2026",
+    "DocID": "9116127"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "W000822",
+   "acceptable": [
+    "W000822"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-split-across-first",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "W000822",
+    "roster_file": "legislators-current",
+    "official_full": "Bonnie Watson Coleman",
+    "first": "Bonnie",
+    "middle": null,
+    "nickname": null,
+    "last": "Watson Coleman",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "NJ",
+     "district": 12,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "NJ",
+     "district": 12,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "surname-split-across-fields"
+   ],
+   "note": "Two-word roster surname 'Watson Coleman' split across First and Last."
+  },
+  {
+   "id": 9,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Norton",
+    "First": "Eleanor Holmes",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "DC00",
+    "Year": "2025",
+    "FilingDate": "5/12/2026",
+    "DocID": "10076125"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "N000147",
+   "acceptable": [
+    "N000147"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "N000147",
+    "roster_file": "legislators-current",
+    "official_full": "Eleanor Holmes Norton",
+    "first": "Eleanor",
+    "middle": "Holmes",
+    "nickname": null,
+    "last": "Norton",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "DC",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "DC",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "at-large-or-delegate"
+   ],
+   "note": "Delegate (district code 00) with PTR rows."
+  },
+  {
+   "id": 10,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Norton",
+    "First": "Eleanor Holmes",
+    "Suffix": "",
+    "FilingType": "P",
+    "StateDst": "DC00",
+    "Year": "2025",
+    "FilingDate": "3/11/2025",
+    "DocID": "20027950"
+   },
+   "rows_in_group": 2,
+   "expected_bioguide": "N000147",
+   "acceptable": [
+    "N000147"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "N000147",
+    "roster_file": "legislators-current",
+    "official_full": "Eleanor Holmes Norton",
+    "first": "Eleanor",
+    "middle": "Holmes",
+    "nickname": null,
+    "last": "Norton",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "DC",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "DC",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "at-large-or-delegate"
+   ],
+   "note": "Delegate (district code 00) with PTR rows."
+  },
+  {
+   "id": 11,
+   "row": {
+    "Prefix": "",
+    "Last": "Grijalva",
+    "First": "Adelita",
+    "Suffix": "",
+    "FilingType": "C",
+    "StateDst": "AZ07",
+    "Year": "2025",
+    "FilingDate": "5/15/2025",
+    "DocID": "10068048"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": null,
+   "acceptable": [
+    "G000606",
+    null
+   ],
+   "expected_method": "none:first-name-conflict",
+   "expected_confidence": "none",
+   "expected_notes": [
+    "last-exact",
+    "first-name-differs",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "G000606",
+    "roster_file": "legislators-current",
+    "official_full": "Adelita S. Grijalva",
+    "first": "Adelita",
+    "middle": "S.",
+    "nickname": null,
+    "last": "Grijalva",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "AZ",
+     "district": 7,
+     "start": "2025-11-12",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "AZ",
+     "district": 7,
+     "start": "2025-11-12",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "not-yet-seated"
+   },
+   "tags": [
+    "not-yet-seated"
+   ],
+   "note": "Daughter and successor of the previous holder of the same seat (G000551, died in office 2025-03-13). Her candidate row predates her seating (2025-11-12) by 181 days and must NOT be matched to her father; later rows are hers as a sitting member."
+  },
+  {
+   "id": 12,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Grijalva",
+    "First": "Adelita",
+    "Suffix": "",
+    "FilingType": "H",
+    "StateDst": "AZ07",
+    "Year": "2025",
+    "FilingDate": "8/11/2026",
+    "DocID": "10076172"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "G000606",
+   "acceptable": [
+    "G000606"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "G000606",
+    "roster_file": "legislators-current",
+    "official_full": "Adelita S. Grijalva",
+    "first": "Adelita",
+    "middle": "S.",
+    "nickname": null,
+    "last": "Grijalva",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "AZ",
+     "district": 7,
+     "start": "2025-11-12",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "AZ",
+     "district": 7,
+     "start": "2025-11-12",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [],
+   "note": "Daughter and successor of the previous holder of the same seat (G000551, died in office 2025-03-13). Her candidate row predates her seating (2025-11-12) by 181 days and must NOT be matched to her father; later rows are hers as a sitting member."
+  },
+  {
+   "id": 13,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Grijalva",
+    "First": "Adelita",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "AZ07",
+    "Year": "2025",
+    "FilingDate": "4/24/2026",
+    "DocID": "30027131"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "G000606",
+   "acceptable": [
+    "G000606"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "G000606",
+    "roster_file": "legislators-current",
+    "official_full": "Adelita S. Grijalva",
+    "first": "Adelita",
+    "middle": "S.",
+    "nickname": null,
+    "last": "Grijalva",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "AZ",
+     "district": 7,
+     "start": "2025-11-12",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "AZ",
+     "district": 7,
+     "start": "2025-11-12",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [],
+   "note": "Daughter and successor of the previous holder of the same seat (G000551, died in office 2025-03-13). Her candidate row predates her seating (2025-11-12) by 181 days and must NOT be matched to her father; later rows are hers as a sitting member."
+  },
+  {
+   "id": 14,
+   "row": {
+    "Prefix": "Dr.",
+    "Last": "Sanchez",
+    "First": "Monica",
+    "Suffix": "",
+    "FilingType": "C",
+    "StateDst": "CA38",
+    "Year": "2025",
+    "FilingDate": "3/9/2026",
+    "DocID": "10072967"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": null,
+   "acceptable": [
+    null
+   ],
+   "expected_method": "none:first-name-conflict",
+   "expected_confidence": "none",
+   "expected_notes": [
+    "last-exact",
+    "first-name-differs"
+   ],
+   "identity": null,
+   "tags": [],
+   "note": "Candidate (prefix 'Dr.') with the sitting member's surname in the sitting member's district (S001156, Linda T. Sánchez). Must NOT match."
+  },
+  {
+   "id": 15,
+   "row": {
+    "Prefix": "Dr.",
+    "Last": "Sanchez",
+    "First": "Monica",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "CA38",
+    "Year": "2025",
+    "FilingDate": "12/15/2025",
+    "DocID": "30025573"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": null,
+   "acceptable": [
+    null
+   ],
+   "expected_method": "none:first-name-conflict",
+   "expected_confidence": "none",
+   "expected_notes": [
+    "last-exact",
+    "first-name-differs"
+   ],
+   "identity": null,
+   "tags": [],
+   "note": "Candidate (prefix 'Dr.') with the sitting member's surname in the sitting member's district (S001156, Linda T. Sánchez). Must NOT match."
+  },
+  {
+   "id": 16,
+   "row": {
+    "Prefix": "",
+    "Last": "Garcia",
+    "First": "Patty",
+    "Suffix": "",
+    "FilingType": "C",
+    "StateDst": "IL04",
+    "Year": "2025",
+    "FilingDate": "2/2/2026",
+    "DocID": "10073274"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": null,
+   "acceptable": [
+    null
+   ],
+   "expected_method": "none:first-name-conflict",
+   "expected_confidence": "none",
+   "expected_notes": [
+    "last-exact",
+    "first-name-differs"
+   ],
+   "identity": null,
+   "tags": [],
+   "note": "Candidate with the sitting member's surname in the sitting member's district (G000586). Must NOT match."
+  },
+  {
+   "id": 17,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Garcia",
+    "First": "Jesus",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "IL04",
+    "Year": "2025",
+    "FilingDate": "8/13/2026",
+    "DocID": "10074910"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "G000586",
+   "acceptable": [
+    "G000586"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "G000586",
+    "roster_file": "legislators-current",
+    "official_full": "Jesús G. \"Chuy\" García",
+    "first": "Jesús",
+    "middle": "G.",
+    "nickname": "Chuy",
+    "last": "García",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "IL",
+     "district": 4,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "IL",
+     "district": 4,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "accent-in-roster"
+   ],
+   "note": "Roster first 'Jesús' (accent), nickname 'Chuy'; index has no accent."
+  },
+  {
+   "id": 18,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Garcia",
+    "First": "Jesus",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "IL04",
+    "Year": "2025",
+    "FilingDate": "4/1/2026",
+    "DocID": "30026796"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "G000586",
+   "acceptable": [
+    "G000586"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "G000586",
+    "roster_file": "legislators-current",
+    "official_full": "Jesús G. \"Chuy\" García",
+    "first": "Jesús",
+    "middle": "G.",
+    "nickname": "Chuy",
+    "last": "García",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "IL",
+     "district": 4,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "IL",
+     "district": 4,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "accent-in-roster"
+   ],
+   "note": "Roster first 'Jesús' (accent), nickname 'Chuy'; index has no accent."
+  },
+  {
+   "id": 19,
+   "row": {
+    "Prefix": "Mr.",
+    "Last": "Redmond",
+    "First": "Hampton",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "SC02",
+    "Year": "2025",
+    "FilingDate": "9/18/2025",
+    "DocID": "9115661"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": null,
+   "acceptable": [
+    null
+   ],
+   "expected_method": "none:no-candidate",
+   "expected_confidence": "none",
+   "expected_notes": [],
+   "identity": null,
+   "tags": [],
+   "note": "Annual report (type O) by a non-member; prefix 'Mr.'. Type O is not proof of membership."
+  },
+  {
+   "id": 20,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Lalota",
+    "First": "Nicholas Joseph",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "NY01",
+    "Year": "2025",
+    "FilingDate": "8/11/2026",
+    "DocID": "10077693"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "L000598",
+   "acceptable": [
+    "L000598"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "initial+middle"
+   ],
+   "identity": {
+    "bioguide": "L000598",
+    "roster_file": "legislators-current",
+    "official_full": "Nick LaLota",
+    "first": "Nicolas",
+    "middle": "Joseph",
+    "nickname": null,
+    "last": "LaLota",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "NY",
+     "district": 1,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "NY",
+     "district": 1,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Index 'Lalota' vs roster 'LaLota'; index 'Nicholas' vs roster first 'Nicolas', nickname 'Nick'."
+  },
+  {
+   "id": 21,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Lalota",
+    "First": "Nicholas Joseph",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "NY01",
+    "Year": "2025",
+    "FilingDate": "5/13/2026",
+    "DocID": "30027680"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "L000598",
+   "acceptable": [
+    "L000598"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "initial+middle"
+   ],
+   "identity": {
+    "bioguide": "L000598",
+    "roster_file": "legislators-current",
+    "official_full": "Nick LaLota",
+    "first": "Nicolas",
+    "middle": "Joseph",
+    "nickname": null,
+    "last": "LaLota",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "NY",
+     "district": 1,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "NY",
+     "district": 1,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Index 'Lalota' vs roster 'LaLota'; index 'Nicholas' vs roster first 'Nicolas', nickname 'Nick'."
+  },
+  {
+   "id": 22,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Correa",
+    "First": "Lou",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "CA46",
+    "Year": "2025",
+    "FilingDate": "5/15/2026",
+    "DocID": "10077252"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "C001110",
+   "acceptable": [
+    "C001110"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "index-first-matches-roster-middle"
+   ],
+   "identity": {
+    "bioguide": "C001110",
+    "roster_file": "legislators-current",
+    "official_full": "J. Luis Correa",
+    "first": "J.",
+    "middle": "Luis",
+    "nickname": null,
+    "last": "Correa",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "CA",
+     "district": 46,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "CA",
+     "district": 46,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "roster-first-is-an-initial"
+   ],
+   "note": "Roster first 'J.', middle 'Luis'; index uses the short form of the middle name."
+  },
+  {
+   "id": 23,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Craig",
+    "First": "Angela Dawn",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "MN02",
+    "Year": "2025",
+    "FilingDate": "5/14/2026",
+    "DocID": "9116157"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "C001119",
+   "acceptable": [
+    "C001119"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-shared-prefix-3"
+   ],
+   "identity": {
+    "bioguide": "C001119",
+    "roster_file": "legislators-current",
+    "official_full": "Angie Craig",
+    "first": "Angie",
+    "middle": null,
+    "nickname": null,
+    "last": "Craig",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "MN",
+     "district": 2,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "MN",
+     "district": 2,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "nickname",
+    "extra-tokens-in-first"
+   ],
+   "note": "Angela vs roster first 'Angie'."
+  },
+  {
+   "id": 24,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Ellzey",
+    "First": "John Kevin",
+    "Suffix": "Sr",
+    "FilingType": "O",
+    "StateDst": "TX06",
+    "Year": "2025",
+    "FilingDate": "8/13/2026",
+    "DocID": "10075218"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "E000071",
+   "acceptable": [
+    "E000071"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-nickname-table"
+   ],
+   "identity": {
+    "bioguide": "E000071",
+    "roster_file": "legislators-current",
+    "official_full": "Jake Ellzey",
+    "first": "Jake",
+    "middle": null,
+    "nickname": null,
+    "last": "Ellzey",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "TX",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "TX",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "nickname",
+    "extra-tokens-in-first",
+    "suffix"
+   ],
+   "note": "John vs roster first 'Jake' (nickname table); suffix Sr only in the index."
+  },
+  {
+   "id": 25,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Ellzey",
+    "First": "John Kevin",
+    "Suffix": "Sr",
+    "FilingType": "X",
+    "StateDst": "TX06",
+    "Year": "2025",
+    "FilingDate": "4/7/2026",
+    "DocID": "30026875"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "E000071",
+   "acceptable": [
+    "E000071"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-nickname-table"
+   ],
+   "identity": {
+    "bioguide": "E000071",
+    "roster_file": "legislators-current",
+    "official_full": "Jake Ellzey",
+    "first": "Jake",
+    "middle": null,
+    "nickname": null,
+    "last": "Ellzey",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "TX",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "TX",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "nickname",
+    "extra-tokens-in-first",
+    "suffix"
+   ],
+   "note": "John vs roster first 'Jake' (nickname table); suffix Sr only in the index."
+  },
+  {
+   "id": 26,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Evans",
+    "First": "Timothy Gabriel Joseph",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "CO08",
+    "Year": "2025",
+    "FilingDate": "5/15/2026",
+    "DocID": "10078293"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "E000300",
+   "acceptable": [
+    "E000300"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "later-index-token-matches-roster-first"
+   ],
+   "identity": {
+    "bioguide": "E000300",
+    "roster_file": "legislators-current",
+    "official_full": "Gabe Evans",
+    "first": "Gabe",
+    "middle": null,
+    "nickname": null,
+    "last": "Evans",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "CO",
+     "district": 8,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "CO",
+     "district": 8,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Goes by a middle name: roster first 'Gabe'; index First has three given names."
+  },
+  {
+   "id": 27,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Pou",
+    "First": "Nelida",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "NJ09",
+    "Year": "2025",
+    "FilingDate": "5/15/2026",
+    "DocID": "10077198"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "P000621",
+   "acceptable": [
+    "P000621"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-shared-prefix-3"
+   ],
+   "identity": {
+    "bioguide": "P000621",
+    "roster_file": "legislators-current",
+    "official_full": "Nellie Pou",
+    "first": "Nellie",
+    "middle": "Avila",
+    "nickname": null,
+    "last": "Pou",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "NJ",
+     "district": 9,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "NJ",
+     "district": 9,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "nickname"
+   ],
+   "note": "Nelida vs roster first 'Nellie'."
+  },
+  {
+   "id": 28,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Johnson",
+    "First": "James Michael",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "LA04",
+    "Year": "2025",
+    "FilingDate": "8/12/2026",
+    "DocID": "10081199"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "J000299",
+   "acceptable": [
+    "J000299"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "later-index-token-matches-roster-first"
+   ],
+   "identity": {
+    "bioguide": "J000299",
+    "roster_file": "legislators-current",
+    "official_full": "Mike Johnson",
+    "first": "Mike",
+    "middle": null,
+    "nickname": null,
+    "last": "Johnson",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "LA",
+     "district": 4,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "LA",
+     "district": 4,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Goes by a middle name: roster first 'Mike'. One of several sitting members named Johnson; the seat decides."
+  },
+  {
+   "id": 29,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Johnson",
+    "First": "James Michael",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "LA04",
+    "Year": "2025",
+    "FilingDate": "4/15/2026",
+    "DocID": "9115735"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "J000299",
+   "acceptable": [
+    "J000299"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "later-index-token-matches-roster-first"
+   ],
+   "identity": {
+    "bioguide": "J000299",
+    "roster_file": "legislators-current",
+    "official_full": "Mike Johnson",
+    "first": "Mike",
+    "middle": null,
+    "nickname": null,
+    "last": "Johnson",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "LA",
+     "district": 4,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "LA",
+     "district": 4,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Goes by a middle name: roster first 'Mike'. One of several sitting members named Johnson; the seat decides."
+  },
+  {
+   "id": 30,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Bergman",
+    "First": "John",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "MI01",
+    "Year": "2025",
+    "FilingDate": "5/5/2026",
+    "DocID": "10076771"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "B001301",
+   "acceptable": [
+    "B001301"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-nickname-table"
+   ],
+   "identity": {
+    "bioguide": "B001301",
+    "roster_file": "legislators-current",
+    "official_full": "Jack Bergman",
+    "first": "Jack",
+    "middle": null,
+    "nickname": null,
+    "last": "Bergman",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "MI",
+     "district": 1,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "MI",
+     "district": 1,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "nickname"
+   ],
+   "note": "John vs roster first 'Jack' (nickname table)."
+  },
+  {
+   "id": 31,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Barr",
+    "First": "Garland \"Andy\"",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "KY06",
+    "Year": "2025",
+    "FilingDate": "8/10/2026",
+    "DocID": "10074914"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "B001282",
+   "acceptable": [
+    "B001282"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "quoted-nickname-exact"
+   ],
+   "identity": {
+    "bioguide": "B001282",
+    "roster_file": "legislators-current",
+    "official_full": "Andy Barr",
+    "first": "Garland",
+    "middle": null,
+    "nickname": "Andy",
+    "last": "Barr",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "KY",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "KY",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "quoted-nickname-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Double-quoted nickname inside First."
+  },
+  {
+   "id": 32,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Barr",
+    "First": "Garland \"Andy\"",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "KY06",
+    "Year": "2025",
+    "FilingDate": "4/1/2026",
+    "DocID": "30026798"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "B001282",
+   "acceptable": [
+    "B001282"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "quoted-nickname-exact"
+   ],
+   "identity": {
+    "bioguide": "B001282",
+    "roster_file": "legislators-current",
+    "official_full": "Andy Barr",
+    "first": "Garland",
+    "middle": null,
+    "nickname": "Andy",
+    "last": "Barr",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "KY",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "KY",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "quoted-nickname-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Double-quoted nickname inside First."
+  },
+  {
+   "id": 33,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Balint",
+    "First": "Rebecca 'Becca'",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "VT00",
+    "Year": "2025",
+    "FilingDate": "4/30/2026",
+    "DocID": "10075825"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "B001318",
+   "acceptable": [
+    "B001318"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "quoted-nickname-exact"
+   ],
+   "identity": {
+    "bioguide": "B001318",
+    "roster_file": "legislators-current",
+    "official_full": "Becca Balint",
+    "first": "Becca",
+    "middle": "A.",
+    "nickname": null,
+    "last": "Balint",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "VT",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "VT",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "quoted-nickname-in-first",
+    "extra-tokens-in-first",
+    "at-large-or-delegate"
+   ],
+   "note": "Single-quoted nickname inside First; at-large district 00."
+  },
+  {
+   "id": 34,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Vindman",
+    "First": "Yevgeny 'Eugene'",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "VA07",
+    "Year": "2025",
+    "FilingDate": "8/13/2026",
+    "DocID": "10074947"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "V000138",
+   "acceptable": [
+    "V000138"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "quoted-nickname-exact"
+   ],
+   "identity": {
+    "bioguide": "V000138",
+    "roster_file": "legislators-current",
+    "official_full": "Eugene Simon Vindman",
+    "first": "Eugene",
+    "middle": "Simon",
+    "nickname": null,
+    "last": "Vindman",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "VA",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "VA",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "quoted-nickname-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Single-quoted name inside First is the roster first name."
+  },
+  {
+   "id": 35,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Vindman",
+    "First": "Yevgeny 'Eugene'",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "VA07",
+    "Year": "2025",
+    "FilingDate": "4/1/2026",
+    "DocID": "30026812"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "V000138",
+   "acceptable": [
+    "V000138"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "quoted-nickname-exact"
+   ],
+   "identity": {
+    "bioguide": "V000138",
+    "roster_file": "legislators-current",
+    "official_full": "Eugene Simon Vindman",
+    "first": "Eugene",
+    "middle": "Simon",
+    "nickname": null,
+    "last": "Vindman",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "VA",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "VA",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "quoted-nickname-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Single-quoted name inside First is the roster first name."
+  },
+  {
+   "id": 36,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Brown",
+    "First": "M Shontel",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "OH11",
+    "Year": "2025",
+    "FilingDate": "8/13/2026",
+    "DocID": "10078356"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "B001313",
+   "acceptable": [
+    "B001313"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "later-index-token-matches-roster-first"
+   ],
+   "identity": {
+    "bioguide": "B001313",
+    "roster_file": "legislators-current",
+    "official_full": "Shontel M. Brown",
+    "first": "Shontel",
+    "middle": "M.",
+    "nickname": null,
+    "last": "Brown",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "OH",
+     "district": 11,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "OH",
+     "district": 11,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Leading initial without a period, then the name she goes by."
+  },
+  {
+   "id": 37,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Brown",
+    "First": "M Shontel",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "OH11",
+    "Year": "2025",
+    "FilingDate": "5/15/2026",
+    "DocID": "30028007"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "B001313",
+   "acceptable": [
+    "B001313"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "later-index-token-matches-roster-first"
+   ],
+   "identity": {
+    "bioguide": "B001313",
+    "roster_file": "legislators-current",
+    "official_full": "Shontel M. Brown",
+    "first": "Shontel",
+    "middle": "M.",
+    "nickname": null,
+    "last": "Brown",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "OH",
+     "district": 11,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "OH",
+     "district": 11,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Leading initial without a period, then the name she goes by."
+  },
+  {
+   "id": 38,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Krishnamoorthi",
+    "First": "S. Raja",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "IL08",
+    "Year": "2025",
+    "FilingDate": "8/3/2026",
+    "DocID": "10074805"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "K000391",
+   "acceptable": [
+    "K000391"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "later-index-token-matches-roster-first"
+   ],
+   "identity": {
+    "bioguide": "K000391",
+    "roster_file": "legislators-current",
+    "official_full": "Raja Krishnamoorthi",
+    "first": "Raja",
+    "middle": null,
+    "nickname": null,
+    "last": "Krishnamoorthi",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "IL",
+     "district": 8,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "IL",
+     "district": 8,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Leading initial, then the name he goes by."
+  },
+  {
+   "id": 39,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Krishnamoorthi",
+    "First": "S. Raja",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "IL08",
+    "Year": "2025",
+    "FilingDate": "4/1/2026",
+    "DocID": "30026761"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "K000391",
+   "acceptable": [
+    "K000391"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "later-index-token-matches-roster-first"
+   ],
+   "identity": {
+    "bioguide": "K000391",
+    "roster_file": "legislators-current",
+    "official_full": "Raja Krishnamoorthi",
+    "first": "Raja",
+    "middle": null,
+    "nickname": null,
+    "last": "Krishnamoorthi",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "IL",
+     "district": 8,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "IL",
+     "district": 8,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Leading initial, then the name he goes by."
+  },
+  {
+   "id": 40,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Moore",
+    "First": "Felix Barry",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "AL01",
+    "Year": "2025",
+    "FilingDate": "4/29/2026",
+    "DocID": "10076378"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "M001212",
+   "acceptable": [
+    "M001212"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "later-index-token-matches-roster-first"
+   ],
+   "identity": {
+    "bioguide": "M001212",
+    "roster_file": "legislators-current",
+    "official_full": "Barry Moore",
+    "first": "Barry",
+    "middle": null,
+    "nickname": null,
+    "last": "Moore",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "AL",
+     "district": 1,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "AL",
+     "district": 1,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Goes by a middle name: roster first 'Barry'. Several sitting members named Moore; the seat decides."
+  },
+  {
+   "id": 41,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Van Duyne",
+    "First": "Elizabeth Ann",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "TX24",
+    "Year": "2025",
+    "FilingDate": "8/13/2026",
+    "DocID": "10081582"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "V000134",
+   "acceptable": [
+    "V000134"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "initial+middle"
+   ],
+   "identity": {
+    "bioguide": "V000134",
+    "roster_file": "legislators-current",
+    "official_full": "Beth Van Duyne",
+    "first": "Beth",
+    "middle": "Ann",
+    "nickname": null,
+    "last": "Van Duyne",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "TX",
+     "district": 24,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "TX",
+     "district": 24,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first",
+    "multi-word-surname"
+   ],
+   "note": "Elizabeth vs roster first 'Beth'; two-word surname."
+  },
+  {
+   "id": 42,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Van Duyne",
+    "First": "Elizabeth Ann",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "TX24",
+    "Year": "2025",
+    "FilingDate": "4/29/2026",
+    "DocID": "9115792"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "V000134",
+   "acceptable": [
+    "V000134"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "initial+middle"
+   ],
+   "identity": {
+    "bioguide": "V000134",
+    "roster_file": "legislators-current",
+    "official_full": "Beth Van Duyne",
+    "first": "Beth",
+    "middle": "Ann",
+    "nickname": null,
+    "last": "Van Duyne",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "TX",
+     "district": 24,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "TX",
+     "district": 24,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first",
+    "multi-word-surname"
+   ],
+   "note": "Elizabeth vs roster first 'Beth'; two-word surname."
+  },
+  {
+   "id": 43,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Ezell",
+    "First": "Walter Michael",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "MS04",
+    "Year": "2025",
+    "FilingDate": "7/22/2026",
+    "DocID": "10075579"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "E000235",
+   "acceptable": [
+    "E000235"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "later-index-token-matches-roster-first"
+   ],
+   "identity": {
+    "bioguide": "E000235",
+    "roster_file": "legislators-current",
+    "official_full": "Mike Ezell",
+    "first": "Mike",
+    "middle": null,
+    "nickname": null,
+    "last": "Ezell",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "MS",
+     "district": 4,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "MS",
+     "district": 4,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Goes by a middle name: roster first 'Mike'."
+  },
+  {
+   "id": 44,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Ezell",
+    "First": "Walter Michael",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "MS04",
+    "Year": "2025",
+    "FilingDate": "4/14/2026",
+    "DocID": "30026961"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "E000235",
+   "acceptable": [
+    "E000235"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "later-index-token-matches-roster-first"
+   ],
+   "identity": {
+    "bioguide": "E000235",
+    "roster_file": "legislators-current",
+    "official_full": "Mike Ezell",
+    "first": "Mike",
+    "middle": null,
+    "nickname": null,
+    "last": "Ezell",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "MS",
+     "district": 4,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "MS",
+     "district": 4,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Goes by a middle name: roster first 'Mike'."
+  },
+  {
+   "id": 45,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Emmer",
+    "First": "Thomas Earl",
+    "Suffix": "Jr",
+    "FilingType": "O",
+    "StateDst": "MN06",
+    "Year": "2025",
+    "FilingDate": "4/29/2026",
+    "DocID": "9116158"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "E000294",
+   "acceptable": [
+    "E000294"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-nickname-table"
+   ],
+   "identity": {
+    "bioguide": "E000294",
+    "roster_file": "legislators-current",
+    "official_full": "Tom Emmer",
+    "first": "Tom",
+    "middle": null,
+    "nickname": null,
+    "last": "Emmer",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "MN",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "MN",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "nickname",
+    "extra-tokens-in-first",
+    "suffix"
+   ],
+   "note": "Thomas vs roster first 'Tom'; suffix."
+  },
+  {
+   "id": 46,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Kelly",
+    "First": "John Trent",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "MS01",
+    "Year": "2025",
+    "FilingDate": "4/20/2026",
+    "DocID": "10075653"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "K000388",
+   "acceptable": [
+    "K000388"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "later-index-token-matches-roster-first"
+   ],
+   "identity": {
+    "bioguide": "K000388",
+    "roster_file": "legislators-current",
+    "official_full": "Trent Kelly",
+    "first": "Trent",
+    "middle": null,
+    "nickname": null,
+    "last": "Kelly",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "MS",
+     "district": 1,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "MS",
+     "district": 1,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Goes by a middle name: roster first 'Trent'. Several sitting members named Kelly."
+  },
+  {
+   "id": 47,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Murphy",
+    "First": "Greg Francis",
+    "Suffix": "",
+    "FilingType": "A",
+    "StateDst": "NC03",
+    "Year": "2025",
+    "FilingDate": "10/13/2026",
+    "DocID": "10083062"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "M001210",
+   "acceptable": [
+    "M001210"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "initial+middle"
+   ],
+   "identity": {
+    "bioguide": "M001210",
+    "roster_file": "legislators-current",
+    "official_full": "Gregory F. Murphy",
+    "first": "Gregory",
+    "middle": "Francis",
+    "nickname": null,
+    "last": "Murphy",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "NC",
+     "district": 3,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "NC",
+     "district": 3,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Greg vs roster first 'Gregory'."
+  },
+  {
+   "id": 48,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Murphy",
+    "First": "Greg Francis",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "NC03",
+    "Year": "2025",
+    "FilingDate": "5/11/2026",
+    "DocID": "10075847"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "M001210",
+   "acceptable": [
+    "M001210"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "initial+middle"
+   ],
+   "identity": {
+    "bioguide": "M001210",
+    "roster_file": "legislators-current",
+    "official_full": "Gregory F. Murphy",
+    "first": "Gregory",
+    "middle": "Francis",
+    "nickname": null,
+    "last": "Murphy",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "NC",
+     "district": 3,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "NC",
+     "district": 3,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first"
+   ],
+   "note": "Greg vs roster first 'Gregory'."
+  },
+  {
+   "id": 49,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Sewell",
+    "First": "Terrycina Andrea",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "AL07",
+    "Year": "2025",
+    "FilingDate": "6/8/2026",
+    "DocID": "9116094"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "S001185",
+   "acceptable": [
+    "S001185"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-shared-prefix-3"
+   ],
+   "identity": {
+    "bioguide": "S001185",
+    "roster_file": "legislators-current",
+    "official_full": "Terri A. Sewell",
+    "first": "Terri",
+    "middle": "A.",
+    "nickname": null,
+    "last": "Sewell",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "AL",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "AL",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "nickname",
+    "extra-tokens-in-first"
+   ],
+   "note": "Terrycina vs roster first 'Terri'."
+  },
+  {
+   "id": 50,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Costa",
+    "First": "James M.",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "CA21",
+    "Year": "2025",
+    "FilingDate": "5/8/2026",
+    "DocID": "30027457"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "C001059",
+   "acceptable": [
+    "C001059"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-nickname-table"
+   ],
+   "identity": {
+    "bioguide": "C001059",
+    "roster_file": "legislators-current",
+    "official_full": "Jim Costa",
+    "first": "Jim",
+    "middle": null,
+    "nickname": null,
+    "last": "Costa",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "CA",
+     "district": 21,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "CA",
+     "district": 21,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "nickname",
+    "extra-tokens-in-first"
+   ],
+   "note": "James vs roster first 'Jim'."
+  },
+  {
+   "id": 51,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Franklin",
+    "First": "Scott Mr",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "FL18",
+    "Year": "2025",
+    "FilingDate": "5/14/2026",
+    "DocID": "30027945"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "F000472",
+   "acceptable": [
+    "F000472"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "F000472",
+    "roster_file": "legislators-current",
+    "official_full": "Scott Franklin",
+    "first": "C.",
+    "middle": "Scott",
+    "nickname": null,
+    "last": "Franklin",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "FL",
+     "district": 18,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "FL",
+     "district": 18,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "honorific-in-first",
+    "roster-first-is-an-initial"
+   ],
+   "note": "Honorific after the first name; roster first 'C.', middle 'Scott'."
+  },
+  {
+   "id": 52,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "McCormick",
+    "First": "Richard Dean Dr",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "GA06",
+    "Year": "2025",
+    "FilingDate": "7/29/2026",
+    "DocID": "10075846"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "M001218",
+   "acceptable": [
+    "M001218"
+   ],
+   "expected_method": "state",
+   "expected_confidence": "medium",
+   "expected_notes": [
+    "district-mismatch",
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "M001218",
+    "roster_file": "legislators-current",
+    "official_full": "Richard McCormick",
+    "first": "Rich",
+    "middle": "Dean",
+    "nickname": null,
+    "last": "McCormick",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "GA",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "GA",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "honorific-in-first",
+    "district-differs-from-roster-term"
+   ],
+   "note": "Stale district in the index (GA06; he sits for GA-7 in the 119th Congress, and sat for GA-6 until 2025-01-03). Honorific 'Dr' inside First."
+  },
+  {
+   "id": 53,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "McCormick",
+    "First": "Richard Dean Dr",
+    "Suffix": "",
+    "FilingType": "P",
+    "StateDst": "GA06",
+    "Year": "2025",
+    "FilingDate": "9/17/2025",
+    "DocID": "20030699"
+   },
+   "rows_in_group": 3,
+   "expected_bioguide": "M001218",
+   "acceptable": [
+    "M001218"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "M001218",
+    "roster_file": "legislators-current",
+    "official_full": "Richard McCormick",
+    "first": "Rich",
+    "middle": "Dean",
+    "nickname": null,
+    "last": "McCormick",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "GA",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "GA",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "honorific-in-first",
+    "district-differs-from-roster-term"
+   ],
+   "note": "Stale district in the index (GA06; he sits for GA-7 in the 119th Congress, and sat for GA-6 until 2025-01-03). Honorific 'Dr' inside First."
+  },
+  {
+   "id": 54,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "McCormick",
+    "First": "Richard Dean Dr",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "GA06",
+    "Year": "2025",
+    "FilingDate": "5/14/2026",
+    "DocID": "30027916"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "M001218",
+   "acceptable": [
+    "M001218"
+   ],
+   "expected_method": "state",
+   "expected_confidence": "medium",
+   "expected_notes": [
+    "district-mismatch",
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "M001218",
+    "roster_file": "legislators-current",
+    "official_full": "Richard McCormick",
+    "first": "Rich",
+    "middle": "Dean",
+    "nickname": null,
+    "last": "McCormick",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "GA",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "GA",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "honorific-in-first",
+    "district-differs-from-roster-term"
+   ],
+   "note": "Stale district in the index (GA06; he sits for GA-7 in the 119th Congress, and sat for GA-6 until 2025-01-03). Honorific 'Dr' inside First."
+  },
+  {
+   "id": 55,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Barragan",
+    "First": "Nanette",
+    "Suffix": "",
+    "FilingType": "A",
+    "StateDst": "CA44",
+    "Year": "2025",
+    "FilingDate": "7/27/2026",
+    "DocID": "10081390"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "B001300",
+   "acceptable": [
+    "B001300"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "B001300",
+    "roster_file": "legislators-current",
+    "official_full": "Nanette Diaz Barragán",
+    "first": "Nanette",
+    "middle": "Diaz",
+    "nickname": null,
+    "last": "Barragán",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "CA",
+     "district": 44,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "CA",
+     "district": 44,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "accent-in-roster"
+   ],
+   "note": "Roster last 'Barragán' (accent); index has none."
+  },
+  {
+   "id": 56,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Barragan",
+    "First": "Nanette",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "CA44",
+    "Year": "2025",
+    "FilingDate": "7/27/2026",
+    "DocID": "10078029"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "B001300",
+   "acceptable": [
+    "B001300"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "B001300",
+    "roster_file": "legislators-current",
+    "official_full": "Nanette Diaz Barragán",
+    "first": "Nanette",
+    "middle": "Diaz",
+    "nickname": null,
+    "last": "Barragán",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "CA",
+     "district": 44,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "CA",
+     "district": 44,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "accent-in-roster"
+   ],
+   "note": "Roster last 'Barragán' (accent); index has none."
+  },
+  {
+   "id": 57,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Barragan",
+    "First": "Nanette",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "CA44",
+    "Year": "2025",
+    "FilingDate": "5/13/2026",
+    "DocID": "30027861"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "B001300",
+   "acceptable": [
+    "B001300"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "B001300",
+    "roster_file": "legislators-current",
+    "official_full": "Nanette Diaz Barragán",
+    "first": "Nanette",
+    "middle": "Diaz",
+    "nickname": null,
+    "last": "Barragán",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "CA",
+     "district": 44,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "CA",
+     "district": 44,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "accent-in-roster"
+   ],
+   "note": "Roster last 'Barragán' (accent); index has none."
+  },
+  {
+   "id": 58,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Velázquez",
+    "First": "Nydia M.",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "NY07",
+    "Year": "2025",
+    "FilingDate": "5/12/2026",
+    "DocID": "10077087"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "V000081",
+   "acceptable": [
+    "V000081"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "V000081",
+    "roster_file": "legislators-current",
+    "official_full": "Nydia M. Velázquez",
+    "first": "Nydia",
+    "middle": "M.",
+    "nickname": null,
+    "last": "Velázquez",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "NY",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "NY",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "non-ascii-in-index",
+    "accent-in-roster"
+   ],
+   "note": "Accent present in the index and in the roster."
+  },
+  {
+   "id": 59,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "De La Cruz",
+    "First": "Monica",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "TX15",
+    "Year": "2025",
+    "FilingDate": "5/25/2026",
+    "DocID": "10075630"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "D000594",
+   "acceptable": [
+    "D000594"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "D000594",
+    "roster_file": "legislators-current",
+    "official_full": "Monica De La Cruz",
+    "first": "Mónica",
+    "middle": null,
+    "nickname": null,
+    "last": "De La Cruz",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "TX",
+     "district": 15,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "TX",
+     "district": 15,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "multi-word-surname",
+    "accent-in-roster"
+   ],
+   "note": "Three-word surname; roster first 'Mónica' (accent)."
+  },
+  {
+   "id": 60,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "De La Cruz",
+    "First": "Monica",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "TX15",
+    "Year": "2025",
+    "FilingDate": "4/14/2026",
+    "DocID": "30026986"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "D000594",
+   "acceptable": [
+    "D000594"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "D000594",
+    "roster_file": "legislators-current",
+    "official_full": "Monica De La Cruz",
+    "first": "Mónica",
+    "middle": null,
+    "nickname": null,
+    "last": "De La Cruz",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "TX",
+     "district": 15,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "TX",
+     "district": 15,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "multi-word-surname",
+    "accent-in-roster"
+   ],
+   "note": "Three-word surname; roster first 'Mónica' (accent)."
+  },
+  {
+   "id": 61,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "King-Hinds",
+    "First": "Kimberlyn Kay",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "MP00",
+    "Year": "2025",
+    "FilingDate": "5/13/2026",
+    "DocID": "10077466"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "K000404",
+   "acceptable": [
+    "K000404"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "K000404",
+    "roster_file": "legislators-current",
+    "official_full": "Kimberlyn King-Hinds",
+    "first": "Kimberlyn",
+    "middle": "Kay",
+    "nickname": null,
+    "last": "King-Hinds",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "MP",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "MP",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "multi-word-surname",
+    "at-large-or-delegate"
+   ],
+   "note": "Delegate (Northern Mariana Islands); hyphenated surname."
+  },
+  {
+   "id": 62,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Moylan",
+    "First": "James C.",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "GU00",
+    "Year": "2025",
+    "FilingDate": "5/14/2026",
+    "DocID": "10076785"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "M001219",
+   "acceptable": [
+    "M001219"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "M001219",
+    "roster_file": "legislators-current",
+    "official_full": "James C. Moylan",
+    "first": "James (Jim)",
+    "middle": "Camacho",
+    "nickname": null,
+    "last": "Moylan",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "GU",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "GU",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "at-large-or-delegate"
+   ],
+   "note": "Delegate (Guam); roster first is spelled 'James (Jim)'."
+  },
+  {
+   "id": 63,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Plaskett",
+    "First": "Stacey",
+    "Suffix": "",
+    "FilingType": "O",
+    "StateDst": "VI00",
+    "Year": "2025",
+    "FilingDate": "8/31/2026",
+    "DocID": "10082756"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "P000610",
+   "acceptable": [
+    "P000610"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "P000610",
+    "roster_file": "legislators-current",
+    "official_full": "Stacey E. Plaskett",
+    "first": "Stacey",
+    "middle": "E.",
+    "nickname": null,
+    "last": "Plaskett",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "VI",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "VI",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "at-large-or-delegate"
+   ],
+   "note": "Delegate (Virgin Islands)."
+  },
+  {
+   "id": 64,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Plaskett",
+    "First": "Stacey",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "VI00",
+    "Year": "2025",
+    "FilingDate": "6/8/2026",
+    "DocID": "9116055"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "P000610",
+   "acceptable": [
+    "P000610"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "P000610",
+    "roster_file": "legislators-current",
+    "official_full": "Stacey E. Plaskett",
+    "first": "Stacey",
+    "middle": "E.",
+    "nickname": null,
+    "last": "Plaskett",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "VI",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "VI",
+     "district": 0,
+     "start": "2025-01-03",
+     "end": "2027-01-03"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "at-large-or-delegate"
+   ],
+   "note": "Delegate (Virgin Islands)."
+  },
+  {
+   "id": 65,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Waltz",
+    "First": "Michael",
+    "Suffix": "",
+    "FilingType": "E",
+    "StateDst": "FL06",
+    "Year": "2025",
+    "FilingDate": "5/27/2025",
+    "DocID": "40004775"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "W000823",
+   "acceptable": [
+    "W000823",
+    null
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "W000823",
+    "roster_file": "legislators-historical",
+    "official_full": "Michael Waltz",
+    "first": "Michael",
+    "middle": null,
+    "nickname": null,
+    "last": "Waltz",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "FL",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2025-01-20"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "FL",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2025-01-20"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "former-member"
+   ],
+   "note": "Left the House on 2025-01-20; PTR filed afterwards."
+  },
+  {
+   "id": 66,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Waltz",
+    "First": "Michael",
+    "Suffix": "",
+    "FilingType": "P",
+    "StateDst": "FL06",
+    "Year": "2025",
+    "FilingDate": "1/23/2025",
+    "DocID": "20026639"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "W000823",
+   "acceptable": [
+    "W000823"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "W000823",
+    "roster_file": "legislators-historical",
+    "official_full": "Michael Waltz",
+    "first": "Michael",
+    "middle": null,
+    "nickname": null,
+    "last": "Waltz",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "FL",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2025-01-20"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "FL",
+     "district": 6,
+     "start": "2025-01-03",
+     "end": "2025-01-20"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "former-member"
+   ],
+   "note": "Left the House on 2025-01-20; PTR filed afterwards."
+  },
+  {
+   "id": 67,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Manning",
+    "First": "Kathy",
+    "Suffix": "",
+    "FilingType": "P",
+    "StateDst": "NC06",
+    "Year": "2025",
+    "FilingDate": "1/27/2025",
+    "DocID": "20026638"
+   },
+   "rows_in_group": 2,
+   "expected_bioguide": "M001135",
+   "acceptable": [
+    "M001135"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "M001135",
+    "roster_file": "legislators-historical",
+    "official_full": "Kathy E. Manning",
+    "first": "Kathy",
+    "middle": "Ellen",
+    "nickname": null,
+    "last": "Manning",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "NC",
+     "district": 6,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "NC",
+     "district": 6,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "former-member"
+   ],
+   "note": "Left the House on 2025-01-03; PTR filed afterwards."
+  },
+  {
+   "id": 68,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Manning",
+    "First": "Kathy",
+    "Suffix": "",
+    "FilingType": "T",
+    "StateDst": "NC06",
+    "Year": "2025",
+    "FilingDate": "4/21/2025",
+    "DocID": "10063235"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "M001135",
+   "acceptable": [
+    "M001135",
+    null
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "M001135",
+    "roster_file": "legislators-historical",
+    "official_full": "Kathy E. Manning",
+    "first": "Kathy",
+    "middle": "Ellen",
+    "nickname": null,
+    "last": "Manning",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "NC",
+     "district": 6,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "NC",
+     "district": 6,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "former-member"
+   ],
+   "note": "Left the House on 2025-01-03; PTR filed afterwards."
+  },
+  {
+   "id": 69,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Manning",
+    "First": "Kathy",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "NC06",
+    "Year": "2025",
+    "FilingDate": "1/9/2025",
+    "DocID": "30022466"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "M001135",
+   "acceptable": [
+    "M001135",
+    null
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "M001135",
+    "roster_file": "legislators-historical",
+    "official_full": "Kathy E. Manning",
+    "first": "Kathy",
+    "middle": "Ellen",
+    "nickname": null,
+    "last": "Manning",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "NC",
+     "district": 6,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "NC",
+     "district": 6,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "former-member"
+   ],
+   "note": "Left the House on 2025-01-03; PTR filed afterwards."
+  },
+  {
+   "id": 70,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Green",
+    "First": "Mark Dr",
+    "Suffix": "",
+    "FilingType": "P",
+    "StateDst": "TN07",
+    "Year": "2025",
+    "FilingDate": "1/13/2025",
+    "DocID": "20026538"
+   },
+   "rows_in_group": 8,
+   "expected_bioguide": "G000590",
+   "acceptable": [
+    "G000590"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "G000590",
+    "roster_file": "legislators-historical",
+    "official_full": "Mark E. Green",
+    "first": "Mark",
+    "middle": "E.",
+    "nickname": null,
+    "last": "Green",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "TN",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2025-07-21"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "TN",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2025-07-21"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "honorific-in-first"
+   ],
+   "note": "Left the House on 2025-07-21; rows on both sides of that date. Honorific 'Dr' inside First."
+  },
+  {
+   "id": 71,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Green",
+    "First": "Mark Dr",
+    "Suffix": "",
+    "FilingType": "T",
+    "StateDst": "TN07",
+    "Year": "2025",
+    "FilingDate": "8/12/2025",
+    "DocID": "10071977"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "G000590",
+   "acceptable": [
+    "G000590",
+    null
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "G000590",
+    "roster_file": "legislators-historical",
+    "official_full": "Mark E. Green",
+    "first": "Mark",
+    "middle": "E.",
+    "nickname": null,
+    "last": "Green",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "TN",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2025-07-21"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "TN",
+     "district": 7,
+     "start": "2025-01-03",
+     "end": "2025-07-21"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "honorific-in-first",
+    "former-member"
+   ],
+   "note": "Left the House on 2025-07-21; rows on both sides of that date. Honorific 'Dr' inside First."
+  },
+  {
+   "id": 72,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Connolly",
+    "First": "Gerald E.",
+    "Suffix": "",
+    "FilingType": "P",
+    "StateDst": "VA11",
+    "Year": "2025",
+    "FilingDate": "2/6/2025",
+    "DocID": "20026724"
+   },
+   "rows_in_group": 2,
+   "expected_bioguide": "C001078",
+   "acceptable": [
+    "C001078"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "C001078",
+    "roster_file": "legislators-historical",
+    "official_full": "Gerald E. Connolly",
+    "first": "Gerald",
+    "middle": "E.",
+    "nickname": null,
+    "last": "Connolly",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "VA",
+     "district": 11,
+     "start": "2025-01-03",
+     "end": "2025-05-21"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "VA",
+     "district": 11,
+     "start": "2025-01-03",
+     "end": "2025-05-21"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "extra-tokens-in-first"
+   ],
+   "note": "Died in office 2025-05-21; PTR rows shortly before."
+  },
+  {
+   "id": 73,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Sherrill",
+    "First": "Mikie",
+    "Suffix": "",
+    "FilingType": "P",
+    "StateDst": "NJ11",
+    "Year": "2025",
+    "FilingDate": "3/10/2025",
+    "DocID": "20027937"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "S001207",
+   "acceptable": [
+    "S001207"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "S001207",
+    "roster_file": "legislators-historical",
+    "official_full": "Mikie Sherrill",
+    "first": "Mikie",
+    "middle": null,
+    "nickname": null,
+    "last": "Sherrill",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "NJ",
+     "district": 11,
+     "start": "2025-01-03",
+     "end": "2025-11-20"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "NJ",
+     "district": 11,
+     "start": "2025-01-03",
+     "end": "2025-11-20"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [],
+   "note": "Left the House on 2025-11-20; termination report afterwards."
+  },
+  {
+   "id": 74,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Sherrill",
+    "First": "Mikie",
+    "Suffix": "",
+    "FilingType": "T",
+    "StateDst": "NJ11",
+    "Year": "2025",
+    "FilingDate": "1/2/2026",
+    "DocID": "10072992"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "S001207",
+   "acceptable": [
+    "S001207",
+    null
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "S001207",
+    "roster_file": "legislators-historical",
+    "official_full": "Mikie Sherrill",
+    "first": "Mikie",
+    "middle": null,
+    "nickname": null,
+    "last": "Sherrill",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "NJ",
+     "district": 11,
+     "start": "2025-01-03",
+     "end": "2025-11-20"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "NJ",
+     "district": 11,
+     "start": "2025-01-03",
+     "end": "2025-11-20"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "former-member"
+   ],
+   "note": "Left the House on 2025-11-20; termination report afterwards."
+  },
+  {
+   "id": 75,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Banks",
+    "First": "James E Hon",
+    "Suffix": "",
+    "FilingType": "E",
+    "StateDst": "IN03",
+    "Year": "2025",
+    "FilingDate": "1/7/2025",
+    "DocID": "8220720"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "B001299",
+   "acceptable": [
+    "B001299",
+    null
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-nickname-table",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "B001299",
+    "roster_file": "legislators-current",
+    "official_full": "Jim Banks",
+    "first": "Jim",
+    "middle": null,
+    "nickname": null,
+    "last": "Banks",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "IN",
+     "district": 3,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "latest_term": {
+     "type": "sen",
+     "state": "IN",
+     "district": null,
+     "start": "2025-01-03",
+     "end": "2031-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "nickname",
+    "extra-tokens-in-first",
+    "honorific-in-first",
+    "former-member",
+    "chamber-switch-now-senator"
+   ],
+   "note": "Moved to the Senate on 2025-01-03; House row filed four days later. Honorific after the name."
+  },
+  {
+   "id": 76,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Rodgers",
+    "First": "Cathy McMorris",
+    "Suffix": "",
+    "FilingType": "T",
+    "StateDst": "WA05",
+    "Year": "2025",
+    "FilingDate": "1/18/2025",
+    "DocID": "10063285"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "M001159",
+   "acceptable": [
+    "M001159",
+    null
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-split-across-first",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "M001159",
+    "roster_file": "legislators-historical",
+    "official_full": "Cathy McMorris Rodgers",
+    "first": "Cathy",
+    "middle": "Anne",
+    "nickname": null,
+    "last": "McMorris Rodgers",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "WA",
+     "district": 5,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "WA",
+     "district": 5,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "surname-split-across-fields",
+    "former-member"
+   ],
+   "note": "Former member; two-word roster surname 'McMorris Rodgers' split across First and Last."
+  },
+  {
+   "id": 77,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Gonzalez Colon",
+    "First": "Jenniffer",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "PR00",
+    "Year": "2025",
+    "FilingDate": "1/31/2025",
+    "DocID": "30022492"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "G000582",
+   "acceptable": [
+    "G000582",
+    null
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "G000582",
+    "roster_file": "legislators-historical",
+    "official_full": "Jenniffer González-Colón",
+    "first": "Jenniffer",
+    "middle": null,
+    "nickname": null,
+    "last": "González-Colón",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "PR",
+     "district": 0,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "PR",
+     "district": 0,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "multi-word-surname",
+    "accent-in-roster",
+    "at-large-or-delegate",
+    "former-member"
+   ],
+   "note": "Former Resident Commissioner; roster last 'González-Colón' (accents and hyphen), index has a space."
+  },
+  {
+   "id": 78,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Gonzalez-Colon",
+    "First": "Jenniffer",
+    "Suffix": "",
+    "FilingType": "T",
+    "StateDst": "PR00",
+    "Year": "2025",
+    "FilingDate": "5/28/2025",
+    "DocID": "10063342"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "G000582",
+   "acceptable": [
+    "G000582",
+    null
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "G000582",
+    "roster_file": "legislators-historical",
+    "official_full": "Jenniffer González-Colón",
+    "first": "Jenniffer",
+    "middle": null,
+    "nickname": null,
+    "last": "González-Colón",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "PR",
+     "district": 0,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "PR",
+     "district": 0,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "multi-word-surname",
+    "accent-in-roster",
+    "at-large-or-delegate",
+    "former-member"
+   ],
+   "note": "Same person, hyphenated in this row."
+  },
+  {
+   "id": 79,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "D'Esposito",
+    "First": "Anthony P.",
+    "Suffix": "",
+    "FilingType": "T",
+    "StateDst": "NY04",
+    "Year": "2025",
+    "FilingDate": "1/28/2025",
+    "DocID": "10063320"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "D000632",
+   "acceptable": [
+    "D000632",
+    null
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "D000632",
+    "roster_file": "legislators-historical",
+    "official_full": "Anthony D’Esposito",
+    "first": "Anthony",
+    "middle": "P.",
+    "nickname": null,
+    "last": "D'Esposito",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "NY",
+     "district": 4,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "NY",
+     "district": 4,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "apostrophe",
+    "former-member"
+   ],
+   "note": "Former member; straight apostrophe in the index, typographic apostrophe in the roster ('D’Esposito')."
+  },
+  {
+   "id": 80,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Cárdenas",
+    "First": "Tony",
+    "Suffix": "",
+    "FilingType": "T",
+    "StateDst": "CA29",
+    "Year": "2025",
+    "FilingDate": "1/31/2025",
+    "DocID": "10063335"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "C001097",
+   "acceptable": [
+    "C001097",
+    null
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "C001097",
+    "roster_file": "legislators-historical",
+    "official_full": "Tony Cárdenas",
+    "first": "Tony",
+    "middle": null,
+    "nickname": null,
+    "last": "Cárdenas",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "CA",
+     "district": 29,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "CA",
+     "district": 29,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "non-ascii-in-index",
+    "accent-in-roster",
+    "former-member"
+   ],
+   "note": "Former member; accent in both files."
+  },
+  {
+   "id": 81,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Ferguson",
+    "First": "Anderson Drew",
+    "Suffix": "IV",
+    "FilingType": "T",
+    "StateDst": "GA03",
+    "Year": "2025",
+    "FilingDate": "1/29/2025",
+    "DocID": "10063324"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "F000465",
+   "acceptable": [
+    "F000465",
+    null
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "later-index-token-matches-roster-first",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "F000465",
+    "roster_file": "legislators-historical",
+    "official_full": "A. Drew Ferguson IV",
+    "first": "A.",
+    "middle": "Drew",
+    "nickname": null,
+    "last": "Ferguson",
+    "suffix": "IV",
+    "house_term_for_this_row": {
+     "state": "GA",
+     "district": 3,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "GA",
+     "district": 3,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first",
+    "suffix",
+    "former-member",
+    "roster-first-is-an-initial"
+   ],
+   "note": "Former member; roster first 'A.', middle 'Drew'; suffix IV."
+  },
+  {
+   "id": 82,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Ruppersberger",
+    "First": "C. A. Dutch",
+    "Suffix": "",
+    "FilingType": "T",
+    "StateDst": "MD02",
+    "Year": "2025",
+    "FilingDate": "1/14/2025",
+    "DocID": "10063256"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "R000576",
+   "acceptable": [
+    "R000576",
+    null
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "later-index-token-matches-roster-first",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "R000576",
+    "roster_file": "legislators-historical",
+    "official_full": "C. A. Dutch Ruppersberger",
+    "first": "C.",
+    "middle": "A. Dutch",
+    "nickname": null,
+    "last": "Ruppersberger",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "MD",
+     "district": 2,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "MD",
+     "district": 2,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "middle-name-or-initial-in-first",
+    "extra-tokens-in-first",
+    "former-member",
+    "roster-first-is-an-initial"
+   ],
+   "note": "Former member; two initials then the nickname he goes by."
+  },
+  {
+   "id": 83,
+   "row": {
+    "Prefix": "",
+    "Last": "Turner",
+    "First": "Sylvester",
+    "Suffix": "",
+    "FilingType": "C",
+    "StateDst": "TX18",
+    "Year": "2025",
+    "FilingDate": "1/30/2025",
+    "DocID": "10063318"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "T000489",
+   "acceptable": [
+    "T000489"
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact"
+   ],
+   "identity": {
+    "bioguide": "T000489",
+    "roster_file": "legislators-historical",
+    "official_full": "Sylvester Turner",
+    "first": "Sylvester",
+    "middle": null,
+    "nickname": null,
+    "last": "Turner",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "TX",
+     "district": 18,
+     "start": "2025-01-03",
+     "end": "2025-03-04"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "TX",
+     "district": 18,
+     "start": "2025-01-03",
+     "end": "2025-03-04"
+    },
+    "status_on_filing_date": "sitting"
+   },
+   "tags": [
+    "sitting-member-without-hon-prefix"
+   ],
+   "note": "Sat from 2025-01-03 until his death on 2025-03-04; candidate-type row, no 'Hon.' prefix."
+  },
+  {
+   "id": 84,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Allred",
+    "First": "Colin",
+    "Suffix": "",
+    "FilingType": "T",
+    "StateDst": "TX32",
+    "Year": "2025",
+    "FilingDate": "5/2/2025",
+    "DocID": "10063338"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "A000376",
+   "acceptable": [
+    "A000376",
+    null
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "A000376",
+    "roster_file": "legislators-historical",
+    "official_full": "Colin Z. Allred",
+    "first": "Colin",
+    "middle": "Z.",
+    "nickname": null,
+    "last": "Allred",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "TX",
+     "district": 32,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "TX",
+     "district": 32,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "former-member"
+   ],
+   "note": "Former member for TX-32, termination and extension rows inside the grace window."
+  },
+  {
+   "id": 85,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Allred",
+    "First": "Colin",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "TX32",
+    "Year": "2025",
+    "FilingDate": "1/31/2025",
+    "DocID": "30022490"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "A000376",
+   "acceptable": [
+    "A000376",
+    null
+   ],
+   "expected_method": "seat",
+   "expected_confidence": "high",
+   "expected_notes": [
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "A000376",
+    "roster_file": "legislators-historical",
+    "official_full": "Colin Z. Allred",
+    "first": "Colin",
+    "middle": "Z.",
+    "nickname": null,
+    "last": "Allred",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "TX",
+     "district": 32,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "TX",
+     "district": 32,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "former-member"
+   ],
+   "note": "Former member for TX-32, termination and extension rows inside the grace window."
+  },
+  {
+   "id": 86,
+   "row": {
+    "Prefix": "",
+    "Last": "Allred",
+    "First": "Colin",
+    "Suffix": "",
+    "FilingType": "C",
+    "StateDst": "TX33",
+    "Year": "2025",
+    "FilingDate": "2/1/2026",
+    "DocID": "10073159"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "A000376",
+   "acceptable": [
+    "A000376",
+    null
+   ],
+   "expected_method": "state",
+   "expected_confidence": "medium",
+   "expected_notes": [
+    "district-mismatch",
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "A000376",
+    "roster_file": "legislators-historical",
+    "official_full": "Colin Z. Allred",
+    "first": "Colin",
+    "middle": "Z.",
+    "nickname": null,
+    "last": "Allred",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "TX",
+     "district": 32,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "TX",
+     "district": 32,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "district-differs-from-roster-term",
+    "former-member"
+   ],
+   "note": "Same name filing as a candidate in TX-33 inside the grace window: matched at state level, medium confidence. Identity is probable, not proven by the two files."
+  },
+  {
+   "id": 87,
+   "row": {
+    "Prefix": "",
+    "Last": "Allred",
+    "First": "Colin",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "TX33",
+    "Year": "2025",
+    "FilingDate": "1/12/2026",
+    "DocID": "30025627"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": "A000376",
+   "acceptable": [
+    "A000376",
+    null
+   ],
+   "expected_method": "state",
+   "expected_confidence": "medium",
+   "expected_notes": [
+    "district-mismatch",
+    "last-exact",
+    "first-exact",
+    "outside-term"
+   ],
+   "identity": {
+    "bioguide": "A000376",
+    "roster_file": "legislators-historical",
+    "official_full": "Colin Z. Allred",
+    "first": "Colin",
+    "middle": "Z.",
+    "nickname": null,
+    "last": "Allred",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "TX",
+     "district": 32,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "TX",
+     "district": 32,
+     "start": "2023-01-03",
+     "end": "2025-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "district-differs-from-roster-term",
+    "former-member"
+   ],
+   "note": "Same name filing as a candidate in TX-33 inside the grace window: matched at state level, medium confidence. Identity is probable, not proven by the two files."
+  },
+  {
+   "id": 88,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Flores",
+    "First": "Mayra Nohemi",
+    "Suffix": "",
+    "FilingType": "C",
+    "StateDst": "TX28",
+    "Year": "2025",
+    "FilingDate": "8/13/2025",
+    "DocID": "10069128"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": null,
+   "acceptable": [
+    "F000473",
+    null
+   ],
+   "expected_method": "none:no-candidate",
+   "expected_confidence": "none",
+   "expected_notes": [],
+   "identity": {
+    "bioguide": "F000473",
+    "roster_file": "legislators-historical",
+    "official_full": "Mayra Flores",
+    "first": "Mayra",
+    "middle": null,
+    "nickname": null,
+    "last": "Flores",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "TX",
+     "district": 34,
+     "start": "2022-06-21",
+     "end": "2023-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "TX",
+     "district": 34,
+     "start": "2022-06-21",
+     "end": "2023-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "district-differs-from-roster-term",
+    "former-member"
+   ],
+   "note": "Prefix 'Hon.'. Former member for TX-34 (2022-2023) filing as a candidate in TX-28, far outside the grace window."
+  },
+  {
+   "id": 89,
+   "row": {
+    "Prefix": "Hon.",
+    "Last": "Flores",
+    "First": "Mayra Nohemi",
+    "Suffix": "",
+    "FilingType": "X",
+    "StateDst": "TX28",
+    "Year": "2025",
+    "FilingDate": "5/22/2025",
+    "DocID": "30023937"
+   },
+   "rows_in_group": 1,
+   "expected_bioguide": null,
+   "acceptable": [
+    "F000473",
+    null
+   ],
+   "expected_method": "none:no-candidate",
+   "expected_confidence": "none",
+   "expected_notes": [],
+   "identity": {
+    "bioguide": "F000473",
+    "roster_file": "legislators-historical",
+    "official_full": "Mayra Flores",
+    "first": "Mayra",
+    "middle": null,
+    "nickname": null,
+    "last": "Flores",
+    "suffix": null,
+    "house_term_for_this_row": {
+     "state": "TX",
+     "district": 34,
+     "start": "2022-06-21",
+     "end": "2023-01-03"
+    },
+    "latest_term": {
+     "type": "rep",
+     "state": "TX",
+     "district": 34,
+     "start": "2022-06-21",
+     "end": "2023-01-03"
+    },
+    "status_on_filing_date": "former"
+   },
+   "tags": [
+    "extra-tokens-in-first",
+    "district-differs-from-roster-term",
+    "former-member"
+   ],
+   "note": "Prefix 'Hon.'. Former member for TX-34 (2022-2023) filing as a candidate in TX-28, far outside the grace window."
+  }
+ ]
+}

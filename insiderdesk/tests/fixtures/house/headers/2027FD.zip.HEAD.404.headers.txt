@@ -1,0 +1,9 @@
+HTTP/1.1 200 Connection Established
+
+HTTP/2 404 
+content-type: text/html
+strict-transport-security: max-age=31536000; includeSubDomains; preload
+content-length: 1245
+cache-control: max-age=43193
+date: Sun, 13 Dec 2026 04:11:43 GMT
+

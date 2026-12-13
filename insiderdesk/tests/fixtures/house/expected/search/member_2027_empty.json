@@ -1,0 +1,13 @@
+{
+  "fixture": "search/member_2027_empty.html",
+  "request": {
+    "method": "POST",
+    "path": "/FinancialDisclosure/ViewMemberSearchResult",
+    "form": {
+      "FilingYear": "2027"
+    }
+  },
+  "rows": [],
+  "row_count": 0,
+  "note": "Name anchor text intentionally omitted from this golden; see the raw fixture."
+}
