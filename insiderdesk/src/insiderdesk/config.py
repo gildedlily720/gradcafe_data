@@ -94,14 +94,20 @@ ENV_VARS: dict[str, tuple[str, str]] = {
         "profit divided by leaderboard volume). Accounts far below it earn spreads on huge volume, "
         "which is market making, not betting with a view. A heuristic, not a margin. 0 = keep everyone.",
     ),
-    "WHALE_POLL_SECONDS": ("60", "How often to pull recent trades for the tracked wallets."),
+    "WHALE_POLL_SECONDS": (
+        "60",
+        "How often to pull recent trades for the tracked wallets. At least 30 (never more than two "
+        "polling rounds a minute).",
+    ),
     "WHALE_WINDOW_SECONDS": (
         "900",
-        "Cluster window: wallets must buy the same outcome within this many seconds.",
+        "Cluster window: wallets must buy the same outcome within this many seconds. Must be longer "
+        "than WHALE_POLL_SECONDS, or every poll starts cold and no live signal can appear.",
     ),
     "WHALE_MIN_WALLETS": (
         "3",
-        "Fire when at least this many distinct tracked wallets buy the same outcome in the window.",
+        "Fire when at least this many distinct tracked wallets buy the same outcome in the window. "
+        "At most WHALE_TOP_N.",
     ),
     "WHALE_MIN_TRADE_USD": (
         "100",
@@ -341,6 +347,22 @@ class Settings:
         threshold = _num(env, "CONVERGENCE_THRESHOLD", float, 0)
         if threshold > 100:
             raise ValueError("CONVERGENCE_THRESHOLD must be between 0 and 100")
+        whale_poll = _num(env, "WHALE_POLL_SECONDS", float, 30)
+        whale_window = _num(env, "WHALE_WINDOW_SECONDS", float, 60)
+        if whale_window <= whale_poll:
+            # The engine pauses the poll interval after each run, so two polls of one wallet are
+            # always further apart than that: every poll would start cold and every row be history.
+            raise ValueError(
+                f"WHALE_WINDOW_SECONDS={whale_window:g} must be longer than WHALE_POLL_SECONDS="
+                f"{whale_poll:g}: otherwise every poll starts cold and no whale signal can be live"
+            )
+        whale_top_n = _num(env, "WHALE_TOP_N", int, 1)
+        whale_min_wallets = _num(env, "WHALE_MIN_WALLETS", int, 2)
+        if whale_top_n < whale_min_wallets:
+            raise ValueError(
+                f"WHALE_TOP_N={whale_top_n} must be at least WHALE_MIN_WALLETS={whale_min_wallets}: "
+                "the tracked list alone could never make a cluster"
+            )
         return cls(
             sec_user_agent=text("SEC_USER_AGENT"),
             user_agent=text("INSIDERDESK_USER_AGENT") or GENERIC_USER_AGENT,
@@ -355,13 +377,13 @@ class Settings:
             congress_min_usd=_num(env, "CONGRESS_MIN_USD", float, 0),
             congress_cluster_days=_num(env, "CONGRESS_CLUSTER_DAYS", int, 1),
             congress_backfill_days=_num(env, "CONGRESS_BACKFILL_DAYS", int, 0),
-            whale_top_n=_num(env, "WHALE_TOP_N", int, 1),
+            whale_top_n=whale_top_n,
             whale_leaderboard_period=period,
             whale_active_days=_num(env, "WHALE_ACTIVE_DAYS", int, 0),
             whale_min_profit_ratio=_num(env, "WHALE_MIN_PROFIT_RATIO", float, 0),
-            whale_poll_seconds=_num(env, "WHALE_POLL_SECONDS", float, 10),
-            whale_window_seconds=_num(env, "WHALE_WINDOW_SECONDS", float, 60),
-            whale_min_wallets=_num(env, "WHALE_MIN_WALLETS", int, 2),
+            whale_poll_seconds=whale_poll,
+            whale_window_seconds=whale_window,
+            whale_min_wallets=whale_min_wallets,
             whale_min_trade_usd=_num(env, "WHALE_MIN_TRADE_USD", float, 0),
             whale_leaderboard_refresh_seconds=_num(env, "WHALE_LEADERBOARD_REFRESH_SECONDS", float, 300),
             convergence_threshold=threshold,

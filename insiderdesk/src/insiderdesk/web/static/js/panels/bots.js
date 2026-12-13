@@ -1,8 +1,9 @@
 // 02 The five bots: state (running, idle with the next run, off with the API's reason in full,
-// failing with the last error), the last run and its note, and totals for the chosen window.
+// failing with the last error), the last run and its note, a few settings in words, the rest
+// under Settings, and totals for the chosen window.
 
 import { byId, fill, h, reconcile, setAttr, setText } from "../dom.js";
-import { ago, duration, etParts, etStamp, humanize, int, isNum, isText, nextRun, parseTs, usd } from "../format.js";
+import { DASH, ago, duration, etParts, etStamp, every, humanize, int, interval, isNum, isText, nextRun, parseTs, usd } from "../format.js";
 
 /** What each RunStats field means for each kind of bot. */
 const TOTALS = {
@@ -14,10 +15,10 @@ const TOTALS = {
     ["requests", "requests"],
   ],
   convergence: [
-    ["scanned", "scored"],
+    ["scanned", "scorings, re-scores included"],
     ["kept", "passed"],
     ["killed", "killed or held back"],
-    ["errors", "could not score"],
+    ["errors", "could not be scored"],
   ],
   brief: [
     ["scanned", "briefs written"],
@@ -26,34 +27,94 @@ const TOTALS = {
   ],
 };
 
-const ABOUT_LABELS = {
-  threshold: "threshold",
-  rubric_version: "rubric",
-  alert_cooldown_hours: "cool-down, hours",
-  realert_min_gain: "a repeat brief needs a score gain of",
-  channel: "delivers to",
-  max_attempts: "attempts per brief",
-  min_usd: "smallest disclosed amount",
-  cluster_days: "cluster window, days",
-  backfill_days: "history loaded, days",
-  max_reports_per_source: "reports read per poll",
+const PERIODS = { all: "all-time", month: "past month", week: "past week", day: "past day" };
+const days = (v) => (isNum(v) ? `${int(v)} ${v === 1 ? "day" : "days"}` : DASH);
+const cents = (v) => (isNum(v) ? `$${v.toFixed(2)}` : DASH);
+const unit = (word) => (v) => (isNum(v) ? `${int(v)} ${word}` : DASH);
+
+/** Every setting a bot reports, in words with its unit. Keys missing here are shown humanized. */
+const SETTINGS = {
+  min_usd: ["Smallest amount", usd],
+  poll_seconds: ["Checks the feed every", interval],
+  cluster_days: ["Cluster window", days],
+  backfill_days: ["History loaded at start", days],
+  max_reports_per_source: ["Reports read per check", int],
+  edgar_open: ["EDGAR accepting filings now", (v) => (v ? "yes" : "no")],
+  next_open: ["EDGAR next opens", (v) => etStamp(v)],
+  last_feed_at: ["Feed last read", (v) => etStamp(v)],
+  discovery: ["Discovery", (v) => v],
+  period: ["Profit board", (v) => PERIODS[v] || v],
+  top_n: ["Wallets taken from the board", int],
+  min_profit_ratio: ["Profit per share traded, at least", cents],
+  active_days: ["Traded within the last", days],
+  window_seconds: ["A cluster forms within", interval],
+  min_wallets: ["Wallets in a cluster, at least", int],
+  min_trade_usd: ["Net buying per wallet, at least", usd],
+  refresh_seconds: ["Wallet list rebuilt every", interval],
+  onchain_confirmation: ["On-chain check", (v) => (v === "default" ? "the default Polygon endpoint" : v)],
+  tracked: ["Wallets followed", int],
+  build_summary: ["Wallet list", (v) => v],
+  open_clusters: ["Clusters forming now", int],
+  threshold: ["Threshold", int],
+  rubric_version: ["Rubric", (v) => v],
+  alert_cooldown_hours: ["Cool-down between briefs on one subject", unit("hours")],
+  realert_min_gain: ["A repeat brief needs a score gain of", unit("points")],
+  channel: ["Delivers to", (v) => (v === "console" ? "the console" : v)],
+  max_attempts: ["Attempts per brief", int],
 };
-const ABOUT_MONEY = new Set(["min_usd"]);
+/** Left out: the whale rule sentence repeats the Whale list panel; the rest is nested state. */
+const NOT_SHOWN = new Set(["sources", "watches", "build", "state"]);
+
+/** The one line of settings a card shows; every other setting goes under Settings. */
+const FACTS = {
+  form4: (a) => [
+    isNum(a.min_usd) ? `insider buys of ${usd(a.min_usd)} or more` : "",
+    isNum(a.poll_seconds) && a.poll_seconds > 0 ? `checks EDGAR ${every(a.poll_seconds)}` : "",
+    a.edgar_open === true ? "EDGAR is accepting filings" : "",
+    a.edgar_open === false && parseTs(a.next_open) ? `EDGAR closed until ${etStamp(a.next_open)}` : "",
+  ],
+  congress: (a) => [isNum(a.min_usd) ? `trades of ${usd(a.min_usd)} or more` : ""],
+  whales: (a) => [
+    isNum(a.tracked) ? `follows ${int(a.tracked)} wallets` : "",
+    isNum(a.poll_seconds) && a.poll_seconds > 0 ? `reads their fills ${every(a.poll_seconds)}` : "",
+    isNum(a.open_clusters) ? `${int(a.open_clusters)} ${a.open_clusters === 1 ? "cluster" : "clusters"} forming` : "",
+  ],
+  convergence: (a) => [
+    isNum(a.threshold) ? `passes a score of ${int(a.threshold)} or more` : "",
+    isText(a.rubric_version) ? `rubric ${a.rubric_version}` : "",
+  ],
+  brief: (a) => [
+    isText(a.channel) ? `sends to ${a.channel === "console" ? "the console" : a.channel}` : "",
+    isNum(a.max_attempts) ? `up to ${int(a.max_attempts)} attempts per brief` : "",
+  ],
+};
+const FACT_KEYS = {
+  form4: ["min_usd", "poll_seconds", "edgar_open", "next_open"],
+  congress: ["min_usd"],
+  whales: ["tracked", "poll_seconds", "open_clusters"],
+  convergence: ["threshold", "rubric_version"],
+  brief: ["channel", "max_attempts"],
+};
 
 export function render(overview, ctx) {
   const attached = overview.engine_attached === true;
-  setText(byId("bots-meta"), attached ? "live state from the running desk" : "a recording, not a live desk");
+  const list = Array.isArray(overview.bots) ? overview.bots : [];
+  const runs = list.some((bot) => bot && bot.last_run);
+  const win = ctx.window();
+  setText(byId("bots-meta"), `totals ${win ? win.label : "for this window"}`);
   const mode = byId("bots-mode");
   mode.hidden = attached;
   if (!attached) {
     setText(
       mode,
-      "A recording: no engine is attached, so these are the last stored runs. Nothing here is running.",
+      runs
+        ? "Recorded: no engine is attached to this terminal, so these are the last stored runs and nothing here is running."
+        : "No runs stored yet. Each bot's runs appear here once the desk runs (insiderdesk run).",
     );
   }
   reconcile(
     byId("botlist"),
-    Array.isArray(overview.bots) ? overview.bots : [],
+    list,
     (bot) => bot.name,
     (bot) => {
       const li = h(
@@ -77,9 +138,10 @@ export function render(overview, ctx) {
         h("p", { class: "bot-note" }),
         h("p", { class: "bot-lastok" }),
         h("ul", { class: "bot-sources" }),
-        h("ul", { class: "bot-about" }),
+        h("p", { class: "bot-facts" }),
         h("p", { class: "bot-totals" }),
         h("p", { class: "bot-edgar" }),
+        h("details", { class: "bot-settings" }, h("summary", null, "Settings"), h("dl", { class: "bot-about" })),
       );
       update(li, bot, overview, ctx);
       return li;
@@ -108,9 +170,17 @@ function errorText(run) {
   return isText(run.error) ? run.error : "the run failed and stored no error text";
 }
 
+/** A run note without the bracketed kill-code tally the store appends ("[f4_sale=115, ...]"):
+ * those counts are in Why things die, in words. */
+function noteText(note) {
+  if (!isText(note)) return "";
+  return note.replace(/\s*\[(?:[a-z0-9_]+=\d+(?:,\s*)?)+\]\s*$/i, "").trim();
+}
+
 function update(li, bot, overview, ctx) {
   const attached = overview.engine_attached === true;
   const state = stateOf(bot, attached);
+  const about = bot.about && typeof bot.about === "object" ? bot.about : {};
   li.dataset.state = state.code;
   setText(li.querySelector(".bot-title"), bot.title || bot.name);
   setText(li.querySelector(".bot-state-label"), state.label);
@@ -143,7 +213,7 @@ function update(li, bot, overview, ctx) {
   } else {
     para(lastEl, attached ? "" : "Nothing recorded for this bot yet.");
   }
-  para(li.querySelector(".bot-note"), last && isText(last.note) ? last.note : "");
+  para(li.querySelector(".bot-note"), last ? noteText(last.note) : "");
   const lastOk = bot.last_ok;
   let okText = "";
   if (last && last.ok === 0) {
@@ -152,8 +222,10 @@ function update(li, bot, overview, ctx) {
   }
   para(li.querySelector(".bot-lastok"), okText);
 
-  renderSources(li.querySelector(".bot-sources"), bot.about && bot.about.sources);
-  renderAbout(li.querySelector(".bot-about"), bot.about);
+  renderSources(li.querySelector(".bot-sources"), about.sources);
+  const facts = (FACTS[bot.name] ? FACTS[bot.name](about) : []).filter(Boolean);
+  para(li.querySelector(".bot-facts"), facts.length ? capitalize(facts.join(" · ")) : "");
+  renderSettings(li.querySelector(".bot-settings"), about, FACT_KEYS[bot.name] || []);
 
   const kind = bot.name === "convergence" || bot.name === "brief" ? bot.name : "source";
   const totals = bot.totals || {};
@@ -166,12 +238,14 @@ function update(li, bot, overview, ctx) {
     for (const [key, label] of TOTALS[kind]) {
       parts.push(h("span", { class: "tot" }, h("b", null, int(totals[key])), ` ${label}`));
     }
-    fill(totalsEl, h("span", { class: "k" }, "In this window"), " ", ...parts);
+    const joined = parts.flatMap((part, i) => (i ? [h("span", { class: "tot-sep", "aria-hidden": "true" }, " · "), part] : [part]));
+    fill(totalsEl, h("span", { class: "k" }, "In this window"), " ", ...joined);
     totalsEl.hidden = false;
   } else {
     para(totalsEl, "No runs in this window.");
   }
-  para(li.querySelector(".bot-edgar"), bot.name === "form4" ? edgarNote(ctx.nowMs()) : "");
+  const engineSaysEdgar = typeof about.edgar_open === "boolean";
+  para(li.querySelector(".bot-edgar"), bot.name === "form4" && !engineSaysEdgar ? edgarNote(ctx.nowMs()) : "");
 }
 
 /** EDGAR's filing hours, read off the desk clock. Holidays are not guessed at. */
@@ -211,7 +285,7 @@ function renderSources(list, sources) {
         " ",
         h("b", null, isText(info.label) ? info.label : key),
       ];
-      if (isNum(info.poll_seconds)) bits.push(` · every ${duration(info.poll_seconds)}`);
+      if (isNum(info.poll_seconds) && info.poll_seconds > 0) bits.push(` · ${every(info.poll_seconds)}`);
       if (parseTs(info.last_ok_at)) bits.push(` · list read ${etStamp(info.last_ok_at)}`);
       if (!on && isText(info.reason)) bits.push(h("span", { class: "src-why" }, `Why: ${info.reason}`));
       if (isText(info.last_error)) bits.push(h("span", { class: "src-why is-attn" }, `Last error: ${info.last_error}`));
@@ -220,31 +294,40 @@ function renderSources(list, sources) {
   );
 }
 
-function renderAbout(list, about) {
-  const entries =
-    about && typeof about === "object"
-      ? Object.entries(about).filter(([key, v]) => key !== "sources" && plain(key, v) !== null)
-      : [];
-  list.hidden = entries.length === 0;
+/** Every other setting, collapsed: labelled in words, with units and Eastern times. */
+function renderSettings(details, about, factKeys) {
+  const rows = Object.entries(about)
+    .filter(([key]) => !NOT_SHOWN.has(key) && !factKeys.includes(key))
+    .map(([key, value]) => setting(key, value))
+    .filter(Boolean);
+  details.hidden = rows.length === 0;
   fill(
-    list,
-    entries.map(([key, v]) =>
-      h(
-        "li",
-        { class: key === "error" ? "is-attn" : "" },
-        h("span", { class: "ab-key" }, ABOUT_LABELS[key] || humanize(key).toLowerCase()),
-        " ",
-        h("span", { class: "ab-val" }, plain(key, v)),
-      ),
-    ),
+    details.querySelector(".bot-about"),
+    rows.map(([label, value]) => h("div", null, h("dt", null, label), h("dd", null, value))),
   );
 }
 
-function plain(key, v) {
-  if (typeof v === "boolean") return v ? "yes" : "no";
-  if (isNum(v)) return ABOUT_MONEY.has(key) ? usd(v) : Number.isInteger(v) ? int(v) : String(v);
-  if (isText(v)) return v;
+function setting(key, value) {
+  const known = SETTINGS[key];
+  if (value === null || value === undefined || value === "") return null;
+  if (known) {
+    if (typeof value === "object") return null;
+    const shown = known[1](value);
+    return isText(shown) && shown !== DASH ? [known[0], shown] : null;
+  }
+  const label = humanize(key);
+  if (typeof value === "boolean") return [label, value ? "yes" : "no"];
+  if (isNum(value)) return [label, int(value)];
+  if (isText(value)) return [label, parseTs(value) && /^\d{4}-\d\d-\d\dT/.test(value) ? etStamp(value) : value];
+  if (typeof value === "object" && !Array.isArray(value)) {
+    const counts = Object.entries(value).filter(([, n]) => isNum(n) && n > 0);
+    return counts.length ? [label, counts.map(([code, n]) => `${humanize(code).toLowerCase()} ${int(n)}`).join(", ")] : null;
+  }
   return null;
+}
+
+function capitalize(s) {
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 function plural(n, word) {

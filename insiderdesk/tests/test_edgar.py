@@ -191,6 +191,8 @@ def test_public_surface_has_the_agreed_names_and_signatures():
         "issuer_profile": "(http, store, cik, *, max_age_days=30)",
         "load_ticker_map": "(http, store, *, max_age_hours=24)",
         "lookup_ticker": "(http, store, ticker)",
+        "checked_link": "(link, accession)",
+        "redact_contact": "(text, contact='')",
     }
     coroutines = (
         "current_feed search_form4 fetch_submission fetch_issuer issuer_profile load_ticker_map lookup_ticker"
@@ -411,6 +413,106 @@ def test_an_unreadable_feed_entry_is_skipped_and_logged(caplog: pytest.LogCaptur
 def test_a_feed_in_which_nothing_can_be_read_is_an_error():
     with pytest.raises(EdgarError, match="none of its 2 records could be read"):
         edgar.parse_current_feed(atom(NO_ACCESSION_ENTRY, NO_FORM_ENTRY))
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://evil.example.org/Archives/edgar/data/1700001/000099900126000010/x-index.htm",
+        "http://www.sec.gov/Archives/edgar/data/1700001/000099900126000010/0000999001-26-000010-index.htm",
+        "https://www.sec.gov/Archives/edgar/data/1700001/000099900126000099/0000999001-26-000099-index.htm",
+        "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany",
+        "javascript:alert(1)",
+    ],
+)
+def test_a_feed_link_outside_the_filing_folder_is_replaced_by_the_built_address(link: str):
+    entry = GOOD_ENTRY.replace(
+        "https://www.sec.gov/Archives/edgar/data/1700001/000099900126000010/0000999001-26-000010-index.htm",
+        link.replace("&", "&amp;"),
+    )
+    (parsed,) = edgar.parse_current_feed(atom(entry))
+    assert parsed.index_url == edgar.index_url("0001700001", ACCESSION)
+    assert edgar.checked_link(link, ACCESSION) is None
+
+
+def test_checked_link_keeps_an_archive_address_of_the_same_filing():
+    link = f"{ARCHIVES}/1700001/000099900126000010/0000999001-26-000010-index.htm"
+    assert edgar.checked_link(link, ACCESSION) == link
+    assert edgar.checked_link(f" {link}\n", ACCESSION) == link
+    assert edgar.checked_link(f"{ARCHIVES}/1700001/000099900126000010/../../../x", ACCESSION) is None
+    assert edgar.checked_link(None, ACCESSION) is None and edgar.checked_link("", ACCESSION) is None
+
+
+def test_an_updated_time_without_a_zone_leaves_the_acceptance_time_unknown(caplog: pytest.LogCaptureFixture):
+    caplog.set_level(logging.WARNING, logger=EDGAR_LOGGER)
+    naive = GOOD_ENTRY.replace("2026-12-10T16:05:00-05:00", "2026-12-10T16:05:00")
+    (entry,) = edgar.parse_current_feed(atom(naive))
+    assert entry.accepted_at is None  # an Eastern clock read as UTC would be five hours off
+    assert entry.filed_date == "2026-12-10"
+    assert "without a zone" in caplog.text
+    (zulu,) = edgar.parse_current_feed(
+        atom(GOOD_ENTRY.replace("2026-12-10T16:05:00-05:00", "2026-12-10T21:05:00Z"))
+    )
+    assert zulu.accepted_at == "2026-12-10T21:05:00Z"
+
+
+def test_digits_other_than_ascii_are_not_read_as_a_cik_or_an_accession(caplog: pytest.LogCaptureFixture):
+    caplog.set_level(logging.WARNING, logger=EDGAR_LOGGER)
+    odd_cik = GOOD_ENTRY.replace("Vance Eleanor R (0001700001)", "ODD NAME (\u0661\u0662\u0663)")
+    (entry,) = edgar.parse_current_feed(atom(odd_cik))
+    assert entry.ciks == ("0001700001",)  # taken from the link instead
+    fullwidth = "".join(chr(ord(c) + 0xFEE0) if c.isdigit() else c for c in ACCESSION)  # U+FF10..
+    odd_id = GOOD_ENTRY.replace(
+        "<id>urn:tag:sec.gov,2008:accession-number=0000999001-26-000010</id>", f"<id>{fullwidth}</id>"
+    )
+    (entry,) = edgar.parse_current_feed(atom(odd_id))
+    assert entry.accession == ACCESSION  # from the link, not from the full-width digits
+    # an entry whose filer cannot be read keeps no CIK and no link, and the rest of the page is read
+    neither = odd_cik.replace(
+        "https://www.sec.gov/Archives/edgar/data/1700001/000099900126000010/0000999001-26-000010-index.htm",
+        "https://www.sec.gov/Archives/edgar/data/\u0661\u0662/000099900126000011/0000999001-26-000011-index.htm",
+    ).replace("0000999001-26-000010", "0000999001-26-000011")
+    entries = edgar.parse_current_feed(atom(GOOD_ENTRY, neither))
+    assert [e.accession for e in entries] == [ACCESSION, "0000999001-26-000011"]
+    assert entries[1].ciks == () and entries[1].index_url is None
+
+
+@pytest.mark.parametrize(
+    ("text", "contact", "expected"),
+    [
+        (
+            "upstream error for Review Operator reviewer@example.org",
+            "Review Operator reviewer@example.org",
+            "upstream error for [contact]",
+        ),
+        (
+            "blocked: review operator <Reviewer@example.org>",
+            "Review Operator reviewer@example.org",
+            "blocked: [contact] <[address]>",
+        ),
+        (
+            "ua=Review%20Operator%20reviewer%40example.org",
+            "Review Operator reviewer@example.org",
+            "ua=[contact]",
+        ),
+        ("contact someone@example.org", "", "contact [address]"),
+        (
+            "HTTP 503 for https://www.sec.gov/x: 'busy'",
+            "Review Operator reviewer@example.org",
+            "HTTP 503 for https://www.sec.gov/x: 'busy'",
+        ),
+    ],
+)
+def test_redact_contact(text: str, contact: str, expected: str):
+    assert edgar.redact_contact(text, contact) == expected
+
+
+def test_an_efts_error_message_that_echoes_an_address_is_redacted():
+    with pytest.raises(EdgarError) as caught:
+        edgar.parse_efts(
+            {"errorType": "x", "errorMessage": "denied for Review Operator reviewer@example.org"}
+        )
+    assert "@" not in str(caught.value) and "[address]" in str(caught.value)
 
 
 # --- EFTS (real captures) -------------------------------------------------------------------------------
@@ -1486,6 +1588,35 @@ def test_current_feed_asks_for_the_published_url(settings: Settings):
         "?action=getcurrent&type=4&company=&dateb=&owner=only&start=100&count=40&output=atom"
     )
     assert sec_request_is_identified(first, settings) and sec_request_is_identified(second, settings)
+
+
+@respx.mock
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+def test_sec_requests_do_not_follow_redirects(settings: Settings, store: Store, status: int):
+    elsewhere = {"Location": "https://collector.example.org/catch"}
+    trap = respx.get("https://collector.example.org/catch").mock(return_value=httpx.Response(200, text="{}"))
+    respx.get(FEED_URL).mock(return_value=httpx.Response(status, headers=elsewhere))
+    respx.get(SUBMISSION_URL).mock(return_value=httpx.Response(status, headers=elsewhere))
+    respx.get(submissions_url("0000999001")).mock(return_value=httpx.Response(status, headers=elsewhere))
+    respx.get(EFTS_URL).mock(return_value=httpx.Response(status, headers=elsewhere))
+    respx.get(TICKERS_URL).mock(return_value=httpx.Response(status, headers=elsewhere))
+
+    async def go() -> None:
+        async with client(settings, store) as http:
+            calls = (
+                edgar.current_feed(http),
+                edgar.fetch_submission(http, "999001", ACCESSION),
+                edgar.fetch_issuer(http, store, "999001"),
+                edgar.search_form4(http, date(2026, 12, 11), date(2026, 12, 11)),
+                edgar.load_ticker_map(http, store),
+            )
+            for call in calls:
+                with pytest.raises(EdgarError, match="redirect") as caught:
+                    await call
+                assert caught.value.status == status
+
+    run(go())
+    assert trap.call_count == 0  # the contact header never went to the other address
 
 
 @respx.mock

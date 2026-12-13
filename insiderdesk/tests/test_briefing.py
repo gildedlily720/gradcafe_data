@@ -130,9 +130,28 @@ def test_whale_brief_lists_wallets_by_rank_and_links_the_chain():
 
 
 def test_whale_brief_says_when_the_chain_did_not_confirm_the_fills():
-    for verdict in (None, False, "yes"):  # only a literal True counts as confirmed
+    for verdict in (None, "yes"):  # only a literal True counts as confirmed
         line = build_brief(scored(whale_signal(onchain_verified=verdict))).split("\n")[4]
         assert "(fills not confirmed on chain)" in line
+
+
+def test_whale_brief_says_when_the_chain_contradicts_the_fills():
+    line = build_brief(scored(whale_signal(onchain_verified=False))).split("\n")[4]
+    assert "(the chain contradicts these fills)" in line and "confirmed" not in line
+
+
+def test_whale_brief_times_match_the_span_it_states():
+    # The cluster completed at 15:02 but its last fill came at 15:04: the WHY line names the last
+    # fill, the same moment the WHO span ends on.
+    signal = whale_signal(published_at="2026-12-12T15:02:00Z")
+    signal.details["last_trade_at"] = "2026-12-12T15:04:00Z"
+    lines = build_brief(scored(signal)).split("\n")
+    assert "in 4m 00s" in lines[1]
+    assert lines[3].endswith("first fill 2026-12-12 15:00:00 UTC, last 2026-12-12 15:04:00 UTC")
+    # A record without last_trade_at says what published_at is: the fill that completed the cluster.
+    del signal.details["last_trade_at"]
+    line = build_brief(scored(signal)).split("\n")[3]
+    assert line.endswith("first fill 2026-12-12 15:00:00 UTC, completed 2026-12-12 15:02:00 UTC")
 
 
 def test_whale_brief_names_the_wallets_that_went_the_other_way():

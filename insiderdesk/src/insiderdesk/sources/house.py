@@ -22,17 +22,28 @@ What this module adds:
 
 * ``discover`` asks the search once per watched year and the index at most every 12 hours, keeps
   what both said in the store and returns their union, so a failure of one does not hide what the
-  other knows; the next call asks the failed one again.
+  other knows; the next call asks the failed one again. When each list was asked, how it answered
+  and how often it failed in a row are kept in the store too, so a process started every 15
+  minutes asks no more often than one that runs for days.
+* A DocID keeps the filing date of the last index that listed it. A document only the search
+  lists has no date and is returned whatever ``since`` says, but only when its year's index has
+  been read once (or does not exist yet): before that, the search alone cannot tell an old
+  document from a new one.
 * ``fetch`` downloads only a URL that is exactly a PTR PDF of this host for the DocID of the
   reference, never follows a redirect and hands the bytes to :mod:`insiderdesk.sources.house_pdf`.
-* A refusal (HTTP 403, 407 or 429) stops the feed: 15 minutes at first, doubling up to a day, until
-  the site answers again. Nothing is retried, and the client never changes how it identifies itself.
+* A refusal (HTTP 403, 407 or 429) stops the feed: 15 minutes at first, then twice the last pause
+  up to a day, or longer when ``Retry-After`` asks for more (at most a day). The record is cleared
+  only when the site gives its own answer to the kind of request it refused, or after a day without
+  a refusal. A second answer in a row that is not the site's own (a redirect, a search answer that
+  is not the result table, a document that is not a PDF) is handled as a refusal. Nothing is
+  retried, and the client never changes how it identifies itself.
 * No request carries a person's name: the only form field ever sent is ``FilingYear``.
 
 Not verified on 2026-12-13, so handled defensively: how soon after filing a document shows up in
 the search and in the index, whether the search can list a document before the index does (the
-code copes with either order), what the site sends when it refuses a client (no refusal was ever
-seen), and how the turn of the year looks from the inside.
+code copes with either order), what the site sends when it refuses a client (no refusal, challenge
+page or redirect was ever seen, so the rules above are inferred), whether it sends ``Retry-After``,
+and how the turn of the year looks from the inside.
 
 ``parse_index``, ``read_index_zip``, ``parse_search`` and the URL helpers do no I/O; the fixture
 tests exercise them directly.
@@ -41,14 +52,17 @@ tests exercise them directly.
 from __future__ import annotations
 
 import asyncio
+import collections
 import hashlib
 import io
 import logging
+import math
 import re
 import zipfile
 import zlib
 from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 from bs4 import BeautifulSoup
@@ -121,16 +135,34 @@ INDEX_RETRY_FIRST = timedelta(minutes=15)  # an index that fails twice in a row:
 PREVIOUS_YEAR_REFRESH = timedelta(days=1)  # February to December: the old year is looked at once a day
 PAUSE_FIRST = timedelta(minutes=15)
 PAUSE_LONGEST = timedelta(days=1)
+# A refusal more than this long after the end of the last pause starts again at PAUSE_FIRST. Chosen,
+# not observed: the site was never seen to refuse.
+PAUSE_MEMORY = timedelta(days=1)
+STRANGE_IN_A_ROW = 2  # answers in a row that are not the site's own before they count as a refusal
+REFUSALS = (403, 407, 429)
 
 MAX_INDEX_ZIP_BYTES = 20 * 1024 * 1024  # the 2025 ZIP, the largest seen, has 107,686 bytes
 MAX_INDEX_MEMBERS = 4  # the ZIP holds two files
 MAX_INDEX_MEMBER_BYTES = 50 * 1024 * 1024  # the 2025 TXT has 155,215 bytes
 MAX_SEARCH_BYTES = 20 * 1024 * 1024  # the 2026 answer has 247,777 bytes
 
-KV_PAUSE = "house:pause"  # after a refusal: {"at", "until", "minutes", "refusals", "status", "request"}
+# The three kinds of request, in the words the log and the status panel use.
+SEARCH = "the member search"
+INDEX = "the yearly index"
+DOCUMENT = "a PTR document"
+
+KV_PAUSE = (
+    "house:pause"  # after a refusal: {"at", "until", "minutes", "refusals", "status", "request"[, "strange"]}
+)
+KV_STRANGE = (
+    "house:strange"  # answers that were not the site's own: {request: {"count", "at", "status", "why"}}
+)
 KV_SEARCH = "house:search:{year}"  # {"sha256", "changed_at", "listed", "rows": [[DocID, year, name, office]]}
-KV_INDEX = "house:index:{year}"  # {"last_modified", "refreshed_at", "listed", "rows": [[DocID, ...]]}
-KV_CHECKS = "house:checks:{year}"  # {"ok_at", "search_at", "index_at", "index_status"}: small, every poll
+# {"last_modified", "refreshed_at", "listed", "rows": [[DocID, ...]], "dropped": rows a newer index left out}
+KV_INDEX = "house:index:{year}"
+# {"ok_at", "search_at", "search_failed_at", "search_error", "search_failures", "index_at",
+#  "index_status", "index_failed_at", "index_error", "index_failures"}: small, written every poll
+KV_CHECKS = "house:checks:{year}"
 
 _REDIRECTS = (301, 302, 303, 307, 308)
 _INDEX_CURRENT, _INDEX_ABSENT, _INDEX_FAILED = "current", "absent", "failed"
@@ -417,7 +449,9 @@ class HouseClerk:
     Redirects are never followed and the HTTP layer retries nothing for this class: a transport
     failure or a 5xx is a failed poll, and the next poll asks again. What the client knows lives in
     the store's key-value table under ``house:`` keys (in a dict of this object when there is no
-    store), so a restart costs one conditional index request and no document is listed twice.
+    store): the rows each list gave, when each list was asked, how it answered and how often it
+    failed in a row, and the record of a refusal. A restart changes none of it, so no document is
+    listed twice and a new process asks for an index no sooner than the old one would have.
     """
 
     source = SRC_HOUSE
@@ -434,10 +468,6 @@ class HouseClerk:
         self.store = store
         self._now = now
         self._memory: dict[str, Any] = {}  # stands in for the store's key-value table when there is none
-        self._index_asked: dict[int, datetime] = {}  # this process: when each year's index last answered
-        self._index_failed: dict[
-            int, tuple[datetime, int, str]
-        ] = {}  # this process: last failure, how many, why
         self._poll_lock = asyncio.Lock()
         self._parse_lock = asyncio.Lock()  # one PDF at a time in the worker thread
 
@@ -445,8 +475,9 @@ class HouseClerk:
     def enabled(self) -> tuple[bool, str]:
         """``(True, "")`` when the feed may be polled, else ``(False, why)`` in words for the operator.
 
-        Off only while a pause after a refusal by the site is running. The HTTP layer has its own
-        two-minute cool-down; this is the long one, and it survives a restart.
+        Off only while a pause after a refusal by the site is running. This client reads the
+        refusals of its host itself (the HTTP layer would drop ``Retry-After``), so the layer's
+        two-minute cool-down does not start; this pause is longer, and it survives a restart.
         """
         pause = self._active_pause()
         return (True, "") if pause is None else (False, self._pause_reason(pause))
@@ -457,19 +488,25 @@ class HouseClerk:
 
         One reference per DocID. References without a known filing date come first (a document the
         search lists before the index does has none, and is always returned), then filing date
-        descending, then DocID descending.
+        descending, then DocID descending. A DocID keeps the filing date of the last index row it
+        had, also when a newer index leaves it out.
 
         Per watched year: one search POST; when its body has the hash of the last one, nothing is
-        parsed. The index is asked for at the first call of a process and then every 12 hours,
-        with ``If-Modified-Since``; a 404 means the year has no index yet. Two calls in a row with
-        nothing new therefore cost one small POST per watched year.
+        parsed. The index is asked for when its last answer is 12 hours old (a 404 is trusted for as
+        long), with ``If-Modified-Since``; one that keeps failing is asked for after 15 minutes,
+        30 minutes and so on up to the regular 12 hours. Those times are kept in the store, so a
+        new process asks no sooner than the old one would have. Two calls in a row with nothing new
+        therefore cost one small POST per watched year.
 
-        A failure of one of the two is logged and the other one's rows are returned together with
-        what is already stored; the next call asks again (an index that keeps failing is then asked
-        for after 15 minutes, 30 minutes and so on up to the regular 12 hours, not at every poll).
-        When neither answers for a year, :class:`HouseError` is raised after the other years have
-        been looked at. A refusal (``http.HostBlocked``) stops the call at once and starts or
-        lengthens the pause.
+        A failure of one of the two is logged and recorded for :meth:`state`, and the other one's
+        rows are returned together with what is already stored. :class:`HouseError` is raised,
+        after the other years have been looked at, when a year watched at every poll could not be
+        read: neither list answered, or the search answered but that year's index has never been
+        read and is not known to be missing (the search has no filing dates, so on its own it
+        cannot tell an old document from a new one). The daily look at the previous year never
+        raises: its failure is logged and shown in :meth:`state`, and its documents that only the
+        search lists are held back until its index has been read. A refusal
+        (``http.HostBlocked``) stops the call at once and starts or lengthens the pause.
 
         ``since`` is a U.S. Eastern day, as filing dates are; an aware ``datetime`` is read as the
         Eastern day it falls on.
@@ -478,11 +515,16 @@ class HouseClerk:
             since = (to_eastern(since) if since.tzinfo is not None else since).date()
         async with self._poll_lock:
             now = self._now()
+            every_poll = years_to_watch(now)
             failures: list[str] = []
             for year in self._years_due(now):
                 failure = await self._refresh_year(year, now)
-                if failure is not None:
+                if failure is None:
+                    continue
+                if year in every_poll:
                     failures.append(failure)
+                else:
+                    log.warning("House: the daily look at %s did not go through: %s", year, failure)
             if failures:
                 raise HouseError("; ".join(failures))
             refs = self._refs(self._years_known(now))
@@ -498,24 +540,28 @@ class HouseClerk:
         years = list(years_to_watch(now))
         previous = to_eastern(now).year - 1
         if previous not in years:
-            checks = self._kv_get(KV_CHECKS.format(year=previous))
-            looked = parse_iso(checks.get("ok_at")) if isinstance(checks, dict) else None
+            looked = parse_iso(self._checks(previous).get("ok_at"))
             if looked is None or not timedelta(0) <= now - looked < PREVIOUS_YEAR_REFRESH:
                 years.append(previous)
         return years
 
     async def _refresh_year(self, year: int, now: datetime) -> str | None:
-        """Ask the search and, when it is due, the index about ``year``. Returns why when neither answered.
+        """Ask the search and, when it is due, the index about ``year``. Returns why the year could not
+        be read, or None.
 
-        The look is noted as done (which is what spaces the daily look at the previous year) only
-        when the search answered and the index did not fail: a year with a failure is asked about
-        again at the next poll.
+        The look is noted as done (which is what spaces the daily look at the previous year) as
+        soon as the search answered: the index has its own times and back-off. A year whose search
+        failed is asked about again at the next poll.
         """
         search_failure = await self._refresh_search(year, now)
         index_state, index_detail = await self._refresh_index(year, now)
         if search_failure is None:
-            if index_state != _INDEX_FAILED:
-                self._note(year, ok_at=iso(now))
+            self._note(year, ok_at=iso(now))
+            if index_state == _INDEX_FAILED and self._index_record(year) is None:
+                return (
+                    f"the search for {year} answered, but the index of {year} has never been read "
+                    f"({index_detail}), and without it the search cannot tell an old document from a new one"
+                )
             return None
         if index_state == _INDEX_CURRENT:
             return None
@@ -525,14 +571,23 @@ class HouseClerk:
         )
 
     async def _refresh_search(self, year: int, now: datetime) -> str | None:
-        """One search POST for ``year``; the stored rows change only when the body does. None on success."""
+        """One search POST for ``year``; the stored rows change only when the body does. None on success.
+
+        A body that is not the result table is not the site's own answer (see :meth:`_strange`);
+        a body seen before, or one that reads, is, and clears the record of a refusal of the search.
+        What is odd about a new body is logged once, when it is stored.
+        """
         try:
-            resp = await self._send(
-                "POST", SEARCH_URL, what="the member search", data={SEARCH_FIELD: str(year)}
-            )
+            resp = await self._send("POST", SEARCH_URL, what=SEARCH, data={SEARCH_FIELD: str(year)})
             if resp.status != 200:
                 raise HouseError(f"the member search for {year} answered HTTP {resp.status}")
             if len(resp.content) > MAX_SEARCH_BYTES:
+                self._strange(
+                    SEARCH,
+                    SEARCH_URL,
+                    resp.status,
+                    f"an answer of {len(resp.content):,} bytes, more than the {MAX_SEARCH_BYTES:,} accepted",
+                )
                 raise HouseError(
                     f"the search answer for {year} has {len(resp.content):,} bytes; it is not read"
                 )
@@ -544,129 +599,240 @@ class HouseClerk:
                 and isinstance(stored.get("rows"), list)
             )
             if not unchanged:
-                rows = parse_search(resp.content, year)
-                for warning in rows.warnings:
-                    log.warning("House search: %s", warning)
-                listed: dict[str, list[Any]] = {}
-                for row in rows:
-                    if row["filing"] != PTR_SEARCH_LABEL:
-                        continue
-                    if row["pdf_dir"] != PTR_DIRECTORY:
-                        log.warning(
-                            "House search %s: DocID %s is labelled a PTR but links to %s; it is left out",
-                            year,
-                            row["doc_id"],
-                            row["pdf_dir"],
-                        )
-                        continue
-                    listed[row["doc_id"]] = [row["doc_id"], row["url_year"], row["name"], row["office_text"]]
-                self._kv_set(
-                    KV_SEARCH.format(year=year),
-                    {
-                        "sha256": digest,
-                        "changed_at": iso(now),
-                        "listed": len(rows),
-                        "rows": list(listed.values()),
-                    },
-                )
-        except HostBlocked:
+                try:
+                    rows = parse_search(resp.content, year)
+                except HouseError as exc:
+                    self._strange(
+                        SEARCH, SEARCH_URL, resp.status, f"a page that is not its result table ({exc})"
+                    )
+                    raise
+                self._store_search(year, now, digest, rows)
+            self._answered(SEARCH)
+        except HostBlocked as exc:
+            if exc.status:  # a request was refused: shown in state(); a pause already running is not
+                self._failed(year, "search", now, str(exc))
             raise
         except (HTTPError, HouseError) as exc:
             log.warning("House search for %s failed: %s", year, exc)
+            self._failed(year, "search", now, str(exc))
             return str(exc)
-        self._note(year, search_at=iso(now))
+        self._note(year, search_at=iso(now), search_failures=0)
         return None
+
+    def _store_search(self, year: int, now: datetime, digest: str, rows: Rows) -> None:
+        """Keep the PTR rows of a new search answer, and log once what is odd about it."""
+        for warning in rows.warnings:
+            log.warning("House search: %s", warning)
+        listed: dict[str, list[Any]] = {}
+        other_labels: collections.Counter[str] = collections.Counter()
+        for row in rows:
+            if row["filing"] != PTR_SEARCH_LABEL:
+                if row["pdf_dir"] == PTR_DIRECTORY:
+                    other_labels[row["filing"]] += 1
+                continue
+            if row["pdf_dir"] != PTR_DIRECTORY:
+                log.warning(
+                    "House search %s: DocID %s is labelled a PTR but links to %s; it is left out",
+                    year,
+                    row["doc_id"],
+                    row["pdf_dir"],
+                )
+                continue
+            listed[row["doc_id"]] = [row["doc_id"], row["url_year"], row["name"], row["office_text"]]
+        if other_labels:
+            log.warning(
+                "House search %s: %s rows link to a PTR document under another label than %r (%s); they "
+                "are left out, as that label is the only one verified on 2026-12-13",
+                year,
+                sum(other_labels.values()),
+                PTR_SEARCH_LABEL,
+                ", ".join(f"{label!r} {count}" for label, count in sorted(other_labels.items())),
+            )
+        before = len(self._stored_rows(KV_SEARCH, year, 4))
+        if rows and not listed and before:
+            log.warning(
+                "House search %s: the answer lists %s filings and no PTR, where the last answer listed %s PTRs",
+                year,
+                len(rows),
+                before,
+            )
+        self._kv_set(
+            KV_SEARCH.format(year=year),
+            {"sha256": digest, "changed_at": iso(now), "listed": len(rows), "rows": list(listed.values())},
+        )
+        indexed = self._indexed_under(now)
+        for doc_id, url_year, name, _office in listed.values():
+            index_year = indexed.get(doc_id)
+            if index_year is None and split_search_name(name) is None:
+                log.warning(
+                    "House search: the name of DocID %s is not in the verified shape; it is shown as printed",
+                    doc_id,
+                )
+            elif index_year is not None and index_year != url_year:
+                log.warning(
+                    "House search links DocID %s under %s but the index lists it under %s; the index is used",
+                    doc_id,
+                    url_year,
+                    index_year,
+                )
 
     async def _refresh_index(self, year: int, now: datetime) -> tuple[str, str | None]:
         """Ask for the index of ``year`` when that is due. Returns ``(state, why)``.
 
-        ``current``: its rows were read just now, confirmed by a 304 just now, or one of the two
-        less than 12 hours ago in this process. ``absent``: the site has no index for the year
-        (404), asked now or less than 12 hours ago. ``failed``: the request or the reading failed
-        just now, or it failed at least twice in a row and is being left alone for a while (see
-        :meth:`_index_retry_wait`). A 404 and a failure are remembered in this process only.
+        ``current``: rows of it are held, and it answered (rows, a 304, or a 404 that leaves the
+        held rows standing) now or less than 12 hours ago. ``absent``: the site has no index for
+        the year (404), asked now or less than 12 hours ago. ``failed``: the request or the reading
+        failed just now, or it failed at least twice in a row and is being left alone for a while
+        (see :meth:`_index_retry_wait`). When it was asked, how it answered and how often it
+        failed in a row are kept in ``house:checks:{year}``, so they hold across a restart.
         """
-        key = KV_INDEX.format(year=year)
-        stored = self._kv_get(key)
-        if not isinstance(stored, dict) or not isinstance(stored.get("rows"), list):
-            stored = None
-        asked = self._index_asked.get(year)
+        stored = self._index_record(year)
+        checks = self._checks(year)
+        asked = parse_iso(checks.get("index_at"))
+        status = checks.get("index_status")
         if asked is not None and timedelta(0) <= now - asked < INDEX_REFRESH:
-            if stored is not None:
+            if status in (200, 304, 404) and stored is not None:
                 return _INDEX_CURRENT, None
-            return _INDEX_ABSENT, f"it did not exist at {iso(asked)} and is asked for every 12 hours"
-        failed_at, failures, why = self._index_failed.get(year, (now, 0, ""))
+            if status == 404:
+                return _INDEX_ABSENT, f"it did not exist at {iso(asked)} and is asked for every 12 hours"
+        failures = _count(checks.get("index_failures"))
+        failed_at = parse_iso(checks.get("index_failed_at"))
         wait = self._index_retry_wait(failures)
-        if timedelta(0) <= now - failed_at < wait:
+        if (
+            status in ("failed", "refused")
+            and failed_at is not None
+            and timedelta(0) <= now - failed_at < wait
+        ):
             return (
                 _INDEX_FAILED,
-                f"{why}, at {iso(failed_at)}; after {failures} failures in a row it is asked for again "
-                f"{int(wait.total_seconds() // 60)} minutes after that",
+                f"{checks.get('index_error')}, at {iso(failed_at)}; after {failures} failures in a row it is "
+                f"asked for again {int(wait.total_seconds() // 60)} minutes after that",
             )
         validator = stored.get("last_modified") if stored else None
         try:
             resp = await self._send(
                 "GET",
                 index_url(year),
-                what="the yearly index",
+                what=INDEX,
                 headers={"If-Modified-Since": validator} if validator else None,
                 ok_statuses=(404,),
             )
             if resp.status == 404:
-                self._index_asked[year] = now
-                self._index_failed.pop(year, None)
-                self._note(year, index_at=iso(now), index_status=404)
+                self._answered(INDEX)
+                self._note(year, index_at=iso(now), index_status=404, index_failures=0)
                 if stored is not None:
                     log.warning("House index %s answered 404 although it was read before", year)
+                    return _INDEX_CURRENT, None
                 return _INDEX_ABSENT, "it does not exist yet (HTTP 404)"
             if resp.status == 304 and stored is not None:
-                self._index_asked[year] = now
-                self._index_failed.pop(year, None)
-                self._note(year, index_at=iso(now), index_status=304)
+                self._answered(INDEX)
+                self._note(year, index_at=iso(now), index_status=304, index_failures=0)
                 return _INDEX_CURRENT, None
             if resp.status != 200:
                 raise HouseError(f"the index of {year} answered HTTP {resp.status}")
             rows = parse_index(resp.content, year)
-            for warning in rows.warnings:
-                log.warning("House index: %s", warning)
-            listed: dict[str, list[Any]] = {}
-            for row in rows:
-                if row["FilingType"] != PTR_FILING_TYPE:
-                    continue
-                compact = [
-                    row["DocID"],
-                    row["Prefix"],
-                    row["Last"],
-                    row["First"],
-                    row["Suffix"],
-                    row["StateDst"],
-                    row["filing_date_iso"],
-                ]
-                if listed.get(row["DocID"], compact) != compact:
-                    log.warning(
-                        "House index %s lists DocID %s twice with different values", year, row["DocID"]
-                    )
-                listed[row["DocID"]] = compact
-            self._kv_set(
-                key,
-                {
-                    "last_modified": resp.headers.get("Last-Modified"),
-                    "refreshed_at": iso(now),
-                    "listed": len(rows),
-                    "rows": list(listed.values()),
-                },
-            )
-        except HostBlocked:
+            self._answered(INDEX)
+            self._store_index(year, now, resp, rows, stored)
+        except HostBlocked as exc:
+            if exc.status:  # a request was refused: shown in state(); a pause already running is not
+                self._index_failed(year, now, f"refused with HTTP {exc.status}", "refused")
             raise
         except (HTTPError, HouseError) as exc:
             log.warning("House index %s could not be refreshed: %s", year, exc)
-            self._index_failed[year] = (now, failures + 1, str(exc))
-            self._note(year, index_at=iso(now), index_status="failed")
+            self._index_failed(year, now, str(exc), _INDEX_FAILED)
             return _INDEX_FAILED, str(exc)
-        self._index_asked[year] = now
-        self._index_failed.pop(year, None)
-        self._note(year, index_at=iso(now), index_status=200)
+        self._note(year, index_at=iso(now), index_status=200, index_failures=0)
         return _INDEX_CURRENT, None
+
+    def _store_index(
+        self, year: int, now: datetime, resp: Response, rows: Rows, stored: dict[str, Any] | None
+    ) -> None:
+        """Keep the PTR rows of a new index, carry forward the rows it no longer has, log once what is odd."""
+        for warning in rows.warnings:
+            log.warning("House index: %s", warning)
+        listed: dict[str, list[Any]] = {}
+        for row in rows:
+            if row["FilingType"] != PTR_FILING_TYPE:
+                continue
+            compact = [
+                row["DocID"],
+                row["Prefix"],
+                row["Last"],
+                row["First"],
+                row["Suffix"],
+                row["StateDst"],
+                row["filing_date_iso"],
+            ]
+            if listed.get(row["DocID"], compact) != compact:
+                log.warning("House index %s lists DocID %s twice with different values", year, row["DocID"])
+            listed[row["DocID"]] = compact
+        previous = {row[0]: row for row in self._stored_rows(KV_INDEX, year, 7)} if stored else {}
+        earlier = {row[0]: row for row in self._stored_rows(KV_INDEX, year, 7, field="dropped")}
+        earlier.update(previous)
+        dropped = [row for doc_id, row in earlier.items() if doc_id not in listed]
+        gone = sorted(doc_id for doc_id in previous if doc_id not in listed)
+        if gone:
+            log.warning(
+                "House index %s no longer lists %s PTRs that it listed before (DocID %s); each keeps the "
+                "filing date it had",
+                year,
+                len(gone),
+                ", ".join(gone[:10]) + (" ..." if len(gone) > 10 else ""),
+            )
+        record: dict[str, Any] = {
+            "last_modified": resp.headers.get("Last-Modified"),
+            "refreshed_at": iso(now),
+            "listed": len(rows),
+            "rows": list(listed.values()),
+        }
+        if dropped:
+            record["dropped"] = dropped
+        self._kv_set(KV_INDEX.format(year=year), record)
+        for other in self._years_known(now):
+            if other == year:
+                continue
+            also = sorted(set(listed) & {row[0] for row in self._stored_rows(KV_INDEX, other, 7)})
+            if also:
+                log.warning(
+                    "House index %s lists %s DocIDs that the index of %s lists too (%s); the row of %s is used",
+                    year,
+                    len(also),
+                    other,
+                    ", ".join(also[:10]) + (" ..." if len(also) > 10 else ""),
+                    max(year, other),
+                )
+        indexed = self._indexed_under(now)
+        for search_year in self._years_known(now):
+            for doc_id, url_year, _name, _office in self._stored_rows(KV_SEARCH, search_year, 4):
+                if doc_id in listed and indexed.get(doc_id) == year and url_year != year:
+                    log.warning(
+                        "House search links DocID %s under %s but the index lists it under %s; the index is used",
+                        doc_id,
+                        url_year,
+                        year,
+                    )
+
+    def _index_failed(self, year: int, now: datetime, error: str, status: str) -> None:
+        checks = self._checks(year)
+        self._note(
+            year,
+            index_at=iso(now),
+            index_status=status,
+            index_failed_at=iso(now),
+            index_error=error,
+            index_failures=_count(checks.get("index_failures")) + 1,
+        )
+
+    def _failed(self, year: int, which: str, now: datetime, error: str) -> None:
+        checks = self._checks(year)
+        self._note(
+            year,
+            **{
+                f"{which}_failed_at": iso(now),
+                f"{which}_error": error,
+                f"{which}_failures": _count(checks.get(f"{which}_failures")) + 1,
+            },
+        )
 
     @staticmethod
     def _index_retry_wait(failures: int) -> timedelta:
@@ -676,52 +842,40 @@ class HouseClerk:
             return timedelta(0)
         return min(INDEX_REFRESH, INDEX_RETRY_FIRST * 2 ** min(failures - 2, 8))
 
-    def _refs(self, years: Iterable[int]) -> list[ReportRef]:
-        """One reference per PTR in the stored rows of ``years``: the index first, then the search."""
+    def _refs(self, years: Iterable[int], held: list[str] | None = None) -> list[ReportRef]:
+        """One reference per PTR in the stored rows of ``years``: the index first, then the search.
+
+        A DocID that only the search lists takes the names and filing date of the last index row it
+        had, when an index listed it before. One that no index ever listed has no date and is
+        returned as it is, unless its year's index has never been read and is not known to be
+        missing: then it cannot be told from an old document, and its DocID goes to ``held``
+        instead. Nothing is logged here: oddities are logged once, when the rows are stored.
+        """
         years = tuple(years)
         refs: dict[str, ReportRef] = {}
         for year in years:
-            for doc_id, prefix, last, first, suffix, state_district, filed in self._stored_rows(
-                KV_INDEX, year, 7
-            ):
-                if doc_id in refs:
-                    log.warning("House index %s: DocID %s is also in the index of another year", year, doc_id)
-                    continue
-                refs[doc_id] = ReportRef(
-                    source=SRC_HOUSE,
-                    report_id=doc_id,
-                    url=ptr_url(year, doc_id),
-                    filer_name=f"{first} {last}".strip(),
-                    filing_date=filed,
-                    first_name=first,
-                    last_name=last,
-                    state_district=state_district or None,
-                    amendment=0,
-                    paper=not is_efiled(doc_id),
-                    extra={
-                        "year": year,
-                        "prefix": prefix,
-                        "suffix": suffix,
-                        "in_index": True,
-                        "in_search": False,
-                        "office": None,
-                    },
-                )
+            for row in self._stored_rows(KV_INDEX, year, 7):
+                if row[0] not in refs:
+                    refs[row[0]] = self._index_ref(year, row, in_index=True)
+        earlier: dict[str, list[Any]] = {}
         for year in years:
+            for row in self._stored_rows(KV_INDEX, year, 7, field="dropped"):
+                earlier.setdefault(row[0], row)
+        for year in years:
+            undatable = self._index_record(year) is None and self._checks(year).get("index_status") != 404
             for doc_id, url_year, name, office in self._stored_rows(KV_SEARCH, year, 4):
                 ref = refs.get(doc_id)
-                if ref is None:
+                if ref is None and doc_id in earlier:
+                    ref = refs[doc_id] = self._index_ref(url_year, earlier[doc_id], in_index=False)
+                elif ref is None and undatable:
+                    if held is not None:
+                        held.append(doc_id)
+                    continue
+                elif ref is None:
                     refs[doc_id] = self._search_ref(doc_id, url_year, name, office)
                     continue
                 ref.extra["in_search"] = True
                 ref.extra["office"] = office
-                if ref.extra["year"] != url_year:
-                    log.warning(
-                        "House search links DocID %s under %s but the index lists it under %s; the index is used",
-                        doc_id,
-                        url_year,
-                        ref.extra["year"],
-                    )
         return sorted(
             refs.values(),
             key=lambda ref: (ref.filing_date is None, ref.filing_date or "", int(ref.report_id)),
@@ -729,14 +883,35 @@ class HouseClerk:
         )
 
     @staticmethod
+    def _index_ref(year: int, row: list[Any], *, in_index: bool) -> ReportRef:
+        """The reference for a compact index row; ``year`` is the index year its address uses."""
+        doc_id, prefix, last, first, suffix, state_district, filed = row
+        return ReportRef(
+            source=SRC_HOUSE,
+            report_id=doc_id,
+            url=ptr_url(year, doc_id),
+            filer_name=f"{first} {last}".strip(),
+            filing_date=filed,
+            first_name=first,
+            last_name=last,
+            state_district=state_district or None,
+            amendment=0,
+            paper=not is_efiled(doc_id),
+            extra={
+                "year": year,
+                "prefix": prefix,
+                "suffix": suffix,
+                "in_index": in_index,
+                "in_search": False,
+                "office": None,
+            },
+        )
+
+    @staticmethod
     def _search_ref(doc_id: str, url_year: int, name: str, office: str) -> ReportRef:
         """A document that only the search lists so far: no filing date, the name read off the link text."""
         names = split_search_name(name)
         if names is None:
-            log.warning(
-                "House search: the name of DocID %s is not in the verified shape; it is shown as printed",
-                doc_id,
-            )
             prefix = suffix = ""
             first = last = None
             filer_name = " ".join(name.split())
@@ -765,10 +940,10 @@ class HouseClerk:
             },
         )
 
-    def _stored_rows(self, key: str, year: int, width: int) -> list[list[Any]]:
+    def _stored_rows(self, key: str, year: int, width: int, field: str = "rows") -> list[list[Any]]:
         """The compact rows kept for ``year``; a row that is not what this class wrote is ignored."""
         stored = self._kv_get(key.format(year=year))
-        rows = stored.get("rows") if isinstance(stored, dict) else None
+        rows = stored.get(field) if isinstance(stored, dict) else None
         if not isinstance(rows, list):
             return []
         return [
@@ -780,6 +955,19 @@ class HouseClerk:
             and _DOC_ID.fullmatch(row[0]) is not None
         ]
 
+    def _index_record(self, year: int) -> dict[str, Any] | None:
+        """The stored index of ``year``, or None when no index of that year has been read."""
+        stored = self._kv_get(KV_INDEX.format(year=year))
+        return stored if isinstance(stored, dict) and isinstance(stored.get("rows"), list) else None
+
+    def _indexed_under(self, now: datetime) -> dict[str, int]:
+        """DocID -> the index year whose row :meth:`_refs` uses for it (the later year first)."""
+        indexed: dict[str, int] = {}
+        for year in self._years_known(now):
+            for row in self._stored_rows(KV_INDEX, year, 7):
+                indexed.setdefault(row[0], year)
+        return indexed
+
     # -- documents -------------------------------------------------------------------------------
     async def fetch(self, ref: ReportRef) -> PtrReport:
         """Download and parse one PTR. One GET, no redirect followed, nothing marked as known.
@@ -789,8 +977,9 @@ class HouseClerk:
         it); anything else raises :class:`HouseError` before a request is sent.
         A 404 raises :class:`HouseNotFound`, a document over ``house_pdf.MAX_PDF_BYTES`` or an
         incomplete download raises :class:`HouseError`, and a document that cannot be read raises
-        :class:`HouseParseError`. The response's ``ETag``, ``Last-Modified`` and
-        ``Content-Length`` are kept in ``report.extra``.
+        :class:`HouseParseError`. An answer that is not a PDF is not the site's own (see
+        :meth:`_strange`). The response's ``ETag``, ``Last-Modified`` and ``Content-Length`` are
+        kept in ``report.extra``.
         """
         if ref.source != SRC_HOUSE:
             raise HouseError(f"not a House reference: source {ref.source!r}")
@@ -801,8 +990,10 @@ class HouseClerk:
                 f"the address of DocID {ref.report_id} is not the PTR document of that DocID under the "
                 f"index year of the reference ({own_year!r}): {ref.url!r}"
             )
-        resp = await self._send("GET", ptr_url(year, doc_id), what="a PTR document", ok_statuses=(404,))
+        url = ptr_url(year, doc_id)
+        resp = await self._send("GET", url, what=DOCUMENT, ok_statuses=(404,))
         if resp.status == 404:
+            self._answered(DOCUMENT)
             raise HouseNotFound(f"the site has no PTR document for DocID {doc_id} under {year} (HTTP 404)")
         if resp.status != 200:
             raise HouseError(f"the PTR document of DocID {doc_id} answered HTTP {resp.status}")
@@ -818,6 +1009,10 @@ class HouseClerk:
             raise HouseError(
                 f"the PTR document of DocID {doc_id} arrived incomplete: {size:,} of {declared:,} bytes"
             )
+        if b"%PDF-" not in resp.content[:1024]:
+            self._strange(DOCUMENT, url, resp.status, "a body that is not a PDF")
+            raise HouseParseError(f"the answer for DocID {doc_id} is not a PDF (no %PDF- header)")
+        self._answered(DOCUMENT)
         last_modified = resp.headers.get("Last-Modified")
         async with self._parse_lock:
             report = await asyncio.to_thread(
@@ -830,29 +1025,49 @@ class HouseClerk:
 
     # -- status ----------------------------------------------------------------------------------
     def state(self) -> dict[str, Any]:
-        """What the status panel shows: the years watched, the last checks, the counts and the pause."""
+        """What the status panel shows: the years watched, the last checks and failures, the counts,
+        what is wrong in words (``problems``, empty when nothing is) and the pause."""
         now = self._now()
         years = self._years_known(now)
         per_year: dict[str, dict[str, Any]] = {}
+        problems: list[str] = []
         for year in years:
             search = self._kv_get(KV_SEARCH.format(year=year))
             index = self._kv_get(KV_INDEX.format(year=year))
-            checks = self._kv_get(KV_CHECKS.format(year=year))
             search = search if isinstance(search, dict) else {}
             index = index if isinstance(index, dict) else {}
-            checks = checks if isinstance(checks, dict) else {}
+            checks = self._checks(year)
             per_year[str(year)] = {
                 "every_poll": year in years_to_watch(now),
                 "search_checked_at": checks.get("search_at"),
                 "search_changed_at": search.get("changed_at"),
                 "search_ptrs": len(self._stored_rows(KV_SEARCH, year, 4)),
+                "search_failures": _count(checks.get("search_failures")),
+                "search_failed_at": checks.get("search_failed_at"),
+                "search_error": checks.get("search_error"),
                 "index_checked_at": checks.get("index_at"),
                 "index_status": checks.get("index_status"),
                 "index_refreshed_at": index.get("refreshed_at"),
                 "index_last_modified": index.get("last_modified"),
                 "index_ptrs": len(self._stored_rows(KV_INDEX, year, 7)),
+                "index_failures": _count(checks.get("index_failures")),
+                "index_failed_at": checks.get("index_failed_at"),
+                "index_error": checks.get("index_error"),
             }
-        refs = self._refs(years)
+            for which, name in (("search", SEARCH), ("index", INDEX)):
+                count = per_year[str(year)][f"{which}_failures"]
+                if count:
+                    problems.append(
+                        f"{name} for {year} failed {count} time{'s' * (count > 1)} in a row, last at "
+                        f"{checks.get(f'{which}_failed_at')}: {checks.get(f'{which}_error')}"
+                    )
+        held: list[str] = []
+        refs = self._refs(years, held)
+        if held:
+            problems.append(
+                f"{len(held)} PTRs that only the search lists are held back: the index of their year has "
+                "never been read, so their filing dates are unknown"
+            )
         ok, reason = self.enabled()
         return {
             "source": SRC_HOUSE,
@@ -874,7 +1089,9 @@ class HouseClerk:
                 "search_only": sum(not ref.extra["in_index"] for ref in refs),
                 "index_only": sum(not ref.extra["in_search"] for ref in refs),
                 "without_filing_date": sum(ref.filing_date is None for ref in refs),
+                "held_back": len(held),
             },
+            "problems": problems,
             "pause": self._active_pause(),
         }
 
@@ -889,40 +1106,36 @@ class HouseClerk:
         headers: dict[str, str] | None = None,
         ok_statuses: tuple[int, ...] = (),
     ) -> Response:
-        """The one place a request leaves this module: redirects off, no retries, refusals remembered."""
+        """The one place a request leaves this module: redirects off, no retries, refusals remembered.
+
+        A refusal (HTTP 403, 407 or 429) starts or lengthens the pause (see :meth:`_refused`) and
+        raises ``HostBlocked``. A redirect is not followed and is not the site's own answer (see
+        :meth:`_strange`). Any other answer is returned; it clears nothing, because only the caller
+        can tell whether it is the site's own (see :meth:`_answered`).
+        """
         pause = self._active_pause()
         if pause is not None:
             until = parse_iso(pause["until"])
             remaining = (until - self._now()).total_seconds() if until else 0.0
             raise HostBlocked(0, url, max(0.0, remaining), self._pause_reason(pause))
-        try:
-            resp = await self.http.request(
-                method,
-                url,
-                data=data,
-                headers=headers,
-                follow_redirects=False,
-                ok_statuses=ok_statuses,
-                retries=0,
+        resp = await self.http.request(
+            method,
+            url,
+            data=data,
+            headers=headers,
+            follow_redirects=False,
+            ok_statuses=(*ok_statuses, *REFUSALS),
+            retries=0,
+        )
+        if resp.status in REFUSALS:
+            pause = self._refused(
+                resp.status, what, _retry_after(resp.headers.get("Retry-After"), self._now())
             )
-        except HostBlocked as exc:
-            if not exc.status:  # the HTTP layer is still cooling down after an earlier refusal
-                raise
-            pause = self._refused(exc.status, what)
-            raise HostBlocked(exc.status, url, pause["minutes"] * 60.0, exc.body) from exc
-        except HTTPError as exc:
-            if exc.status != 407:
-                raise
-            pause = self._refused(407, what)
-            raise HostBlocked(407, url, pause["minutes"] * 60.0, exc.body) from exc
+            raise HostBlocked(resp.status, url, pause["minutes"] * 60.0, resp.text[:500])
         if resp.status in _REDIRECTS:
+            self._strange(what, url, resp.status, f"a redirect (HTTP {resp.status})")
             raise HouseError(
                 f"{what} answered HTTP {resp.status}, a redirect; it is not followed ({method} {url})"
-            )
-        if self._kv_get(KV_PAUSE) is not None:
-            self._kv_delete(KV_PAUSE)
-            log.info(
-                "House Clerk answered again (HTTP %s); the pause after the refusal is lifted", resp.status
             )
         return resp
 
@@ -942,24 +1155,45 @@ class HouseClerk:
         else:
             self._memory.pop(key, None)
 
-    def _note(self, year: int, **changes: Any) -> None:
-        """Update the small per-year record of when things were last checked."""
-        key = KV_CHECKS.format(year=year)
-        record = self._kv_get(key)
-        record = dict(record) if isinstance(record, dict) else {}
-        record.update(changes)
-        self._kv_set(key, record)
+    def _checks(self, year: int) -> dict[str, Any]:
+        record = self._kv_get(KV_CHECKS.format(year=year))
+        return record if isinstance(record, dict) else {}
 
-    def _refused(self, status: int, what: str) -> dict[str, Any]:
-        """Remember a refusal: 15 minutes off the first time, twice the last pause after that, up to a day."""
+    def _note(self, year: int, **changes: Any) -> None:
+        """Update the small per-year record of when things were last checked and how they went."""
+        record = dict(self._checks(year))
+        record.update(changes)
+        self._kv_set(KV_CHECKS.format(year=year), record)
+
+    def _refused(
+        self, status: int, what: str, retry_after: float | None, strange: str | None = None
+    ) -> dict[str, Any]:
+        """Remember a refusal and start the pause.
+
+        15 minutes the first time; twice the last pause after that, up to a day, while the record
+        of the last refusal stands: it is cleared when the site gives its own answer to the kind of
+        request it refused (:meth:`_answered`), and forgotten a day after its pause ended. An answer
+        to another kind of request clears nothing. A ``Retry-After`` that asks for longer than that
+        is followed, up to a day.
+        """
         now = self._now()
         previous = self._kv_get(KV_PAUSE)
         minutes = PAUSE_FIRST.total_seconds() / 60
         refusals = 1
-        if isinstance(previous, dict) and isinstance(previous.get("minutes"), (int, float)):
-            minutes = min(previous["minutes"] * 2, PAUSE_LONGEST.total_seconds() / 60)
-            refusals = int(previous.get("refusals") or 1) + 1
-        record = {
+        last_until = parse_iso(previous.get("until")) if isinstance(previous, dict) else None
+        last_minutes = previous.get("minutes") if isinstance(previous, dict) else None
+        if (
+            last_until is not None
+            and isinstance(last_minutes, (int, float))
+            and not isinstance(last_minutes, bool)
+            and now < last_until + PAUSE_MEMORY
+        ):
+            minutes = min(max(last_minutes, minutes) * 2, PAUSE_LONGEST.total_seconds() / 60)
+            refusals = _count(previous.get("refusals")) + 1
+        if retry_after is not None:
+            asked = min(math.ceil(retry_after / 60), PAUSE_LONGEST.total_seconds() / 60)
+            minutes = max(minutes, asked)
+        record: dict[str, Any] = {
             "at": iso(now),
             "until": iso(now + timedelta(minutes=minutes)),
             "minutes": int(minutes),
@@ -967,16 +1201,58 @@ class HouseClerk:
             "status": status,
             "request": what,
         }
+        if strange is not None:
+            record["strange"] = strange
         self._kv_set(KV_PAUSE, record)
         log.warning(
-            "House Clerk refused %s with HTTP %s; nothing is sent to %s until %s (%s minutes)",
+            "House Clerk %s %s with HTTP %s%s; nothing is sent to %s until %s (%s minutes)",
+            "answered" if strange is not None else "refused",
             what,
             status,
+            f", the second answer in a row that is not its own ({strange})" if strange is not None else "",
             HOST,
             record["until"],
             record["minutes"],
         )
         return record
+
+    def _strange(self, what: str, url: str, status: int, why: str) -> None:
+        """Count an answer to ``what`` that is not the site's own: a redirect, or a body of another kind.
+
+        The second such answer in a row to the same kind of request, within a day, is handled as a
+        refusal: the pause starts or lengthens and ``HostBlocked`` is raised. A challenge page
+        served with HTTP 200 looks like this; none was seen on 2026-12-13, so the rule is inferred.
+        The site's own answer to that kind of request starts the count again (:meth:`_answered`).
+        """
+        now = self._now()
+        record = self._kv_get(KV_STRANGE)
+        record = dict(record) if isinstance(record, dict) else {}
+        entry = record.get(what)
+        last = parse_iso(entry.get("at")) if isinstance(entry, dict) else None
+        count = 1
+        if last is not None and timedelta(0) <= now - last < PAUSE_MEMORY:
+            count = _count(entry.get("count")) + 1
+        record[what] = {"count": count, "at": iso(now), "status": status, "why": why}
+        self._kv_set(KV_STRANGE, record)
+        log.warning("House Clerk answered %s with %s (%s in a row)", what, why, count)
+        if count >= STRANGE_IN_A_ROW:
+            pause = self._refused(status, what, None, strange=why)
+            raise HostBlocked(status, url, pause["minutes"] * 60.0, why)
+
+    def _answered(self, what: str) -> None:
+        """The site gave its own answer to ``what``: the count of answers that were not its own starts
+        again, and the record of a refusal of that kind of request is cleared."""
+        strange = self._kv_get(KV_STRANGE)
+        if isinstance(strange, dict) and what in strange:
+            rest = {key: value for key, value in strange.items() if key != what}
+            if rest:
+                self._kv_set(KV_STRANGE, rest)
+            else:
+                self._kv_delete(KV_STRANGE)
+        pause = self._kv_get(KV_PAUSE)
+        if isinstance(pause, dict) and pause.get("request") == what:
+            self._kv_delete(KV_PAUSE)
+            log.info("House Clerk answered %s again; the record of its refusal is cleared", what)
 
     def _active_pause(self) -> dict[str, Any] | None:
         """The pause left by a refusal, while it has not run out."""
@@ -990,8 +1266,38 @@ class HouseClerk:
         again = (
             "" if count == 1 else f" (refusal {count} in a row: the pause doubles each time, up to one day)"
         )
+        request = pause.get("request", "a request")
+        if pause.get("strange"):
+            what = (
+                f"{HOST} answered {request} with HTTP {pause.get('status')} at {pause.get('at')}, the second "
+                f"answer in a row that is not its own ({pause['strange']}), which is handled as a refusal"
+            )
+        else:
+            what = f"{HOST} refused {request} with HTTP {pause.get('status')} at {pause.get('at')}"
         return (
-            f"House feed is paused until {pause['until']}: {HOST} refused {pause.get('request', 'a request')} "
-            f"with HTTP {pause.get('status')} at {pause.get('at')}{again}. Nothing is sent to the site before "
-            "then; the first answer after that lifts the pause."
+            f"House feed is paused until {pause['until']}: {what}{again}. Nothing is sent to the site before "
+            f"then. Another refusal doubles the pause, up to one day, until the site answers {request} "
+            "again or a day passes without a refusal."
         )
+
+
+def _count(value: Any) -> int:
+    """A count kept in the store, or 0 when what is kept is not one."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _retry_after(value: str | None, now: datetime) -> float | None:
+    """The seconds a ``Retry-After`` header asks for (delta-seconds or an HTTP date), or None.
+
+    The site never sent one on 2026-12-13 (no refusal was seen); both forms of RFC 9110 are read.
+    """
+    text = (value or "").strip()
+    if text.isascii() and text.isdigit():
+        return float(text)
+    try:
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if when is None or when.tzinfo is None:
+        return None
+    return max(0.0, (when - now).total_seconds())

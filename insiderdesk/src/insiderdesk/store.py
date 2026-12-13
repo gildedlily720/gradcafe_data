@@ -724,6 +724,11 @@ class Store:
             params,
         )
 
+    def set_whale_trade_details(self, trade_id: int, details: dict[str, Any]) -> None:
+        """Replace the ``details`` of one stored whale fill (WHALE TRACKER's notes on it)."""
+        with self.tx() as conn:
+            conn.execute("UPDATE whale_trades SET details = ? WHERE id = ?", (_dumps(details), int(trade_id)))
+
     def set_whale_trade_disposition(
         self, ids: Sequence[int], disposition: str, kill_reason: str | None
     ) -> None:

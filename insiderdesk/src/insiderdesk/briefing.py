@@ -213,17 +213,27 @@ def brief_whale_cluster(s: dict[str, Any]) -> list[str]:
     if now.get("best_bid") is not None and now.get("best_ask") is not None:
         size += f"; now {float(now['best_bid']):.3f} bid / {float(now['best_ask']):.3f} ask"
     outcome = esc(d.get("outcome") or "?")
-    checked = (
-        "fills confirmed on chain" if d.get("onchain_verified") is True else "fills not confirmed on chain"
-    )
+    verified = d.get("onchain_verified")
+    if verified is True:
+        checked = "fills confirmed on chain"
+    elif verified is False:  # the chain contradicted the cluster after it was emitted
+        checked = "the chain contradicts these fills"
+    else:
+        checked = "fills not confirmed on chain"
     verify = f"{_link(s.get('official_url'))} ({checked})"
     if d.get("market_url"):
         verify += f" · market {_link(d['market_url'])}"
+    # The WHO span runs from the first fill to the cluster's last fill (details.last_trade_at);
+    # published_at is the fill that completed the cluster, which can be earlier.
+    if d.get("last_trade_at"):
+        when = f"first fill {utc_stamp(s.get('event_time'))}, last {utc_stamp(d['last_trade_at'])}"
+    else:
+        when = f"first fill {utc_stamp(s.get('event_time'))}, completed {utc_stamp(s.get('published_at'))}"
     return [
         f"**WHALE CLUSTER · BUY {outcome}** - {esc(s['subject_name'])} · score **{_score(s)}**/100",
         f"WHO: {who}",
         f"SIZE: {size}",
-        f"WHY: {top_reasons(s.get('score_detail'))} | first fill {utc_stamp(s.get('event_time'))}, last {utc_stamp(s.get('published_at'))}",
+        f"WHY: {top_reasons(s.get('score_detail'))} | {when}",
         f"VERIFY: {verify}",
     ]
 

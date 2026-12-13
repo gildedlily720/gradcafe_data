@@ -9,24 +9,41 @@
 // up in node_modules from this folder upward, then through NODE_PATH, then in the global npm folder,
 // so a global install keeps the repository clean:
 //   npm install --global playwright && npx playwright install chromium
-// The script talks to the base URL only and changes nothing on the desk: the outage and the hostile
-// data below are simulated inside the browser.
+// The script talks to the base URL only and changes nothing on the desk: outages, refusals, slow
+// answers and hostile data below are all simulated inside the browser.
 //
 // Each check prints "ok" or "FAIL"; the exit status is 1 when any check fails (2 when Playwright is
 // missing). The checks:
-//   1. every panel renders rows on the sample desk, no text reads NaN, undefined or null, and the
-//      SAMPLE DATA banner follows the API's demo flag;
-//   2. the funnel's numbers equal /api/overview for the window on screen, before and after the
-//      window is switched;
-//   3. Enter on a signal opens its detail with every rubric component, Escape closes it and the
-//      focus returns to the row's button; the address (#signal-<id>) reopens it after a reload;
-//   4. hostile strings from the API (markup, scripts, event handlers, javascript: and outside http:
-//      links) render as plain text and never become elements, handlers or links;
-//   5. when the API stops answering, the page turns stale, then offline, keeps what it showed, and
+//   1. every panel renders rows on the sample desk; no text reads NaN, undefined or null; no panel
+//      note is up; the masthead names the desk's mode from the API (Live only with an engine), the
+//      SAMPLE DATA banner follows the API's demo flag; meters are green only for passed and briefed
+//      signals; whale volume is in shares; tape dates stay on one line;
+//   2. the funnel, the signal and brief counts and the tape count equal what the API's own records
+//      give for the window on screen (signal statuses counted from /api/signals, briefs from
+//      /api/alerts, records from /api/overview), before and after the window is switched;
+//   3. the keyboard: the tape shows 50 rows at a time, and the skip links reach the signals in four
+//      key presses;
+//   4. Enter on a signal opens its detail with every rubric component (and the sample tag on the
+//      sample desk), Escape closes it and the focus returns to the row's button; the address
+//      (#signal-<id>) reopens it after a reload; a re-scored stale signal is told from its own times;
+//   5. a slow answer for an earlier choice never paints over a later one (window, tape source,
+//      signal history);
+//   6. a view the desk refuses says so in its panel and in the masthead and is asked for again on
+//      the next poll, without waiting for the desk to change;
+//   7. hostile strings in every outside field of the API (all strings but ids, enum codes and
+//      times) render as plain text and never become elements, handlers or links; direction
+//      overrides are taken out; long unbroken text wraps, so the page never scrolls sideways; one
+//      absurd disclosure lag cannot stretch the lag axis;
+//   8. Trusted Types: assigning a string to any HTML sink throws, however it is spelled;
+//   9. while the desk cannot be reached on the first load, every panel says so, the filters stay
+//      disabled, and the page fills in on its own once the desk answers;
+//  10. on a phone (390 x 844): no sideways scroll even with a long run error, inner scrollers hand
+//      the swipe to the page and stay under half the screen, the detail keeps its score axis;
+//  11. when the API stops answering, the page turns stale, then offline, keeps what it showed, and
 //      goes back to live on its own once the API answers again.
 // Throughout, any console error, page error, Content-Security-Policy violation or request to
 // another origin fails the run. The one exception is the browser's own "Failed to load resource"
-// line for the API calls that check 5 blocks on purpose.
+// line for the API calls that checks 6, 9 and 11 refuse on purpose.
 
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -34,28 +51,44 @@ import { join } from "node:path";
 
 const BASE = new URL(process.argv[2] || "http://127.0.0.1:8765").origin;
 const VIEWPORT = { width: 1440, height: 900 };
-const HOSTILE = `<img src=x onerror="window.__owned=1"><script>window.__owned=2</script>"'><svg onload="window.__owned=3">`;
+const PHONE = { width: 390, height: 844 };
+const WINDOWS = ["session", "24h", "7d", "30d", "all"];
+const SIGNALS_LIMIT = 500;
+const ALERTS_LIMIT = 200;
+const TAPE_LIMIT = 500;
+const TAPE_PAGE = 50;
+// A word with no break opportunity: outside text can carry one (a URL, a hash, a wallet address).
+const UNBROKEN = "W".repeat(320);
+const HOSTILE = `<img src=x onerror="window.__owned=1"><script>window.__owned=2</script>"'><svg onload="window.__owned=3"> ${UNBROKEN}`;
 const SCRIPT_LINK = "javascript:window.__owned=4";
 const OUTSIDE_HTTP = "http://records.invalid/report";
-const OFFICIAL = "https://www.sec.gov/Archives/edgar/data/999002/";
-// Free-text fields of the API answers; check 4 replaces every one of them with HOSTILE.
-const TEXT_KEYS = new Set([
-  "actor",
-  "actor_role",
-  "subject",
-  "subject_name",
-  "kind_label",
-  "kill_reason_label",
-  "reason",
-  "reason_label",
-  "label",
-  "note",
-  "name",
-  "lines",
-  "error",
-  "last_error",
-  "delivery_error",
+const OFFICIAL = "https://www.sec.gov/Archives/edgar/data/9990002/";
+// A right-to-left override inside a name would reverse the page's own words and numbers after it.
+const BIDI_NAME = "Sample ‮eman desrever‬ Filer";
+const BIDI_CONTROLS = /[‪-‮⁦-⁩]/;
+const LONG_ERROR =
+  "EdgarError: HTTP 503 Service Unavailable " +
+  "[https://www.sec.gov/Archives/edgar/data/9990002/000999990126000123/0009999901-26-000123-index.htm]";
+// Keys whose string values the page uses to find, match or file things: ids, enum codes and times.
+// Every other string the API sends is outside text, and check 7 replaces each one with HOSTILE.
+const KEEP_KEYS = new Set([
+  "id",
+  "signal_id",
+  "key",
+  "token",
+  "kind",
+  "status",
+  "source",
+  "disposition",
+  "direction",
+  "bot",
+  "kill_reason",
+  "code",
+  "venue",
+  "now",
+  "since",
 ]);
+const TIME_KEY = /(?:^|_)(?:at|date|time)$/;
 
 const problems = [];
 let passed = 0;
@@ -96,28 +129,39 @@ async function check(name, run) {
   }
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const isApi = (url, path) => url.origin === BASE && url.pathname === path;
+
 async function api(path) {
   const response = await fetch(BASE + path, { headers: { Accept: "application/json" } });
   assert(response.ok, `${path} answered ${response.status}`);
   return response.json();
 }
 
-/** A fresh context whose page reports console errors, CSP violations and requests elsewhere. */
-async function newPage(browser, label) {
-  const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 1, colorScheme: "dark" });
-  await context.addInitScript(() => {
-    document.addEventListener("securitypolicyviolation", (event) => {
-      const where = `${event.sourceFile || "page"}:${event.lineNumber}`;
-      console.error(`CSP violation: ${event.violatedDirective} blocked ${event.blockedURI || "inline code"} (${where})`);
+/**
+ * A fresh context. Its page reports console errors, page errors, CSP violations and requests to
+ * other origins; with `watch: false` only page errors and other origins (for the Trusted Types
+ * probe, whose blocked assignments are violations on purpose).
+ */
+async function newPage(browser, label, { viewport = VIEWPORT, watch = true } = {}) {
+  const context = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme: "dark" });
+  if (watch) {
+    await context.addInitScript(() => {
+      document.addEventListener("securitypolicyviolation", (event) => {
+        const where = `${event.sourceFile || "page"}:${event.lineNumber}`;
+        console.error(`CSP violation: ${event.violatedDirective} blocked ${event.blockedURI || "inline code"} (${where})`);
+      });
     });
-  });
+  }
   const page = await context.newPage();
   page.outage = false;
-  page.on("console", (msg) => {
-    if (msg.type() !== "error") return;
-    if (page.outage && msg.text().startsWith("Failed to load resource")) return;
-    problems.push(`[${label}] console error: ${msg.text()}`);
-  });
+  if (watch) {
+    page.on("console", (msg) => {
+      if (msg.type() !== "error") return;
+      if (page.outage && msg.text().startsWith("Failed to load resource")) return;
+      problems.push(`[${label}] console error: ${msg.text()}`);
+    });
+  }
   page.on("pageerror", (err) => problems.push(`[${label}] page error: ${err.message}`));
   page.on("request", (request) => {
     const url = request.url();
@@ -136,12 +180,45 @@ async function openDesk(page) {
   await waitLive(page);
 }
 
+let bumps = 0;
+
+/** Make /api/state report a token the page has not seen, so it asks for every view again. Returns
+ * the undo. */
+async function bumpToken(page) {
+  bumps += 1;
+  const suffix = `|e2e-${bumps}`;
+  const isState = (url) => isApi(url, "/api/state");
+  const bump = async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    await route.fulfill({ response, json: { ...data, token: `${data.token}${suffix}` } });
+  };
+  await page.route(isState, bump);
+  return () => page.unroute(isState, bump);
+}
+
+const checkedWindow = (page) => page.$eval('input[name="window"]:checked', (el) => el.value);
+const windowLabel = (key) => `label:has(> input[name="window"][value="${key}"])`;
+
+async function chooseWindow(page, key) {
+  if ((await checkedWindow(page)) === key) return;
+  const answered = page.waitForResponse((r) => r.url().includes(`/api/overview?window=${key}`));
+  await page.click(windowLabel(key));
+  await answered;
+}
+
 // --- 1. every panel renders rows -----------------------------------------------------------------
 async function panelsHaveRows(page) {
   const overview = await api("/api/overview?window=session");
   const seen = await page.evaluate(() => {
     const count = (selector) => document.querySelectorAll(selector).length;
     const shown = (id) => !document.getElementById(id).hidden;
+    const text = (id) => document.getElementById(id).textContent;
+    const lines = (el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getClientRects().length;
+    };
     return {
       rows: {
         "funnel sources": count("#src-body tr"),
@@ -157,24 +234,68 @@ async function panelsHaveRows(page) {
         "how scoring works": count("#rubric-body table"),
       },
       empty: ["tape-empty", "sig-empty", "briefs-empty", "kills-empty", "paper-off", "paper-empty", "whales-empty"].filter(shown),
+      notes: [...document.querySelectorAll(".pnote")].filter((el) => !el.hidden).map((el) => `${el.id}: ${el.textContent}`),
       banner: shown("sample-banner"),
-      zone: document.getElementById("clock-zone").textContent,
-      version: document.getElementById("foot-version").textContent,
+      connbar: shown("connbar"),
+      mode: text("conn-label"),
+      connDetail: text("conn-detail"),
+      zone: text("clock-zone"),
+      version: text("foot-version"),
+      tones: [...document.querySelectorAll("#sig-body tr")].map((tr) => [tr.dataset.fate, tr.querySelector(".meter").dataset.tone]),
+      totals: [...document.querySelectorAll("#botlist .bot-totals")]
+        .filter((el) => el.querySelectorAll(".tot").length > 1)
+        .map((el) => el.textContent),
+      botText: text("botlist"),
+      lagText: text("laglist"),
+      wrappedDates: [...document.querySelectorAll("#tape-body .t-date")].filter((el) => el.textContent && lines(el) > 1).length,
+      clipped: [...document.querySelectorAll("#tape-body .c-verdict, #src-body .r-more")]
+        .filter((el) => el.scrollWidth > el.clientWidth + 1)
+        .map((el) => el.textContent.trim()),
+      volumeHead: document.querySelector(".whale-table thead th:last-child").textContent,
+      volumeDollars: [...document.querySelectorAll("#whale-body tr td:last-child")].filter((td) => td.textContent.includes("$")).length,
       text: document.body.textContent,
+      attrs: [...document.querySelectorAll("[title], [aria-label]")]
+        .map((el) => `${el.getAttribute("title") || ""} ${el.getAttribute("aria-label") || ""}`)
+        .join(" "),
     };
   });
   for (const [panel, n] of Object.entries(seen.rows)) assert(n > 0, `${panel}: no rows`);
   assert(seen.rows.bots === 5, `five bots expected, ${seen.rows.bots} shown`);
+  assert(seen.rows.tape <= TAPE_PAGE, `${seen.rows.tape} tape rows at once; the tape shows ${TAPE_PAGE} at a time`);
   assert(!seen.empty.length, `empty notices on the sample desk: ${seen.empty.join(", ")}`);
+  assert(!seen.notes.length, `panel notes up on a live desk: ${seen.notes.join("; ")}`);
+  assert(!seen.connbar, "the connection notice is up on a live desk");
   assert(seen.banner === (overview.demo === true), `SAMPLE DATA banner ${seen.banner ? "shown" : "hidden"} while demo is ${overview.demo}`);
+  const runs = (overview.bots || []).some((bot) => bot && bot.last_run);
+  const mode = overview.engine_attached === true ? "Live" : runs ? "Recorded" : "No runs stored yet";
+  assert(seen.mode === mode, `the masthead says "${seen.mode}" for a desk that is "${mode}"`);
+  assert(seen.connDetail.startsWith("Connected · updated"), `the masthead detail reads "${seen.connDetail}"`);
   assert(/^E[SD]T$/.test(seen.zone), `the desk clock names its zone "${seen.zone}"`);
   assert(seen.version.startsWith("insiderdesk"), `the footer reads "${seen.version}"`);
-  const bad = /\b(NaN|undefined|null)\b/.exec(seen.text);
-  const around = bad ? seen.text.slice(Math.max(0, bad.index - 40), bad.index + 40).replace(/\s+/g, " ") : "";
-  assert(!bad, `the page shows "${bad && bad[0]}": …${around}…`);
+  const green = (tone) => tone === "kept" || tone === "kept-dim";
+  const wrongTones = seen.tones.filter(([fate, tone]) => green(tone) !== (fate === "briefed" || fate === "passed"));
+  assert(!wrongTones.length, `meters whose colour contradicts the fate: ${wrongTones.map((t) => t.join(" as ")).join(", ")}`);
+  const runTogether = seen.totals.filter((t) => !t.includes(" · "));
+  assert(!runTogether.length, `bot totals with nothing between them: ${runTogether.join(" | ")}`);
+  assert(!/\[[a-z0-9_]+=\d+/i.test(seen.botText), "a bot note shows the raw kill-code tally");
+  assert(!/\b0s at the median/.test(seen.lagText), "the lag panel says 0s at the median");
+  assert(seen.wrappedDates === 0, `${seen.wrappedDates} tape date(s) break over two lines`);
+  assert(!seen.clipped.length, `text running out of its cell: ${seen.clipped.join(", ")}`);
+  assert(seen.volumeHead.includes("shares"), `the whale volume column is headed "${seen.volumeHead}"`);
+  assert(seen.volumeDollars === 0, `${seen.volumeDollars} whale volume(s) shown in dollars`);
+  for (const [what, pattern] of [
+    ["NaN, undefined or null", /\b(NaN|undefined|null)\b/],
+    ["a dollar sign before a hyphen", /\$-\d/],
+    ["a bidi control", BIDI_CONTROLS],
+  ]) {
+    const bad = pattern.exec(seen.text) || pattern.exec(seen.attrs);
+    const where = bad ? bad.input : "";
+    const around = bad ? where.slice(Math.max(0, bad.index - 40), bad.index + 40).replace(/\s+/g, " ") : "";
+    assert(!bad, `the page shows ${what}: …${around}…`);
+  }
 }
 
-// --- 2. the funnel equals /api/overview ----------------------------------------------------------
+// --- 2. the desk equals the API's records --------------------------------------------------------
 const nf0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const isNum = (v) => typeof v === "number" && Number.isFinite(v);
@@ -182,18 +303,66 @@ const n = (v) => (isNum(v) ? v : 0);
 const count = (v) => (isNum(v) ? nf0.format(Math.round(v)) : "—");
 const pct = (v) => (isNum(v) ? `${nf1.format(v)}%` : "—");
 
-/** What the funnel must show for one /api/overview answer (the derivation documented in funnel.js). */
-function expectedFunnel(overview) {
+/**
+ * What the desk must show for one window, from the API's records and their documented meaning:
+ * the records stages from /api/overview; a candidate is a non-history signal first seen in the
+ * window; scored means not `new` and not killed as `score_error`; passed means it cleared the
+ * threshold (`passed`, `briefed`, or `suppressed` as a repeat); a brief is an alert written in the
+ * window. Throws when the overview's own counts disagree with those records.
+ */
+async function expectedDesk(windowKey) {
+  const [overview, signalList, alertList, tapeList] = await Promise.all([
+    api(`/api/overview?window=${encodeURIComponent(windowKey)}`),
+    api(`/api/signals?limit=${SIGNALS_LIMIT}`),
+    api(`/api/alerts?limit=${ALERTS_LIMIT}`),
+    api(`/api/tape?limit=${TAPE_LIMIT}`),
+  ]);
+  const allSignals = signalList.items || [];
+  const allAlerts = alertList.items || [];
+  const allTape = tapeList.items || [];
+  assert(allSignals.length < SIGNALS_LIMIT, `more than ${SIGNALS_LIMIT} signals: point the script at the sample desk`);
+  const w = overview.window || {};
+  const since = typeof w.since === "string" ? Date.parse(w.since) : null;
+  const inWindow = (ts) => since === null || (typeof ts === "string" && Date.parse(ts) >= since);
+  const signals = allSignals.filter((s) => s.is_backfill !== true && inWindow(s.created_at));
+  const withStatus = (...names) => signals.filter((s) => names.includes(s.status)).length;
+  const unscorable = signals.filter((s) => s.status === "killed" && s.kill_reason === "score_error").length;
+  const briefs = allAlerts.filter((a) => inWindow(a.created_at));
+  const delivered = briefs.filter((a) => typeof a.delivered_at === "string" && a.delivered_at !== "").length;
+  const tape = allTape.filter((r) => inWindow(r.at));
   const f = overview.funnel || {};
+  const label = w.label || "this window";
+
+  const disagree = [];
   const sig = f.signals || {};
+  for (const status of ["new", "killed", "passed", "briefed", "suppressed"]) {
+    if (n(sig[status]) !== withStatus(status)) disagree.push(`${status}: overview ${n(sig[status])}, records ${withStatus(status)}`);
+  }
+  if (allAlerts.length < ALERTS_LIMIT && n((f.alerts || {}).total) !== briefs.length) {
+    disagree.push(`briefs: overview ${n((f.alerts || {}).total)}, records ${briefs.length}`);
+  }
+  for (const key of ["scanned", "kept", "killed", "unparsed", "errors"]) {
+    const sum = (overview.sources || []).reduce((total, src) => total + n(src[key]), 0);
+    if (sum !== n(f[key])) disagree.push(`${key}: funnel ${n(f[key])}, sources add up to ${sum}`);
+  }
+  assert(!disagree.length, `window ${windowKey}: the API disagrees with itself: ${disagree.join("; ")}`);
+
+  const capped = (loaded, limit, sep) => (loaded >= limit ? `${sep}newest ${nf0.format(limit)} loaded` : "");
   const want = {
     scanned: count(n(f.scanned)),
     killed: count(n(f.killed)),
     "killed-pct": isNum(f.noise_killed_pct) ? pct(f.noise_killed_pct) : "",
     kept: count(n(f.kept)),
-    scored: count(n(sig.total) - n(sig.new)),
-    passed: count(n(sig.passed) + n(sig.briefed) + n(sig.suppressed)),
-    briefs: count(n((f.alerts || {}).total)),
+    scored: count(signals.length - withStatus("new") - unscorable),
+    passed: count(withStatus("passed", "briefed", "suppressed")),
+    briefs: count(briefs.length),
+    label: w.label,
+    "signal count": allSignals.length ? `${count(signals.length)} in this window${capped(allSignals.length, SIGNALS_LIMIT, " · ")}` : "none yet",
+    "brief count": briefs.length
+      ? `${count(briefs.length)} ${briefs.length === 1 ? "brief" : "briefs"} ${label}, ${count(delivered)} delivered` +
+        `${capped(allAlerts.length, ALERTS_LIMIT, ", ")}; exactly as sent`
+      : `the five-line messages written ${label}, exactly as sent`,
+    "tape count": allTape.length ? `${count(tape.length)} in this window${capped(allTape.length, TAPE_LIMIT, " · ")}` : "no records",
   };
   for (const src of overview.sources || []) {
     const cells = [src.scanned, src.kept, src.killed, src.unparsed, src.errors].map(count);
@@ -202,12 +371,15 @@ function expectedFunnel(overview) {
   return want;
 }
 
-function funnelOnScreen(page) {
+function deskOnScreen(page) {
   return page.evaluate(() => {
+    const text = (id) => document.getElementById(id).textContent.trim();
     const got = {};
-    for (const key of ["scanned", "killed", "killed-pct", "kept", "scored", "passed", "briefs"]) {
-      got[key] = document.getElementById(`st-${key}`).textContent.trim();
-    }
+    for (const key of ["scanned", "killed", "killed-pct", "kept", "scored", "passed", "briefs"]) got[key] = text(`st-${key}`);
+    got.label = text("funnel-meta").split(", from ")[0];
+    got["signal count"] = text("sig-count");
+    got["brief count"] = text("briefs-meta");
+    got["tape count"] = text("tape-count");
     for (const tr of document.querySelectorAll("#src-body tr")) {
       got[`${tr.dataset.key} row`] = [...tr.querySelectorAll("td.num")].map((td) => td.textContent.trim()).join(" ");
     }
@@ -215,34 +387,66 @@ function funnelOnScreen(page) {
   });
 }
 
-async function funnelMatches(page, windowKey) {
+async function deskMatches(page, windowKey, attempts = 6) {
   let differences = [];
-  for (let attempt = 0; attempt < 6; attempt += 1) {
-    const want = expectedFunnel(await api(`/api/overview?window=${encodeURIComponent(windowKey)}`));
-    const got = await funnelOnScreen(page);
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (attempt) await page.waitForTimeout(3000); // the 24 h and 7 d windows move with the clock
+    const want = await expectedDesk(windowKey);
+    const got = await deskOnScreen(page);
     const keys = new Set([...Object.keys(want), ...Object.keys(got)]);
     differences = [...keys].filter((k) => want[k] !== got[k]).map((k) => `${k}: page "${got[k]}", API "${want[k]}"`);
     if (!differences.length) return;
-    await page.waitForTimeout(3000); // a running desk may have moved on; the page catches up within 15 s
   }
   throw new Error(`window ${windowKey}: ${differences.join("; ")}`);
 }
 
-async function funnelEqualsOverview(page) {
-  const current = await page.$eval('input[name="window"]:checked', (el) => el.value);
-  await funnelMatches(page, current);
+async function deskEqualsRecords(page) {
+  const current = await checkedWindow(page);
+  await deskMatches(page, current);
   const other = current === "all" ? "24h" : "all";
-  const answered = page.waitForResponse((r) => r.url().includes(`/api/overview?window=${other}`));
-  await page.click(`label:has(> input[name="window"][value="${other}"])`);
-  await answered;
-  await funnelMatches(page, other);
+  await chooseWindow(page, other);
+  await deskMatches(page, other);
 }
 
-// --- 3. the detail opens with Enter and closes with Escape ---------------------------------------
+// --- 3. the keyboard gets past the tape ----------------------------------------------------------
+async function keyboardPastTape(page) {
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await waitLive(page);
+  const seen = await page.evaluate(() => {
+    const stops = [...document.querySelectorAll("#tape :is(a[href], button, input, select, textarea, [tabindex])")].filter(
+      (el) => !el.disabled && el.tabIndex >= 0 && !(el.type === "radio" && !el.checked) && el.getClientRects().length > 0,
+    );
+    const more = document.getElementById("tape-more");
+    return { stops: stops.length, rows: document.querySelectorAll("#tape-body tr").length, more: !more.parentElement.hidden };
+  });
+  assert(seen.rows <= TAPE_PAGE, `${seen.rows} tape rows at once`);
+  assert(seen.stops <= TAPE_PAGE + 10, `${seen.stops} tab stops inside the tape`);
+  for (const press of ["#funnel", "#tape", "#signals"]) {
+    await page.keyboard.press("Tab");
+    const href = await page.evaluate(() => document.activeElement && document.activeElement.getAttribute("href"));
+    assert(href === press, `Tab reached "${href}" where the skip link to ${press} belongs`);
+  }
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  const inside = await page.evaluate(() => {
+    const el = document.activeElement;
+    return el && el.closest("#signals") ? el.id || el.tagName.toLowerCase() : null;
+  });
+  assert(inside, "after the skip link, Tab did not land inside the signals panel");
+  if (seen.more) {
+    await page.click("#tape-more");
+    const rows = await page.locator("#tape-body tr").count();
+    assert(rows > seen.rows && rows <= 2 * TAPE_PAGE, `"Show more" went from ${seen.rows} to ${rows} rows`);
+  }
+  await page.evaluate(() => window.history.replaceState(null, "", window.location.pathname));
+}
+
+// --- 4. the detail opens with Enter and closes with Escape ---------------------------------------
 const detailOpen = (page) => page.waitForSelector("#detail[open] .dt-verdict", { timeout: 10000 });
 const detailClosed = (page) => page.waitForFunction(() => !document.getElementById("detail").open, null, { timeout: 5000 });
 
 async function detailByKeyboard(page) {
+  const demo = (await api("/api/overview?window=session")).demo === true;
   const button = page.locator("#sig-body tr button.open").first();
   const id = await button.evaluate((el) => el.closest("tr").dataset.key);
   const sig = await api(`/api/signals/${encodeURIComponent(id)}`);
@@ -254,11 +458,13 @@ async function detailByKeyboard(page) {
   const open = await page.evaluate(() => ({
     hash: window.location.hash,
     kicker: document.getElementById("detail-kicker").textContent,
+    tag: Boolean(document.querySelector("#detail-kicker .dt-sample")),
     rows: document.querySelectorAll("#detail-body .wf tbody tr").length,
     focusInside: Boolean(document.activeElement && document.activeElement.closest("#detail")),
   }));
   assert(open.hash === `#signal-${id}`, `the address reads "${open.hash}" for signal ${id}`);
   assert(open.kicker.includes(`signal ${id}`), `the detail is headed "${open.kicker}"`);
+  assert(open.tag === demo, `the detail ${open.tag ? "carries" : "lacks"} the sample tag while demo is ${demo}`);
   assert(open.rows === components, `${open.rows} rubric rows shown for ${components} components`);
   assert(open.focusInside, "the focus stayed outside the open detail");
 
@@ -284,32 +490,229 @@ async function detailByKeyboard(page) {
   await detailClosed(page);
 }
 
-// --- 4. hostile strings stay text ----------------------------------------------------------------
-/** An API answer with every free-text field replaced by markup and every address by a script link. */
-function poison(value, key = "") {
-  if (Array.isArray(value)) return value.map((v) => poison(v, key));
+/** A signal seen 2 s after it became public and re-scored 50 hours later, killed as stale: the
+ * detail must tell the timing from those stamps, not repeat the stored label's claim. */
+async function staleRescoreToldFromTimes(page) {
+  const button = page.locator("#sig-body tr button.open").first();
+  const id = await button.evaluate((el) => el.closest("tr").dataset.key);
+  const limit = (await api("/api/overview?window=session")).config?.alert_max_age_hours;
+  assert(isNum(limit), "the overview gives no alert age limit");
+  const isDetail = (url) => isApi(url, `/api/signals/${id}`);
+  const rewrite = async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const published = Date.parse(data.published_at || data.created_at);
+    const stamp = (ms) => new Date(published + ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const details = { ...(data.details || {}) };
+    delete details.visible_at;
+    await route.fulfill({
+      response,
+      json: {
+        ...data,
+        status: "killed",
+        kill_reason: "stale_at_first_sight",
+        published_at: stamp(0),
+        created_at: stamp(2000),
+        scored_at: stamp(50 * 3600 * 1000),
+        details,
+      },
+    });
+  };
+  await page.route(isDetail, rewrite);
+  try {
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await detailOpen(page);
+    const why = await page.$$eval("#detail-body .dt-verdict .dt-why", (els) => els.map((el) => el.textContent).join(" "));
+    assert(why.includes("first saw it 2s later"), `the detail does not say when the desk first saw it: "${why}"`);
+    assert(why.includes(`inside the ${nf0.format(limit)}-hour age limit`), `the detail misreads the age limit: "${why}"`);
+    assert(!why.includes("already old news"), `the detail calls a 2-second-old record old news: "${why}"`);
+    await page.keyboard.press("Escape");
+    await detailClosed(page);
+  } finally {
+    await page.unroute(isDetail, rewrite);
+  }
+}
+
+// --- 5. a slow answer never paints over a later choice -------------------------------------------
+async function slowWindowAnswerIsDropped(page) {
+  const current = await checkedWindow(page);
+  const scanned = {};
+  for (const key of WINDOWS) scanned[key] = n(((await api(`/api/overview?window=${key}`)).funnel || {}).scanned);
+  // The window chosen last has a fixed start where possible, so its numbers hold still.
+  const others = ["session", "all", "24h", "7d", "30d"].filter((key) => key !== current);
+  const chosen = others[0];
+  const slow = others.find((key) => key !== chosen && scanned[key] !== scanned[chosen]);
+  assert(slow, "every window shows the same numbers on this desk, so a stale answer could not be told apart");
+  const isSlow = (url) => isApi(url, "/api/overview") && url.searchParams.get("window") === slow;
+  const hold = async (route) => {
+    await sleep(2500);
+    await route.continue();
+  };
+  await page.route(isSlow, hold);
+  try {
+    const slowAnswered = page.waitForResponse((r) => isSlow(new URL(r.url())), { timeout: 15000 });
+    await page.click(windowLabel(slow));
+    await page.click(windowLabel(chosen));
+    await slowAnswered;
+    await page.waitForTimeout(300);
+    const checked = await checkedWindow(page);
+    assert(checked === chosen, `${chosen} was chosen last, but ${checked} is checked after the slow ${slow} answer`);
+    await deskMatches(page, chosen, 1);
+  } finally {
+    await page.unroute(isSlow, hold);
+  }
+}
+
+/** Over all time, so the newest 500 records of every source hold fewer Senate rows than the Senate list. */
+async function slowTapeAnswerIsDropped(page) {
+  await chooseWindow(page, "all");
+  const senate = (await api(`/api/tape?limit=${TAPE_LIMIT}&source=senate_ptr`)).items;
+  const mixed = (await api(`/api/tape?limit=${TAPE_LIMIT}`)).items.filter((r) => r.source === "senate_ptr");
+  assert(senate.length > mixed.length, "the newest records hold every Senate row, so a stale tape could not be told apart");
+  const isSlow = (url) => isApi(url, "/api/tape") && !url.searchParams.has("source");
+  const hold = async (route) => {
+    await sleep(3000);
+    await route.continue();
+  };
+  const restoreToken = await bumpToken(page);
+  await page.route(isSlow, hold);
+  try {
+    await page.waitForRequest((r) => isSlow(new URL(r.url())), { timeout: 15000 });
+    const slowAnswered = page.waitForResponse((r) => isSlow(new URL(r.url())), { timeout: 15000 });
+    await page.selectOption("#tape-source", "senate_ptr");
+    await slowAnswered;
+    await page.waitForTimeout(300);
+    const seen = await page.evaluate(() => ({
+      source: document.getElementById("tape-source").value,
+      rows: document.querySelectorAll("#tape-body tr").length,
+      count: document.getElementById("tape-count").textContent,
+      names: [...new Set([...document.querySelectorAll("#tape-body .src-name")].map((el) => el.textContent))],
+    }));
+    assert(seen.source === "senate_ptr", `the source filter reads "${seen.source}"`);
+    assert(seen.names.length === 1 && seen.names[0] === "Senate PTR", `the Senate tape shows rows from ${seen.names.join(", ")}`);
+    const rows = Math.min(TAPE_PAGE, senate.length);
+    assert(seen.rows === rows, `${seen.rows} Senate rows shown, ${rows} expected`);
+    const total = `${count(senate.length)} of ${count(senate.length)} in this window`;
+    assert(seen.count.startsWith(total), `the tape count reads "${seen.count}" for the Senate list ("${total}")`);
+  } finally {
+    await page.unroute(isSlow, hold);
+    await restoreToken();
+  }
+  await page.selectOption("#tape-source", "");
+  await page.waitForFunction(() => new Set([...document.querySelectorAll("#tape-body .src-name")].map((el) => el.textContent)).size > 1, null, {
+    timeout: 15000,
+  });
+}
+
+async function slowSignalsAnswerIsDropped(page) {
+  await chooseWindow(page, "all");
+  const all = (await api(`/api/signals?limit=${SIGNALS_LIMIT}&backfill=true`)).items;
+  const current = all.filter((s) => s.is_backfill !== true);
+  assert(all.length > current.length, "no history signals on this desk, so a stale list could not be told apart");
+  const isSlow = (url) => isApi(url, "/api/signals") && !url.searchParams.has("backfill");
+  const hold = async (route) => {
+    await sleep(3000);
+    await route.continue();
+  };
+  const restoreToken = await bumpToken(page);
+  await page.route(isSlow, hold);
+  try {
+    await page.waitForRequest((r) => isSlow(new URL(r.url())), { timeout: 15000 });
+    const slowAnswered = page.waitForResponse((r) => isSlow(new URL(r.url())), { timeout: 15000 });
+    await page.check("#sig-history");
+    await slowAnswered;
+    await page.waitForTimeout(300);
+    const seen = await page.evaluate(() => ({
+      history: document.getElementById("sig-history").checked,
+      rows: document.querySelectorAll("#sig-body tr").length,
+    }));
+    assert(seen.history, "the history box came unticked");
+    assert(seen.rows === all.length, `${seen.rows} signals shown with history, ${all.length} expected`);
+  } finally {
+    await page.unroute(isSlow, hold);
+    await restoreToken();
+  }
+  await page.uncheck("#sig-history");
+  await page.waitForFunction((want) => document.querySelectorAll("#sig-body tr").length === want, current.length, { timeout: 15000 });
+}
+
+// --- 6. a refused view is asked for again --------------------------------------------------------
+async function refusedViewIsRetried(page) {
+  const isTape = (url) => isApi(url, "/api/tape");
+  let refusals = 0;
+  const refuse = async (route) => {
+    if (refusals < 2) {
+      refusals += 1;
+      await route.fulfill({ status: 500, contentType: "text/plain", body: "Internal Server Error" });
+    } else {
+      await route.continue();
+    }
+  };
+  page.outage = true;
+  // The token changes once and then holds still: the second try must come from the failure alone.
+  const restoreToken = await bumpToken(page);
+  await page.route(isTape, refuse);
+  try {
+    await page.waitForSelector('#conn[data-state="partial"]', { timeout: 15000 });
+    const partial = await page.evaluate(() => ({
+      note: document.getElementById("tape-note").hidden ? "" : document.getElementById("tape-note").textContent,
+      detail: document.getElementById("conn-detail").textContent,
+      bar: document.getElementById("connbar").hidden ? "" : document.getElementById("connbar-text").textContent,
+      rows: document.querySelectorAll("#tape-body tr").length,
+      others: [...document.querySelectorAll(".pnote")].filter((el) => !el.hidden && el.id !== "tape-note").map((el) => el.id),
+    }));
+    assert(partial.note.startsWith("Not refreshed: the desk answered 500."), `the tape's note reads "${partial.note}"`);
+    assert(partial.detail.includes("the tape did not refresh"), `the masthead says "${partial.detail}"`);
+    assert(partial.bar.startsWith("Part of the desk did not refresh"), `the connection notice reads "${partial.bar}"`);
+    assert(partial.rows > 0, "the tape dropped what it showed when the refresh was refused");
+    assert(!partial.others.length, `notes on panels that did refresh: ${partial.others.join(", ")}`);
+    await page.waitForSelector('#conn[data-state="live"]', { timeout: 20000 });
+    const after = await page.evaluate(() => ({
+      note: !document.getElementById("tape-note").hidden,
+      bar: !document.getElementById("connbar").hidden,
+    }));
+    assert(refusals === 2, `the tape was refused ${refusals} time(s) before the page went live again`);
+    assert(!after.note && !after.bar, "a note stayed up after the tape refreshed");
+  } finally {
+    await page.unroute(isTape, refuse);
+    await restoreToken();
+    page.outage = false;
+  }
+}
+
+// --- 7. hostile strings stay text ----------------------------------------------------------------
+let poisoned = 0;
+
+/** An API answer with every outside string replaced by numbered hostile markup and every address
+ * by a script link. Ids, enum codes, times and the bots' own names are left as they are. */
+function poison(value, key = "", owner = "") {
+  if (Array.isArray(value)) return value.map((v) => poison(v, key, owner));
   if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, poison(v, k)]));
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, poison(v, k, key)]));
   }
   if (typeof value !== "string") return value;
   if (key === "url" || key.endsWith("_url")) return SCRIPT_LINK;
-  return TEXT_KEYS.has(key) ? HOSTILE : value;
+  if (KEEP_KEYS.has(key) || TIME_KEY.test(key) || (owner === "bots" && key === "name")) return value;
+  poisoned += 1;
+  return `${HOSTILE}${poisoned}`;
 }
 
 async function hostileStringsStayText(browser) {
   const { context, page } = await newPage(browser, "hostile data");
   const now = new Date().toISOString();
   const planted = [
-    ["x-script", SCRIPT_LINK],
-    ["x-outside", OUTSIDE_HTTP],
-    ["x-official", OFFICIAL],
-  ].map(([id, url]) => ({
+    ["x-script", SCRIPT_LINK, HOSTILE],
+    ["x-outside", OUTSIDE_HTTP, HOSTILE],
+    ["x-official", OFFICIAL, HOSTILE],
+    ["x-bidi", OFFICIAL, BIDI_NAME],
+  ].map(([id, url, actor]) => ({
     id,
     at: now,
     published_at: now,
     source: "form4",
     source_label: HOSTILE,
-    actor: HOSTILE,
+    actor,
     subject: HOSTILE,
     subject_name: HOSTILE,
     form_type: "4",
@@ -326,7 +729,12 @@ async function hostileStringsStayText(browser) {
     async (route) => {
       const response = await route.fetch();
       const data = poison(await response.json());
-      if (new URL(route.request().url()).pathname === "/api/tape") data.items = [...planted, ...data.items];
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/api/tape") data.items = [...planted, ...data.items];
+      if (path === "/api/overview") {
+        const form4 = (data.sources || []).find((src) => src.key === "form4");
+        if (form4 && form4.lag_days) form4.lag_days.max = 8770; // one trade dated 24 years before its filing
+      }
       await route.fulfill({ response, json: data });
     },
   );
@@ -336,29 +744,50 @@ async function hostileStringsStayText(browser) {
     await page.locator("#sig-body tr button.open").first().focus();
     await page.keyboard.press("Enter");
     await detailOpen(page);
-    const seen = await page.evaluate((hostile) => {
-      const row = (key) => document.querySelector(`#tape-body tr[data-key="${key}"]`);
-      const official = row("x-official").querySelector(".c-link a");
-      const has = (id) => document.getElementById(id).textContent.includes(hostile);
-      return {
-        owned: window.__owned,
-        handlers: [...document.querySelectorAll("*")]
-          .filter((el) => [...el.attributes].some((a) => /^on/i.test(a.name)))
-          .map((el) => el.tagName.toLowerCase()),
-        injected: document.querySelectorAll("main :is(img, svg, script, iframe), dialog :is(img, svg, script, iframe)").length,
-        badLinks: [...document.querySelectorAll("a[href]")].filter((a) => !/^https?:$/.test(new URL(a.href).protocol)).length,
-        scriptLink: row("x-script").querySelectorAll(".c-link a").length,
-        outsideLink: row("x-outside").querySelectorAll(".c-link a").length,
-        official: official ? { href: official.href, target: official.target, rel: official.rel } : null,
-        text: {
-          tape: row("x-script").querySelector(".c-who").textContent.includes(hostile),
-          signals: has("sig-body"),
-          bots: has("botlist"),
-          briefs: has("brieflist"),
-          detail: has("detail-body"),
-        },
-      };
-    }, HOSTILE);
+    const seen = await page.evaluate(
+      ([hostile, controls]) => {
+        const row = (key) => document.querySelector(`#tape-body tr[data-key="${key}"]`);
+        const official = row("x-official").querySelector(".c-link a");
+        const has = (id) => document.getElementById(id).textContent.includes(hostile);
+        const wide = (el) => el.scrollWidth > el.clientWidth + 1;
+        const bidi = new RegExp(controls);
+        return {
+          owned: window.__owned,
+          handlers: [...document.querySelectorAll("*")]
+            .filter((el) => [...el.attributes].some((a) => /^on/i.test(a.name)))
+            .map((el) => el.tagName.toLowerCase()),
+          injected: document.querySelectorAll("main :is(img, svg, script, iframe), dialog :is(img, svg, script, iframe)").length,
+          badLinks: [...document.querySelectorAll("a[href]")].filter((a) => !/^https?:$/.test(new URL(a.href).protocol)).length,
+          scriptLink: row("x-script").querySelectorAll(".c-link a").length,
+          outsideLink: row("x-outside").querySelectorAll(".c-link a").length,
+          official: official ? { href: official.href, target: official.target, rel: official.rel } : null,
+          bidiName: row("x-bidi").querySelector(".c-who").textContent,
+          bidiAnywhere:
+            bidi.test(document.body.textContent) ||
+            [...document.querySelectorAll("[title], [aria-label]")].some((el) =>
+              bidi.test(`${el.getAttribute("title") || ""}${el.getAttribute("aria-label") || ""}`),
+            ),
+          text: {
+            tape: row("x-script").querySelector(".c-who").textContent.includes(hostile),
+            funnel: has("src-body"),
+            bots: has("botlist"),
+            signals: has("sig-body"),
+            briefs: has("brieflist"),
+            "why things die": has("kill-body"),
+            "paper ledger": has("paper-body"),
+            "whale list": has("whale-body"),
+            "how scoring works": has("rubric-body"),
+            detail: has("detail-body"),
+          },
+          pageWidth: document.documentElement.scrollWidth,
+          viewport: window.innerWidth,
+          wide: [...document.querySelectorAll(".panel, .scroller, #detail-body")].filter(wide).map((el) => el.id || el.className),
+          ticks: [...document.querySelectorAll("#laglist .lag-axis")].map((el) => el.querySelectorAll(".ax").length),
+          beyond: Boolean(document.querySelector('#laglist li[data-source="form4"].has-beyond')),
+        };
+      },
+      [HOSTILE, BIDI_CONTROLS.source],
+    );
     assert(seen.owned === undefined, `a hostile string ran as script (window.__owned = ${seen.owned})`);
     assert(!seen.handlers.length, `event-handler attributes on: ${seen.handlers.join(", ")}`);
     assert(seen.injected === 0, `${seen.injected} element(s) built from hostile markup`);
@@ -368,14 +797,174 @@ async function hostileStringsStayText(browser) {
     assert(seen.official && seen.official.href === OFFICIAL, "an https official record lost its link");
     const { target, rel } = seen.official;
     assert(target === "_blank" && rel === "noopener noreferrer", `the official link has target "${target}", rel "${rel}"`);
-    const missing = Object.entries(seen.text).filter(([, shown]) => !shown).map(([where]) => where);
+    assert(!BIDI_CONTROLS.test(seen.bidiName) && seen.bidiName.includes("Sample"), `the override name reads "${seen.bidiName}"`);
+    assert(!seen.bidiAnywhere, "a direction control reached the page");
+    const missing = Object.entries(seen.text)
+      .filter(([, shown]) => !shown)
+      .map(([where]) => where);
     assert(!missing.length, `the hostile text is not shown as text in: ${missing.join(", ")}`);
+    assert(seen.pageWidth <= seen.viewport, `long text made the page ${seen.pageWidth}px wide in a ${seen.viewport}px window`);
+    assert(!seen.wide.length, `long text runs out sideways in: ${seen.wide.join(", ")}`);
+    assert(seen.ticks.length && seen.ticks.every((t) => t <= 8), `lag axes with ${seen.ticks.join(", ")} ticks`);
+    assert(seen.beyond, "an 8,770-day lag is not marked past the end of the axis");
   } finally {
     await context.close();
   }
 }
 
-// --- 5. an outage: stale, then offline, then live again on its own -------------------------------
+// --- 8. Trusted Types --------------------------------------------------------------------------
+async function htmlSinksThrow(browser) {
+  const { context, page } = await newPage(browser, "trusted types", { watch: false });
+  try {
+    await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+    const result = await page.evaluate(() => {
+      // Each name is put together at run time, the way a sink can hide from a source scan.
+      const html = "<b>x</b>";
+      const name = (...parts) => parts.join("");
+      const holder = document.createElement("div");
+      holder.append(document.createElement("span"));
+      const sinks = {
+        innerHTML: () => {
+          document.createElement("div")[name("inner", "HTML")] = html;
+        },
+        outerHTML: () => {
+          holder.firstChild[name("outer", "HTML")] = html;
+        },
+        insertAdjacentHTML: () => holder[name("insertAdjacent", "HTML")]("beforeend", html),
+        srcdoc: () => {
+          document.createElement("iframe")[name("src", "doc")] = html;
+        },
+        "script text": () => {
+          document.createElement("script")[name("te", "xt")] = "window.__owned = 5";
+        },
+        DOMParser: () => new DOMParser()[name("parseFrom", "String")](html, "text/html"),
+        createContextualFragment: () => document.createRange()[name("createContextual", "Fragment")](html),
+      };
+      const out = {};
+      for (const [sink, run] of Object.entries(sinks)) {
+        try {
+          run();
+          out[sink] = "accepted the string";
+        } catch (err) {
+          out[sink] = err instanceof TypeError ? "blocked" : `threw ${err.name}`;
+        }
+      }
+      return out;
+    });
+    const open = Object.entries(result).filter(([, outcome]) => outcome !== "blocked");
+    assert(!open.length, `HTML sinks not blocked: ${open.map(([sink, outcome]) => `${sink} ${outcome}`).join(", ")}`);
+  } finally {
+    await context.close();
+  }
+}
+
+// --- 9. the first load while the desk cannot be reached ------------------------------------------
+async function waitingBeforeFirstAnswer(browser) {
+  const { context, page } = await newPage(browser, "first load offline");
+  const blocked = (url) => url.origin === BASE && url.pathname.startsWith("/api/");
+  const refuse = (route) => route.abort("connectionrefused");
+  page.outage = true;
+  await page.route(blocked, refuse);
+  try {
+    await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('#conn[data-state="offline"]', { timeout: 15000 });
+    const filters = "#tape .filters :is(select, input), #signals .filters :is(select, input)";
+    const waiting = await page.evaluate((selector) => {
+      const notes = [...document.querySelectorAll(".pnote")];
+      return {
+        notes: notes.length,
+        silent: notes.filter((el) => el.hidden || !el.textContent.startsWith("Nothing loaded yet")).map((el) => el.id),
+        enabled: [...document.querySelectorAll(selector)].filter((el) => !el.disabled).map((el) => el.id || el.name),
+        rows: document.querySelectorAll("#tape-body tr, #sig-body tr, #botlist > li, #brieflist > li").length,
+        stagesEmpty: document.getElementById("stages").classList.contains("is-empty"),
+        bar: document.getElementById("connbar").hidden ? "" : document.getElementById("connbar-text").textContent,
+      };
+    }, filters);
+    assert(waiting.notes === 10, `${waiting.notes} panel notes; every panel has one`);
+    assert(!waiting.silent.length, `panels that do not say nothing has loaded: ${waiting.silent.join(", ")}`);
+    assert(!waiting.enabled.length, `filters live before anything loaded: ${waiting.enabled.join(", ")}`);
+    assert(waiting.rows === 0, `${waiting.rows} rows before anything loaded`);
+    assert(waiting.stagesEmpty, "the funnel's stage cards are not drawn as empty");
+    assert(waiting.bar.startsWith("Offline: "), `the connection notice reads "${waiting.bar}"`);
+    await page.unroute(blocked, refuse);
+    await waitLive(page);
+    const after = await page.evaluate(
+      (selector) => ({
+        notes: [...document.querySelectorAll(".pnote")].filter((el) => !el.hidden).map((el) => el.id),
+        disabled: [...document.querySelectorAll(selector)].filter((el) => el.disabled).map((el) => el.id || el.name),
+      }),
+      filters,
+    );
+    assert(!after.notes.length, `notes still up once the desk answered: ${after.notes.join(", ")}`);
+    assert(!after.disabled.length, `filters still disabled once the desk answered: ${after.disabled.join(", ")}`);
+  } finally {
+    await context.close();
+  }
+}
+
+// --- 10. a phone ---------------------------------------------------------------------------------
+async function phoneFitsAndScrolls(browser) {
+  const { context, page } = await newPage(browser, "phone", { viewport: PHONE });
+  await page.route(
+    (url) => isApi(url, "/api/overview"),
+    async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      for (const bot of data.bots || []) {
+        if (bot.name === "form4" && bot.last_run) bot.last_run = { ...bot.last_run, ok: 0, error: LONG_ERROR };
+      }
+      await route.fulfill({ response, json: data });
+    },
+  );
+  try {
+    await openDesk(page);
+    await page.waitForSelector('#botlist > li[data-state="failing"] .bot-reason', { timeout: 10000 });
+    const seen = await page.evaluate(() => {
+      const failing = document.querySelector('#botlist > li[data-state="failing"]');
+      const right = (el) => el.getBoundingClientRect().right;
+      return {
+        pageWidth: document.documentElement.scrollWidth,
+        reason: failing.querySelector(".bot-reason").textContent,
+        reasonRight: right(failing.querySelector(".bot-reason")),
+        labelRight: right(failing.querySelector(".bot-state-label")),
+        scrollers: [...document.querySelectorAll(".scroller")].map((el) => ({
+          id: el.id,
+          overscroll: getComputedStyle(el).overscrollBehaviorY,
+          height: el.getBoundingClientRect().height,
+        })),
+      };
+    });
+    assert(seen.pageWidth <= PHONE.width, `the phone page is ${seen.pageWidth}px wide`);
+    assert(seen.reason.includes("EdgarError"), `the failing bot says "${seen.reason}"`);
+    assert(seen.reasonRight <= PHONE.width && seen.labelRight <= PHONE.width, "the failing bot's state runs off the screen");
+    const trapping = seen.scrollers.filter((s) => s.overscroll !== "auto").map((s) => s.id);
+    assert(!trapping.length, `scrollers that keep the swipe from the page: ${trapping.join(", ")}`);
+    const tall = seen.scrollers.filter((s) => s.height > PHONE.height / 2 + 1).map((s) => `${s.id} ${Math.round(s.height)}px`);
+    assert(!tall.length, `scrollers taller than half the screen: ${tall.join(", ")}`);
+
+    await page.locator("#sig-body tr button.open").first().focus();
+    await page.keyboard.press("Enter");
+    await detailOpen(page);
+    const sheet = await page.evaluate(() => {
+      const thr = document.querySelector("#detail-body .wf-axis .ax-thr");
+      const box = thr && thr.getBoundingClientRect();
+      const body = document.getElementById("detail-body");
+      return {
+        threshold: box && box.width > 0 && box.height > 0 ? thr.textContent : null,
+        tag: Boolean(document.querySelector("#detail-kicker .dt-sample")),
+        wide: body.scrollWidth > body.clientWidth + 1,
+      };
+    });
+    const demo = (await api("/api/overview?window=session")).demo === true;
+    assert(sheet.threshold, "the phone detail shows no score axis with the threshold");
+    assert(sheet.tag === demo, `the phone detail ${sheet.tag ? "carries" : "lacks"} the sample tag while demo is ${demo}`);
+    assert(!sheet.wide, "the phone detail scrolls sideways");
+  } finally {
+    await context.close();
+  }
+}
+
+// --- 11. an outage: stale, then offline, then live again on its own ------------------------------
 async function recoversAfterOutage(page) {
   const before = await page.locator("#tape-body tr").count();
   const blocked = (url) => url.origin === BASE && url.pathname.startsWith("/api/");
@@ -410,10 +999,31 @@ const browser = await chromium.launch();
 try {
   const { context, page } = await newPage(browser, "sample desk");
   if (await check("the terminal loads and goes live", () => openDesk(page))) {
-    await check("every panel renders rows; nothing reads NaN, undefined or null", () => panelsHaveRows(page));
-    await check("the funnel equals /api/overview, before and after switching the window", () => funnelEqualsOverview(page));
+    await check("every panel renders rows; nothing reads NaN, undefined or null; the mode is named", () => panelsHaveRows(page));
+    await check("the funnel and the panel counts equal the API's records, before and after switching the window", () =>
+      deskEqualsRecords(page),
+    );
+    await check("the tape pages by 50 and the skip links reach the signals", () => keyboardPastTape(page));
     await check("Enter opens a signal's detail, Escape closes it and focus returns; a reload keeps it", () => detailByKeyboard(page));
-    await check("hostile API strings render as text, never as markup, handlers or links", () => hostileStringsStayText(browser));
+    await check("a re-scored stale signal is told from its own times", () => staleRescoreToldFromTimes(page));
+    await check("a slow answer for an earlier window never paints over the window chosen last", () =>
+      slowWindowAnswerIsDropped(page),
+    );
+    await check("a slow tape answer never paints over the source chosen since", () => slowTapeAnswerIsDropped(page));
+    await check("a slow signals answer never paints over the history setting chosen since", () =>
+      slowSignalsAnswerIsDropped(page),
+    );
+    await check("a refused view says so and is asked for again on the next poll", () => refusedViewIsRetried(page));
+    await check("hostile API strings render as text, never as markup, handlers or links, and never widen the page", () =>
+      hostileStringsStayText(browser),
+    );
+    await check("every HTML sink throws under the page's Trusted Types policy", () => htmlSinksThrow(browser));
+    await check("before the first answer every panel says it is waiting and the filters stay off", () =>
+      waitingBeforeFirstAnswer(browser),
+    );
+    await check("on a phone the page never scrolls sideways and the scrollers let the page move", () =>
+      phoneFitsAndScrolls(browser),
+    );
     await check("an API outage shows stale, then offline, and the page recovers on its own", () => recoversAfterOutage(page));
   }
   await context.close();

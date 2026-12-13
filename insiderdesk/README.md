@@ -238,9 +238,9 @@ All settings are environment variables, read from the real environment first and
 | `WHALE_LEADERBOARD_PERIOD` | `all` | Which profit leaderboard ranks the wallets: 'all' (all-time), 'month', 'week' or 'day'. |
 | `WHALE_ACTIVE_DAYS` | `30` | Track only wallets that traded within this many days (most all-time leaders are dormant). 0 = no activity requirement. |
 | `WHALE_MIN_PROFIT_RATIO` | `0.02` | Skip wallets that earned less than this many dollars of profit per share traded (leaderboard profit divided by leaderboard volume). Accounts far below it earn spreads on huge volume, which is market making, not betting with a view. A heuristic, not a margin. 0 = keep everyone. |
-| `WHALE_POLL_SECONDS` | `60` | How often to pull recent trades for the tracked wallets. |
-| `WHALE_WINDOW_SECONDS` | `900` | Cluster window: wallets must buy the same outcome within this many seconds. |
-| `WHALE_MIN_WALLETS` | `3` | Fire when at least this many distinct tracked wallets buy the same outcome in the window. |
+| `WHALE_POLL_SECONDS` | `60` | How often to pull recent trades for the tracked wallets. At least 30 (never more than two polling rounds a minute). |
+| `WHALE_WINDOW_SECONDS` | `900` | Cluster window: wallets must buy the same outcome within this many seconds. Must be longer than WHALE_POLL_SECONDS, or every poll starts cold and no live signal can appear. |
+| `WHALE_MIN_WALLETS` | `3` | Fire when at least this many distinct tracked wallets buy the same outcome in the window. At most WHALE_TOP_N. |
 | `WHALE_MIN_TRADE_USD` | `100` | A wallet counts toward a cluster when its net buying of the outcome inside the window is at least this many dollars. |
 | `WHALE_LEADERBOARD_REFRESH_SECONDS` | `3600` | How often to rebuild the tracked wallet list. |
 

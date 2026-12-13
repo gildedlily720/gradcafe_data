@@ -862,7 +862,52 @@ def test_describe_reports_counts_source_and_age():
     assert facts["age_hours"] == pytest.approx(10.97, abs=0.01)
     assert facts["committees"] == 49 + 181
     assert 0 < facts["with_committees"] < 539
-    assert facts["notes"] == []
+    assert (facts["notes"], facts["skipped"]) == ([], [])
+
+
+QUINN = {"first": "Quinn", "last": "Example"}  # fictional: test records, not real legislators
+QUINN_TERM: dict[str, Any] = {"type": "rep", "start": "2025-01-03", "end": "2027-01-03", "state": "CA", "district": 11}
+
+
+@pytest.mark.parametrize(
+    ("record", "why"),
+    [
+        ("X000010", "legislators-current.json: a legislator is not an object"),
+        ({"id": "X000010", "name": QUINN, "terms": [QUINN_TERM]}, "legislators-current.json: a legislator has no id.bioguide"),
+        ({"id": {"bioguide": "X000010"}, "name": "Quinn Example", "terms": [QUINN_TERM]}, "X000010: no name.first or name.last"),
+        ({"id": {"bioguide": "X000010"}, "name": QUINN, "terms": QUINN_TERM}, "X000010: terms is not a list of objects"),
+        ({"id": {"bioguide": "X000010"}, "name": QUINN, "terms": ["rep"]}, "X000010: terms is not a list of objects"),
+        ({"id": {"bioguide": "X000010"}, "name": QUINN, "terms": []}, "X000010: no terms"),
+        ({"id": {"bioguide": "X000010"}, "name": QUINN, "terms": [{**QUINN_TERM, "district": "11"}]}, "X000010: a House term has no district number"),
+        ({"id": {"bioguide": "X000010"}, "name": QUINN, "terms": [{**QUINN_TERM, "end": None}]}, "X000010: None is not a date"),
+        ({"id": {"bioguide": "X000010"}, "name": QUINN, "terms": [QUINN_TERM], "other_names": "Q"}, "X000010: other_names is not a list of objects"),
+        (
+            {"id": {"bioguide": "X000010"}, "name": QUINN, "terms": [QUINN_TERM], "leadership_roles": [{"title": "Whip"}]},
+            "X000010: None is not a date",
+        ),
+    ],
+)
+def test_a_legislator_record_that_cannot_be_read_is_left_out_and_named(record: Any, why: str):
+    files = upstream()
+    files[L.FILE_CURRENT].append(L.slim_legislator(record))  # slimming keeps what it cannot read
+    roster = build(files)
+    (found,) = roster.skipped[L.FILE_CURRENT]
+    assert found.endswith(why) and found.startswith(L.FILE_CURRENT)
+    assert len(roster.members()) == 539 and roster.get("P000197") is not None
+    facts = roster.describe()
+    assert facts["skipped"] == [found]
+    assert facts["notes"] == [
+        f"The data set has 1 legislator record that cannot be read and is left out of the roster ({found})."
+    ]
+    sitting = roster.match(house("Pelosi", "Nancy", "CA11", "2026-12-01"))
+    assert (sitting.status, sitting.member.bioguide) == (MATCH_SITTING, "P000197")
+    assert "cannot be read" not in sitting.how
+    unknown = roster.match(house("Example", "Quinn", "CA11", "2026-12-01"))
+    assert unknown.status == MATCH_UNKNOWN
+    assert unknown.how.endswith(
+        f"The data set has 1 legislator record that cannot be read and is left out of the roster ({found}): "
+        "the filer may be among them."
+    )
 
 
 def test_records_built_roster_for_tests_and_callers_with_their_own_data():
@@ -887,12 +932,14 @@ LATER = TODAY + timedelta(hours=25)
 class FakeHost:
     """The data set's site as respx serves it: the four files with an ETag computed from their
     bytes and a 304 for a matching If-None-Match, as GitHub Pages answers. ``failing`` maps a file
-    to the status it gets instead, ``moved`` maps a file to the Location of a 301."""
+    to the status it gets instead, ``moved`` maps a file to the Location of a 301, and a request
+    for a file in ``cancelled`` is cut short by the task being cancelled (a shutdown)."""
 
     def __init__(self) -> None:
         self.bodies = {name: (LEGISLATORS / name).read_bytes() for name in L.SOURCE_FILES}
         self.failing: dict[str, int] = {}
         self.moved: dict[str, str] = {}
+        self.cancelled: set[str] = set()
         self.routes = {
             name: respx.get(L.BASE_URL + name).mock(side_effect=self._answerer(name))
             for name in L.SOURCE_FILES
@@ -909,6 +956,8 @@ class FakeHost:
 
     def _answerer(self, name: str) -> Callable[[httpx.Request], httpx.Response]:
         def answer(request: httpx.Request) -> httpx.Response:
+            if name in self.cancelled:
+                raise asyncio.CancelledError
             if name in self.failing:
                 return httpx.Response(self.failing[name], text="failing on purpose")
             if name in self.moved:
@@ -1059,17 +1108,136 @@ def test_a_partial_failure_never_leaves_a_mixed_snapshot(
     assert host.asked(L.FILE_CURRENT)[-1].headers["If-None-Match"] == first_etag
     assert store.kv_get(L.KV_SNAPSHOT) == kept
     assert roster.match(house("Pelosi", "Nancy", "CA11", "2026-12-01")).status == MATCH_SITTING
-    # The changed file came back in full but was not kept: its validators are forgotten, so the
-    # next refresh downloads it again instead of trusting a 304 for content never stored.
-    assert store.cache_validators(L.BASE_URL + L.FILE_CURRENT) is None
-    assert store.cache_validators(L.BASE_URL + L.FILE_HISTORICAL)["etag"] == host.etag(L.FILE_HISTORICAL)
+    # The changed file came back in full but was not kept: Http recorded its new validators, which
+    # are not the stored snapshot's, so the next refresh downloads it again instead of trusting a
+    # 304 for content never stored. The unchanged files are still asked for with theirs.
+    assert store.cache_validators(L.BASE_URL + L.FILE_CURRENT)["etag"] == host.etag(L.FILE_CURRENT)
+    assert store.kv_get(L.KV_SNAPSHOT)["files"][L.FILE_CURRENT]["etag"] == first_etag
     del host.failing[L.FILE_MEMBERSHIP]
     recovered = load(settings, store, LATER + timedelta(hours=1))
     assert "If-None-Match" not in host.asked(L.FILE_CURRENT)[-1].headers
+    assert host.asked(L.FILE_HISTORICAL)[-1].headers["If-None-Match"] == host.etag(L.FILE_HISTORICAL)
     snapshot = store.kv_get(L.KV_SNAPSHOT)
     assert len(snapshot["current"]) == 538
     assert "P000197" in {record["id"]["bioguide"] for record in snapshot["departed"]}  # nobody vanishes
     assert len(recovered.members()) == 538
+
+
+@respx.mock
+@pytest.mark.parametrize("cut_short", ["cancelled", "killed"])
+def test_a_refresh_cut_short_by_a_shutdown_or_a_kill_never_leaves_a_mixed_snapshot(
+    settings: Settings, store: Store, cut_short: str
+):
+    host = FakeHost()
+    load(settings, store, TODAY)
+    kept = store.kv_get(L.KV_SNAPSHOT)
+    records = json.loads(host.bodies[L.FILE_CURRENT])
+    host.put(L.FILE_CURRENT, [record for record in records if record["id"]["bioguide"] != "P000197"])
+    if cut_short == "cancelled":
+        # The bot's task is cancelled at shutdown while the next file is in flight: the changed
+        # file has come back in full and Http has recorded its validators; nothing else runs.
+        host.cancelled.add(L.FILE_HISTORICAL)
+        with pytest.raises(asyncio.CancelledError):
+            load(settings, store, LATER)
+        host.cancelled.clear()
+    else:
+        # The process is killed right after the changed file came back: Http has recorded its
+        # validators, as it does for every full answer, and no code of this module ran after it.
+        store.cache_store(L.BASE_URL + L.FILE_CURRENT, host.etag(L.FILE_CURRENT), LAST_MODIFIED, changed=True)
+    assert store.kv_get(L.KV_SNAPSHOT) == kept
+    roster = load(settings, store, LATER + timedelta(hours=1))
+    assert "If-None-Match" not in host.asked(L.FILE_CURRENT)[-1].headers
+    snapshot = store.kv_get(L.KV_SNAPSHOT)
+    assert snapshot["files"][L.FILE_CURRENT]["sha256"] == hashlib.sha256(host.bodies[L.FILE_CURRENT]).hexdigest()
+    assert "P000197" not in {record["id"]["bioguide"] for record in snapshot["current"]}
+    assert roster.get("P000197") is None and len(roster.members()) == 538
+
+
+@respx.mock
+def test_a_file_sent_again_with_new_validators_but_the_same_records_is_trusted_next_time(
+    settings: Settings, store: Store
+):
+    host = FakeHost()
+    load(settings, store, TODAY)
+    kept = store.kv_get(L.KV_SNAPSHOT)
+    host.put(L.FILE_CURRENT, json.loads(host.bodies[L.FILE_CURRENT]))  # new bytes, same records
+    load(settings, store, LATER)
+    snapshot = store.kv_get(L.KV_SNAPSHOT)
+    assert (snapshot["id"], snapshot["fetched_at"]) == (kept["id"], kept["fetched_at"])
+    assert snapshot["files"][L.FILE_CURRENT]["etag"] == host.etag(L.FILE_CURRENT)
+    load(settings, store, LATER + timedelta(hours=25))
+    (last,) = host.routes[L.FILE_CURRENT].calls[-1:]
+    assert last.request.headers["If-None-Match"] == host.etag(L.FILE_CURRENT)
+    assert last.response.status_code == 304
+
+
+def broken(records: list[dict[str, Any]], bioguide: str, **term: Any) -> None:
+    """Change the last term of one record of a legislator file, in place."""
+    record = next(record for record in records if record["id"]["bioguide"] == bioguide)
+    record["terms"][-1].update(term)
+    record["terms"][-1] = {key: value for key, value in record["terms"][-1].items() if value is not None}
+
+
+@respx.mock
+def test_a_few_unreadable_records_are_left_out_and_reported_and_the_rest_is_used(
+    settings: Settings, store: Store, caplog: pytest.LogCaptureFixture
+):
+    host = FakeHost()
+    load(settings, store, TODAY)
+    records = json.loads(host.bodies[L.FILE_CURRENT])
+    broken(records, "A000055", district="4")  # a district number printed as text
+    broken(records, "B001230", end=None)  # a term without its end
+    records.append({"id": {"bioguide": "X000010"}, "name": QUINN, "terms": []})  # a record without terms
+    host.put(L.FILE_CURRENT, records)
+    with caplog.at_level(logging.WARNING):
+        roster = load(settings, store, LATER)
+    expected = [
+        "legislators-current.json A000055: a House term has no district number",
+        "legislators-current.json B001230: None is not a date",
+        "legislators-current.json X000010: no terms",
+    ]
+    assert roster.as_of == "2026-12-14T18:00:00Z"  # the refresh was taken, not refused
+    assert roster.skipped == {L.FILE_CURRENT: tuple(expected)}
+    assert (len(roster.members()), roster.get("A000055"), roster.get("B001230")) == (537, None, None)
+    (warning,) = warnings_in(caplog)
+    assert warning == (
+        f"3 legislator records of {L.BASE_URL} cannot be read and are left out of the roster: " + "; ".join(expected)
+    )
+    meta = store.kv_get(L.KV_META)
+    assert (meta["skipped"], meta["counts"]["members"], len(store.all_members())) == (expected, 537, 537)
+    assert roster.describe()["skipped"] == expected
+    rebuilt = load(settings, store, LATER + timedelta(hours=1))  # from the stored snapshot, not asked
+    assert [len(host.asked(name)) for name in L.SOURCE_FILES] == [2, 2, 2, 2]
+    assert rebuilt.skipped == roster.skipped
+    match = rebuilt.match(house("Aderholt", "Robert", "AL04", "2026-12-14"))
+    assert match.status == MATCH_UNKNOWN and "A000055: a House term has no district number" in match.how
+
+
+@respx.mock
+def test_files_with_too_many_unreadable_records_are_refused_whole(
+    settings: Settings, store: Store, caplog: pytest.LogCaptureFixture
+):
+    host = FakeHost()
+    load(settings, store, TODAY)
+    kept = store.kv_get(L.KV_SNAPSHOT)
+    records = json.loads(host.bodies[L.FILE_CURRENT])
+    house_members = [record["id"]["bioguide"] for record in records if record["terms"][-1]["type"] == "rep"]
+    for bioguide in house_members[:11]:  # 11 of 539 is more than 2 percent
+        broken(records, bioguide, district="1")
+    host.put(L.FILE_CURRENT, records)
+    with caplog.at_level(logging.WARNING):
+        roster = load(settings, store, LATER)
+    (warning,) = warnings_in(caplog)
+    assert (
+        "11 of the 539 legislator records of legislators-current.json cannot be read; more than 2% is refused "
+        f"(the first: legislators-current.json {house_members[0]}: a House term has no district number)"
+    ) in warning
+    assert store.kv_get(L.KV_SNAPSHOT) == kept and roster.as_of == "2026-12-13T17:00:00Z"
+    assert roster.skipped == {} and len(roster.members()) == 539
+    for bioguide in house_members[10:11]:
+        broken(records, bioguide, district=1)
+    host.put(L.FILE_CURRENT, records)  # ten unreadable records are within the share
+    assert len(load(settings, store, LATER + timedelta(hours=1)).skipped[L.FILE_CURRENT]) == 10
 
 
 @respx.mock
@@ -1084,13 +1252,18 @@ def test_with_nothing_stored_a_failure_raises(settings: Settings, store: Store):
     )
     assert "HTTP 404" in message
     assert (store.kv_get(L.KV_SNAPSHOT), store.kv_get(L.KV_META), store.all_members()) == (None, None, [])
-    assert store.cache_validators(L.BASE_URL + L.FILE_CURRENT) is None  # downloaded, then forgotten
+    # The current file came back in full and Http recorded its validators; with nothing stored
+    # they are not sent, so the next attempt downloads every file again.
+    assert store.cache_validators(L.BASE_URL + L.FILE_CURRENT)["etag"] == host.etag(L.FILE_CURRENT)
+    del host.failing[L.FILE_HISTORICAL]
+    assert len(load(settings, store, TODAY).members()) == 539
+    assert ["If-None-Match" in host.asked(name)[-1].headers for name in L.SOURCE_FILES] == [False] * 4
 
 
 @respx.mock
 def test_a_304_with_nothing_stored_is_refused(settings: Settings, store: Store):
     respx.get(L.BASE_URL + L.FILE_CURRENT).mock(return_value=httpx.Response(304))
-    with pytest.raises(LegislatorsError, match="answered 304 Not Modified although no copy is stored"):
+    with pytest.raises(LegislatorsError, match="answered 304 Not Modified although no copy is stored with"):
         load(settings, store, TODAY)
 
 
@@ -1153,7 +1326,11 @@ def test_files_that_cannot_be_used_are_refused_and_nothing_is_kept(
     with pytest.raises(LegislatorsError, match=re.escape(message)):
         load(settings, store, TODAY)
     assert store.kv_get(L.KV_SNAPSHOT) is None
-    assert [store.cache_validators(L.BASE_URL + each) for each in L.SOURCE_FILES] == [None] * 4
+    # Once the file is fixed every file is downloaded again: the validators Http recorded for the
+    # files that came back are not sent while no snapshot holds their content.
+    host.bodies[name] = (LEGISLATORS / name).read_bytes()
+    assert len(load(settings, store, TODAY).members()) == 539
+    assert ["If-None-Match" in host.asked(each)[-1].headers for each in L.SOURCE_FILES] == [False] * 4
 
 
 @respx.mock

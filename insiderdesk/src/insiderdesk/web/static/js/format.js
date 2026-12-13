@@ -37,9 +37,11 @@ export function usdSigned(v) {
   return (v < 0 ? MINUS : "+") + body;
 }
 
-/** A share price, in dollars with cents. */
+/** A share price, in dollars with cents; a negative one keeps a true minus sign before the $. */
 export function price(v) {
-  return isNum(v) ? "$" + nf2.format(v) : DASH;
+  if (!isNum(v)) return DASH;
+  const body = nf2.format(Math.abs(v));
+  return (v < 0 && body !== "0.00" ? MINUS : "") + "$" + body;
 }
 
 /** A prediction-market outcome price (0 to 1), three decimals as the briefs print it. */
@@ -71,8 +73,11 @@ export function share(part, whole) {
   return isNum(part) && isNum(whole) && whole > 0 ? pct((100 * part) / whole) : DASH;
 }
 
+/** A score as a whole number; a negative one (never expected) keeps a true minus sign. */
 export function score(v) {
-  return isNum(v) ? String(Math.round(v)) : DASH;
+  if (!isNum(v)) return DASH;
+  const r = Math.round(v);
+  return r < 0 ? `${MINUS}${Math.abs(r)}` : String(Math.abs(r));
 }
 
 /** Rubric points with their sign: +35, −10, 0. */
@@ -168,6 +173,29 @@ export function duration(totalSeconds) {
   if (hrs < 48) return m % 60 ? `${hrs}h ${String(m % 60).padStart(2, "0")}m` : `${hrs}h`;
   const days = Math.floor(hrs / 24);
   return hrs % 24 ? `${days}d ${hrs % 24}h` : `${days}d`;
+}
+
+/** A configured interval in words, for sentences: "5 minutes", "1 hour", "90 seconds". */
+export function interval(totalSeconds) {
+  if (!isNum(totalSeconds) || totalSeconds <= 0) return DASH;
+  const s = Math.round(totalSeconds);
+  const [n, word] =
+    s % 86400 === 0 ? [s / 86400, "day"] : s % 3600 === 0 ? [s / 3600, "hour"] : s % 60 === 0 ? [s / 60, "minute"] : [s, "second"];
+  return `${int(n)} ${n === 1 ? word : `${word}s`}`;
+}
+
+/** How often something repeats: "every minute", "every 5 minutes". */
+export function every(totalSeconds) {
+  const text = interval(totalSeconds);
+  return text === DASH ? DASH : `every ${text.replace(/^1 /, "")}`;
+}
+
+/** Hours as the desk stores them (rounded to 0.1 h), with no more precision than that. */
+export function hours(v) {
+  if (!isNum(v) || v < 0) return DASH;
+  if (v < 0.05) return "under 3 minutes";
+  if (v < 48) return `${nf1.format(v)} h`;
+  return `${nf1.format(v / 24)} days`;
 }
 
 /** A bot's next run as a countdown: "next run in 2m 10s", "next run in 45s", "next run due now". */

@@ -1,11 +1,11 @@
 """The sample desk behind ``insiderdesk demo``: a fictional desk history for the terminal.
 
 ``build`` fills an empty database with records that are invented from end to end and obviously
-so: issuers called "Example Robotics Inc", insiders called "Sample, Jordan A.", members of
-Congress from the states ZZ, XX, QQ and YY, wallets whose addresses are one byte repeated twenty
-times, prediction markets about events that do not exist. No real company, ticker, person,
-wallet, market or accession number appears, and every link points at an official site's own
-landing or search page, never at a filing.
+so: issuers called "Example Robotics Inc" with CIKs above any EDGAR has assigned, insiders called
+"Sample, Jordan A.", members of Congress from the states ZZ, XX, QQ and YY, wallets whose
+addresses are one byte repeated twenty times, prediction markets about events that do not exist.
+No real company, ticker, person, wallet, market or accession number appears, and every link
+points at an official site's own landing or search page, never at a filing.
 
 What is real is the machinery. Filings, fills, tracked wallets and signals are saved through the
 store API a source bot uses; every score is computed by the real CONVERGENCE bot from the stored
@@ -173,27 +173,27 @@ LONG_ISSUER_NAME = (
 ISSUERS = {
     i.subject: i
     for i in (
-        Issuer("EXMPL", "Example Robotics Inc", "0000999001", "3569", "industrials", 24.6, 0.0019),
-        Issuer("SMPLB", "Sample Biotherapeutics Inc", "0000999002", "2836", "healthcare", 9.4, -0.004),
-        Issuer("PLCH", "Placeholder Energy Partners LP", "0000999003", "1311", "energy", 41.2, -0.0011),
-        Issuer("DEMO", "Demo Semiconductor Corp", "0000999004", "3674", "technology", 63.5, 0.0052),
-        Issuer("FICTN", "Fictional Aerospace & Defense Holdings Inc", "0000999005", "3728", "defense", 112.0),
-        Issuer("MOCKB", "Mock Savings Bancorp Inc", "0000999006", "6022", "financials", 18.9, 0.0004),
-        Issuer("NOTRL", "Notreal Pharmaceuticals Inc", "0000999007", "2834", "healthcare", 33.1),
-        Issuer("SPECM", "Specimen Software Corp", "0000999008", "7372", "technology", 77.4, 0.0008),
-        Issuer("TMPLT", "Template Telecom Inc", "0000999009", "4813", "telecom_media", 12.7),
-        Issuer("IMAGN", "Imaginary Foods Co", "0000999010", "2000", "agriculture_food", 54.0),
-        Issuer("DUMMY", "Dummy Freight Lines Inc", "0000999011", "4213", "transportation", 29.3),
-        Issuer("VOIDC", "Void Sample Acquisition Corp", "0000999012", "6770", "financials", 10.1),
-        Issuer("PNYEX", "Pennywise Example Minerals Ltd", "0000999013", "1040", "materials", 0.62),
-        Issuer("LONGN", LONG_ISSUER_NAME, "0000999014", "3559", "industrials", 46.8),
-        Issuer(None, "Untraded Sample Holdings LLC", "0000999015", "7389", "services", 15.0),
-        Issuer("HYPTH", "Hypothetical Hotels & Resorts Inc", "0000999016", "7011", "consumer", 38.2),
-        Issuer("MADEM", "Made-Up Motors Inc", "0000999017", "3711", "autos", 21.4),
-        Issuer("PRTND", "Pretend Parcel Logistics Corp", "0000999018", "7389", "services", 57.9),
+        Issuer("EXMPL", "Example Robotics Inc", "0009990001", "3569", "industrials", 24.6, 0.0019),
+        Issuer("SMPLB", "Sample Biotherapeutics Inc", "0009990002", "2836", "healthcare", 9.4, -0.004),
+        Issuer("PLCH", "Placeholder Energy Partners LP", "0009990003", "1311", "energy", 41.2, -0.0011),
+        Issuer("DEMO", "Demo Semiconductor Corp", "0009990004", "3674", "technology", 63.5, 0.0052),
+        Issuer("FICTN", "Fictional Aerospace & Defense Holdings Inc", "0009990005", "3728", "defense", 112.0),
+        Issuer("MOCKB", "Mock Savings Bancorp Inc", "0009990006", "6022", "financials", 18.9, 0.0004),
+        Issuer("NOTRL", "Notreal Pharmaceuticals Inc", "0009990007", "2834", "healthcare", 33.1),
+        Issuer("SPECM", "Specimen Software Corp", "0009990008", "7372", "technology", 77.4, 0.0008),
+        Issuer("TMPLT", "Template Telecom Inc", "0009990009", "4813", "telecom_media", 12.7),
+        Issuer("IMAGN", "Imaginary Foods Co", "0009990010", "2000", "agriculture_food", 54.0),
+        Issuer("DUMMY", "Dummy Freight Lines Inc", "0009990011", "4213", "transportation", 29.3),
+        Issuer("VOIDC", "Void Sample Acquisition Corp", "0009990012", "6770", "financials", 10.1),
+        Issuer("PNYEX", "Pennywise Example Minerals Ltd", "0009990013", "1040", "materials", 0.62),
+        Issuer("LONGN", LONG_ISSUER_NAME, "0009990014", "3559", "industrials", 46.8),
+        Issuer(None, "Untraded Sample Holdings LLC", "0009990015", "7389", "services", 15.0),
+        Issuer("HYPTH", "Hypothetical Hotels & Resorts Inc", "0009990016", "7011", "consumer", 38.2),
+        Issuer("MADEM", "Made-Up Motors Inc", "0009990017", "3711", "autos", 21.4),
+        Issuer("PRTND", "Pretend Parcel Logistics Corp", "0009990018", "7389", "services", 57.9),
     )
 }
-NO_TICKER = "CIK0000999015"
+NO_TICKER = "CIK0009990015"
 NOISE_TICKERS = ("EXMPL", "SMPLB", "PLCH", "DEMO", "FICTN", "MOCKB", "NOTRL", "SPECM", "TMPLT", "IMAGN",
                  "DUMMY", "LONGN", "HYPTH", "MADEM", "PRTND")  # fmt: skip
 # No signal of the story is about these three, so their small purchases and older congressional
@@ -216,6 +216,10 @@ TITLES = {
     "ten_percent_owner": "10% Owner",
 }
 ENTITY_BUYER = "Example Capital Partners LP"
+# Sample CIKs: issuers 0009990001-0009990018 (above), insiders from 0009990100, filer agents
+# 0009999900-0009999908 (the accession prefixes).
+OWNER_CIK_BASE = 9_990_100
+AGENT_CIK_BASE = 9_999_900
 
 
 def insider_name(index: int) -> str:
@@ -223,7 +227,9 @@ def insider_name(index: int) -> str:
 
 
 def owner_cik(index: int) -> str:
-    return f"{999100 + index:010d}"
+    """An insider's CIK. Every sample CIK lies above 9,990,000, far past the CIKs EDGAR has assigned
+    (it numbers filers in sequence and has passed 2,000,000), so none can name a real filer."""
+    return f"{OWNER_CIK_BASE + index:010d}"
 
 
 @dataclass(frozen=True)
@@ -288,9 +294,6 @@ AMOUNT_RANGES = (
     (1_000_001.0, 5_000_000.0),
 )
 
-WALLET_FIRST = ("Example", "Sample", "Placeholder", "Fictional", "Madeup", "Imaginary", "Pretend",
-                "Notreal", "Mock", "Demo")  # fmt: skip
-WALLET_SECOND = ("Orca", "Narwhal", "Kraken", "Beluga", "Marlin")
 # The tracked list is not the top of the profit board: the tracker skips dormant wallets and
 # market makers, so the board ranks of the tracked wallets have gaps (docs/ARCHITECTURE.md).
 BOARD_FIRST_RANK = 3
@@ -607,8 +610,10 @@ class Records:
 
     # -- Form 4 ----------------------------------------------------------------------------------
     def accession(self, published: datetime) -> str:
+        """An accession number: the filer agent's CIK (one of nine sample agents), the year and a
+        serial, as EDGAR writes them."""
         n = self.serial()
-        return f"0000999{900 + n % 9}-{published.year % 100:02d}-{n:06d}"
+        return f"{AGENT_CIK_BASE + n % 9:010d}-{published.year % 100:02d}-{n:06d}"
 
     def form4(
         self,
@@ -958,23 +963,19 @@ class Records:
     def _wallets(self) -> list[dict[str, Any]]:
         """The tracked wallets in list order. ``rank`` is the place on the fictional profit board,
         ``details["list_rank"]`` the place on the tracked list; ``volume`` is in shares, as the
-        board reports it. Every ninth wallet has no name, as a profile without one would."""
+        board reports it. ``name`` stays None: WHALE TRACKER never stores a profile name."""
         wallets = []
         rank = BOARD_FIRST_RANK
         for place in range(1, TRACKED_WALLETS + 1):
             if place > 1:
                 rank += BOARD_GAPS[place % len(BOARD_GAPS)]
-            name = (
-                WALLET_FIRST[(place - 1) % len(WALLET_FIRST)]
-                + WALLET_SECOND[(place - 1) // len(WALLET_FIRST)]
-            )
             pnl = round(22_000_000.0 / rank**0.55 + self.rng.uniform(0, 9_000), 2)
             volume = round(pnl * self.rng.uniform(6.0, 31.0), 2)
             wallets.append(
                 {
                     "address": "0x" + f"{0x10 + place:02x}" * 20,
                     "rank": rank,
-                    "name": None if place % 9 == 0 else name,
+                    "name": None,
                     "pnl": pnl,
                     "volume": volume,
                     "details": {"list_rank": place, "profit_ratio": round(pnl / volume, 4)},

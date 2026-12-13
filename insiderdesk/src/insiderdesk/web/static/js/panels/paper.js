@@ -2,7 +2,7 @@
 // /api/paper gives it; nothing is recomputed here. Paper only, never a record of real trades.
 
 import { byId, fill, h, reconcile, setAttr, setText } from "../dom.js";
-import { DASH, etCell, etStamp, int, isNum, isText, outcomePrice, pctSigned, price, usd, usdSigned } from "../format.js";
+import { DASH, etCell, etStamp, int, isNum, isText, outcomePrice, pctSigned, price, score, usd, usdSigned } from "../format.js";
 
 const STATUS = {
   pending: "Pending",
@@ -119,7 +119,7 @@ function update(tr, p, today) {
   setAttr(cells[0], "title", `alerted ${etStamp(p.alerted_at, { seconds: true })}`);
   setText(cells[1].firstChild, isText(p.label) ? p.label : isText(p.instrument) ? p.instrument : DASH);
   const venue = p.venue === "polymarket" ? "prediction market" : p.venue === "equity" ? "stock" : p.venue;
-  setText(cells[1].lastChild, [venue, isNum(p.score) ? `score ${Math.round(p.score)}` : "", isNum(p.stake_usd) ? `${usd(p.stake_usd)} stake` : ""].filter(isText).join(" · "));
+  setText(cells[1].lastChild, [venue, isNum(p.score) ? `score ${score(p.score)}` : "", isNum(p.stake_usd) ? `${usd(p.stake_usd)} stake` : ""].filter(isText).join(" · "));
   const status = cells[2].firstChild;
   status.className = `pstatus s-${p.status in STATUS ? p.status : "unknown"}`;
   setText(status, STATUS[p.status] || DASH);
@@ -167,8 +167,3 @@ function renderFoot(summary, ledger) {
   foot.classList.toggle("is-attn", Boolean(ledger && isText(ledger.error)));
 }
 
-export function failed(message) {
-  const empty = byId("paper-empty");
-  setText(empty, `The paper ledger could not be loaded: ${message}`);
-  empty.hidden = false;
-}

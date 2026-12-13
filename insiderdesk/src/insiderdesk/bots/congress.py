@@ -16,17 +16,24 @@ What is copied, what is computed, what is looked up and what is judged
   issuer's SEC industry code (reference data), the committees that oversee that industry (the
   roster), a closing price for the context line (optional). When a lookup has no answer the record
   says what is missing (``why``, ``date_problem``, a warning) instead of filling the gap.
-* **Judged here**, each explained where it is coded: which asset types and names mean "fund"
-  (:data:`FUND_TYPES`, :data:`FUND_WORDS`, :data:`FUND_ISSUER`); when a report counts as "seen to appear"
-  (:meth:`CongressRadar._first_sight`); how long and how often a filer the roster cannot place is
-  asked about again (:data:`UNMATCHED_GRACE`, :meth:`CongressRadar._hold`), and that a roster
-  answer it calls provisional (a sitting legislator whose new term is not published yet) waits in
-  the same way instead of turning the rows into "not a member"; that requests for reference data
-  are spent only on rows that reach the minimum amount (:meth:`CongressRadar._issuer`); that the
-  age limit for history is CONVERGENCE's, slack included (:meth:`CongressRadar._max_age`); that
-  an amendment's repeat of a row is recognised whichever of
-  the two reports was read first (:meth:`CongressRadar._repeats_stored_row`); that committee seats
-  and leadership count only for a legislator in office on the filing date.
+* **Judged here**, each explained where it is coded: which asset types, names, tickers and
+  registered issuer names mean "fund" (:data:`FUND_WORDS`, :data:`FUND_ISSUER`,
+  :data:`MUTUAL_FUND_TICKER`, :func:`issuer_fund_evidence`); when a report counts as "seen to appear"
+  (:meth:`CongressRadar._first_sight`) and that whether it is history is decided at first sight
+  with CONVERGENCE's age limit, slack included (:meth:`CongressRadar._stamp`); that a report whose
+  filer the roster cannot place, places only provisionally (a sitting legislator whose new term is
+  not published yet) or places with a snapshot taken too long before the filing date
+  (:data:`ROSTER_LAG_DAYS`) is not judged at all, and waits, asked again whenever the roster
+  changes, instead of turning its rows into "not a member" (:meth:`CongressRadar._hold`); that a
+  live report waits while the reference data cannot say what a kept row's issuer is
+  (:meth:`CongressRadar._read`); that requests for reference data are spent only on rows that
+  reach the minimum amount (:meth:`CongressRadar._issuer`); when a symbol printed in the asset
+  name is taken as the ticker (:meth:`CongressRadar._ticker_from_name`); that an option the report
+  does not call a call or a put cannot be read, and that a put trades against the stock
+  (:func:`option_kind`, :func:`direction_of`); how an amendment's row is compared with the rows on
+  file, whichever of the two reports was read first, and that an amendment's row nothing on file
+  can be compared with is never alerted (:meth:`CongressRadar._compare_with_stored`); that
+  committee seats and leadership count only for a legislator in office on the filing date.
 
 The two chambers are polled independently: a failure or a refusal of one never stops the other.
 """
@@ -91,7 +98,13 @@ LIVE_RESERVE = 10  # of those, the share kept back for rows of live reports (his
 PRICER_BUDGET = 10  # price lookups per pass
 PRICE_LOOKBACK_DAYS = 7  # how far before the trade the last close is looked for (weekends, holidays)
 ROSTER_MAX_AGE = timedelta(hours=6)  # the roster held in memory is loaded again after this long
-UNMATCHED_GRACE = timedelta(days=5)  # how long a filer the roster cannot place is asked about again
+# How long an answer of the reference data is reused in later passes without asking again, so
+# that a report waiting for the answers its rows need gets the rest of them in the next pass.
+ANSWER_MAX_AGE = timedelta(hours=6)
+# A roster last confirmed more than this many days before a report's filing date cannot say who
+# held a seat on that date (a departure or a swearing-in since then is unknown to it): the report
+# waits for a fresher one. A judgement; the roster is normally confirmed once a day.
+ROSTER_LAG_DAYS = 3
 RETRY_CEILING = timedelta(hours=6)  # the longest wait before a report that keeps failing is read again
 MIN_INTERVAL_SECONDS = 60.0
 DUE_SLACK_SECONDS = 1.0  # a poll this close to due is made now: the engine's timer is not exact
@@ -113,50 +126,69 @@ RULES = (
     "ptr_amendment_duplicate",
 )
 
-# --- when the report's own asset type says "fund" ----------------------------------------------------
-# House: the two-letter code printed after every asset. The names are the Clerk's own, copied on
-# 2026-12-13 from its list of asset type codes (fd.house.gov/reference/asset-type-codes.aspx, the
-# page the footnote of every PTR points to; 48 codes). Chosen here, as a judgement: the codes whose
-# official name is a pooled fund. A share of a fund is an ownership interest, so rule 4 (a
-# non-equity asset) does not fire for it and rule 5 names it for what it is. Left out: ET (Exchange
-# Traded Notes), because a note is debt and such a row is a non-equity asset under rule 4; and
-# accounts, plans, trusts and REITs, which with any code but ST and OP are "not a stock or option"
-# anyway. The 1,220 rows counted in docs/sources/house.md carry ST, GS, CS, OP, OT, HN, CT, PS, VA
-# and AB; HN is the only code of this table among them.
-# Senate: the "Asset Type" column. The 91 rows of the captured report pages (tests/fixtures/senate)
-# and the 193 rows counted in docs/sources/senate.md say Stock, Other, Municipal Security,
-# Corporate Bond or Non-Public Stock: no label names a fund, and funds are filed as "Stock" (four
-# ETFs among the captured rows). The Senate table is therefore empty; that is what the captured
-# pages show, not a list published by the Senate.
-FUND_TYPES: dict[str, dict[str, str]] = {
-    SRC_HOUSE: {
-        "EF": "Exchange Traded Funds (ETF)",
-        "HE": "Hedge Funds & Private Equity Funds (EIF)",
-        "HN": "Hedge Funds & Private Equity Funds (non-EIF)",
-        "MF": "Mutual Funds",
-    },
-    SRC_SENATE: {},
-}
+# --- rule 4 and rule 5 -------------------------------------------------------------------------------
+# docs/ARCHITECTURE.md orders "non-equity asset" before "fund or ETF", and models.KILL_REASONS
+# defines the first as "not a stock or option". Rule 4 therefore reads the report's asset type
+# only: a row the report types as neither a stock nor an option (``PtrRow.asset_type``, set by the
+# chamber's source from its own code or label) is a non-equity asset, whatever its name says and
+# also when the type is a fund's (the House codes EF, MF, HE and HN). Rule 5 then looks for a fund
+# among the rows typed as a stock or an option, where ETFs, mutual funds and closed-end funds are in
+# fact filed (docs/sources/house.md found no EF code among 1,220 rows; docs/sources/senate.md 6.3
+# lists IVV, HYG and RNWGX typed "Stock").
 
-# Words that make an asset name (or a type label that is not in the tables above) a fund. Kept
-# narrow on purpose: "Trust" and "Fund" alone are in the names of operating companies and of
-# private partnerships, so they are not matched. A match that is the row's own ticker is ignored
-# (ETN is the ticker of an industrial company).
-FUND_WORDS = re.compile(r"\b(?:ETF|ETN|Index\s+Fund|Mutual\s+Fund|Money\s+Market)\b", re.IGNORECASE)
-
-# A row the report types as a stock whose issuer is itself a fund: the name ends with the word
-# "Fund", optionally followed by "Inc." and by the description of the shares. Listed closed-end
-# funds are filed as ST stocks in this shape (in tests/fixtures/house: "Brookfield Real Assets Income
-# Fund Inc. Common Stock", "Virtus Artificial Intelligence & Technology Opportunities Fund Common
-# Shares of Beneficial Interest"). A judgement, applied to stock rows only: "Fund" followed by other
-# words ("Evergreen Fund Services Inc") stays a company, and a bond of a "... Revolving Fund" is
-# already a non-equity asset.
-FUND_ISSUER = re.compile(
-    r"\bFund(?:,?\s+Inc\.?)?(?:\s*-?\s*(?:Common\s+(?:Stock|Shares)|Shares\s+of\s+Beneficial\s+Interest)\b.*)?$",
+# Words that make the name of a stock or option row, or the name SEC registers the issuer under, a
+# fund. A judgement, kept narrow on purpose: "Trust"
+# and "Fund" alone are in the names of operating companies (Northern Trust) and of private
+# partnerships, so they are not matched alone; the sponsors' brands listed are used by fund
+# families only (State Street's SPDR, BlackRock's iShares, ProShares, Direxion), while sponsors that
+# are also listed companies (Invesco, BlackRock, WisdomTree, Schwab, Fidelity) are not words here;
+# a trust or fund of gold, silver, bitcoin or oil is a commodity pool. An index named in the asset
+# is not a word here: in tests/fixtures/senate a "Structured Note Strategy S&P 500 Linked Note" is a
+# note, not a fund. A match that is the row's own ticker, or a symbol in brackets, is ignored ("ETN"
+# is the ticker of an industrial company).
+FUND_WORDS = re.compile(
+    r"\b(?:ETF|ETN|Index\s+Fund|Mutual\s+Fund|Money\s+Market|SPDR|iShares|ProShares|Direxion|QQQ\s+Trust"
+    r"|(?:Gold|Silver|Platinum|Palladium|Bitcoin|Ether|Ethereum|Oil|Natural\s+Gas|Commodity)\s+(?:Trust|Shares|Fund))\b",
     re.IGNORECASE,
 )
 
+# A row the report types as a stock whose issuer is itself a fund: the name ends with the word
+# "Fund", optionally followed by "Inc." or "LP", by a share class and by the description of the
+# shares. Listed closed-end funds are filed as ST stocks in this shape (in tests/fixtures/house:
+# "Brookfield Real Assets Income Fund Inc. Common Stock", "Virtus Artificial Intelligence &
+# Technology Opportunities Fund Common Shares of Beneficial Interest"), mutual funds as "American
+# Funds New World Fund Class R-6". A judgement, applied to stock rows and to registered issuer
+# names only: "Fund" followed by other words ("Evergreen Fund Services Inc") stays a company, and a
+# bond of a "... Revolving Fund" is already a non-equity asset.
+FUND_ISSUER = re.compile(
+    r"\bFund(?:,?\s+(?:Inc\.?|L\.?P\.?|LLC))?"
+    r"(?:\s*-?\s*(?:(?:Institutional|Investor|Admiral|Advisor|Service|Retail|Premier)\s+)?"
+    r"(?:Class\s+[A-Z0-9][A-Z0-9-]*|Class|Shares))?"
+    r"(?:\s*-?\s*(?:Common\s+(?:Stock|Shares)|Shares\s+of\s+Beneficial\s+Interest)\b.*)?$",
+    re.IGNORECASE,
+)
+
+# Nasdaq gives mutual funds and money market funds five-letter symbols whose fifth letter is X
+# (its fifth-character symbol suffixes); listed stocks and ETFs carry no such suffix. A mutual fund
+# is not in SEC's file of company tickers, so the reference data cannot say "fund" for it.
+MUTUAL_FUND_TICKER = re.compile(r"^[A-Z]{4}X$")
+
 FUND_SIC = "6726"  # SEC's industry code for investment trusts and closed-end funds
+# SEC's code for commodity contracts brokers and dealers, under which it also files commodity
+# pools: in tests/fixtures/congress/sec SPDR Gold Trust (GLD), iShares Bitcoin Trust ETF (IBIT) and
+# Grayscale Bitcoin Trust ETF (GBTC) carry it. Read as a fund only together with a registered name
+# that is a trust or a fund (judgement: a broker filed under the code keeps its company name).
+COMMODITY_POOL_SIC = "6221"
+_POOL_NAME = re.compile(r"\b(?:Trust|Fund)\b", re.IGNORECASE)
+_SYMBOL_IN_BRACKETS = re.compile(r"\(\s*[A-Z][A-Z0-9.\-]{0,9}\s*\)")
+_CALL_OR_PUT = re.compile(r"\b(call|put)s?\b", re.IGNORECASE)
+_OPTION_TEXT_KEY = re.compile(r"descr|comment|option", re.IGNORECASE)
+# Words left out when the registered name of an issuer is compared with an asset name: legal
+# forms, share descriptions and joining words, which either name may carry or drop.
+_NAME_FORMS = frozenset(
+    "a b c and of the inc incorporated corp corporation co company ltd limited plc llc lp sa nv ag se de "
+    "class common stock shares ordinary new".split()
+)
 NO_SEC_CONTACT = "no SEC contact is configured (SEC_USER_AGENT), so tickers cannot be resolved to an industry"
 NOT_IN_OFFICE = "not in office any more: no committee seats"
 
@@ -172,30 +204,50 @@ class RosterUnavailable(RuntimeError):
 
 
 # --- small pure helpers ------------------------------------------------------------------------------
-def fund_evidence(source: str, row: PtrRow) -> list[str]:
-    """What the report itself says that makes ``row`` a fund; empty when nothing does.
+def fund_evidence(row: PtrRow) -> list[str]:
+    """What the report itself says that makes a stock or option row a fund; empty when nothing
+    does, and always for a row of another type (rule 4 has taken it).
 
-    Verified: the type tables (see :data:`FUND_TYPES`). Judgement: the word pattern
-    (:data:`FUND_WORDS`), applied to the asset name and to a type label the tables do not know,
-    and for a row typed as a stock the shape of a fund's own name (:data:`FUND_ISSUER`).
+    Judgements, each named in the sentence it adds: the word pattern on the asset name
+    (:data:`FUND_WORDS`), a symbol in brackets and the row's own symbol left out; for a stock row
+    the shape of a fund's own name (:data:`FUND_ISSUER`); and a ticker of the shape Nasdaq gives
+    mutual funds (:data:`MUTUAL_FUND_TICKER`), whether in the ticker column or printed in the name.
     """
+    if row.asset_type not in (ASSET_STOCK, ASSET_OPTION):
+        return []
     found: list[str] = []
-    label = " ".join((row.asset_type_raw or "").split())
-    official = FUND_TYPES.get(source, {}).get(label.upper())
-    if official is not None:
-        found.append(f"the report's asset type is {label} ({official})")
-    elif FUND_WORDS.search(label):
-        found.append(f"the report's asset type is {label!r}")
-    name = " ".join((row.asset_name or "").split())
-    own_symbols = {str(s).upper() for s in (row.ticker, row.details.get("ticker_in_name")) if s}
-    for hit in FUND_WORDS.finditer(name):
-        if hit.group(0).upper() not in own_symbols:
-            found.append(f"the asset name contains {' '.join(hit.group(0).split())!r}")
-            return found
-    issuer = FUND_ISSUER.search(name) if row.asset_type == ASSET_STOCK else None
-    if issuer is not None:
-        found.append(f"the asset name ends in {issuer.group(0)!r}, the name of a fund")
+    name = " ".join(_SYMBOL_IN_BRACKETS.sub(" ", row.asset_name or "").split())
+    symbols = [clean_ticker(s) for s in (row.ticker, row.details.get("ticker_in_name")) if s]
+    own = {s for s in symbols if s}
+    words = [hit.group(0) for hit in FUND_WORDS.finditer(name) if hit.group(0).upper() not in own]
+    shape = FUND_ISSUER.search(name) if row.asset_type == ASSET_STOCK else None
+    if words:
+        found.append(f"the asset name contains {' '.join(words[0].split())!r}")
+    elif shape is not None:
+        found.append(f"the asset name ends in {shape.group(0)!r}, the name of a fund")
+    for symbol in sorted(own):
+        if MUTUAL_FUND_TICKER.match(symbol):
+            found.append(
+                f"the ticker {symbol} has the shape Nasdaq gives mutual funds (five letters ending in X)"
+            )
     return found
+
+
+def option_kind(row: PtrRow) -> str | None:
+    """``"call"`` or ``"put"`` when the row's own words name exactly one of the two, else ``None``.
+
+    Read from the asset name, the comment or description (the House prints the kind only there:
+    "Purchased 20 call options ...") and any detail whose label speaks of a description, a comment
+    or an option. Both words, or neither, leave the kind unknown: it is never guessed.
+    """
+    texts = [row.asset_name, row.comment]
+    texts += [
+        value
+        for key, value in row.details.items()
+        if isinstance(value, str) and _OPTION_TEXT_KEY.search(str(key))
+    ]
+    kinds = {hit.group(1).lower() for text in texts if text for hit in _CALL_OR_PUT.finditer(text)}
+    return kinds.pop() if len(kinds) == 1 else None
 
 
 def display_name(asset_name: str, ticker: str) -> str:
@@ -207,13 +259,44 @@ def display_name(asset_name: str, ticker: str) -> str:
     return name or ticker
 
 
-def direction_of(tx_type: str | None) -> str:
-    """``buy`` for a purchase, ``sell`` for a full or partial sale, ``other`` for anything else."""
+def direction_of(tx_type: str | None, kind: str | None = None) -> str:
+    """``buy`` for a purchase, ``sell`` for a full or partial sale, ``other`` for anything else.
+
+    For a put (``kind`` ``"put"``) the two are swapped, a judgement: the direction is that of the
+    position on the stock, and buying a put is a bet that the stock falls (selling one, that it
+    does not).
+    """
     if tx_type == TX_PURCHASE:
-        return DIR_BUY
-    if tx_type in (TX_SALE_FULL, TX_SALE_PARTIAL):
-        return DIR_SELL
-    return DIR_OTHER
+        direction = DIR_BUY
+    elif tx_type in (TX_SALE_FULL, TX_SALE_PARTIAL):
+        direction = DIR_SELL
+    else:
+        return DIR_OTHER
+    if kind == "put":
+        return DIR_SELL if direction == DIR_BUY else DIR_BUY
+    return direction
+
+
+def symbol_and_rest(asset_name: str, symbol: str) -> str:
+    """The asset name without the symbol printed in front of it, exactly as printed ("AAPL -
+    Apple Inc." gives "Apple Inc."); empty when the name is nothing but the symbol; the whole
+    name when it does not begin with the symbol."""
+    name = " ".join((asset_name or "").split())
+    head = re.match(rf"{re.escape(symbol)}\b\s*[-:–]?\s*", name)
+    return name[head.end() :].strip() if head else name
+
+
+def names_agree(registered: str | None, printed: str) -> bool:
+    """Whether every word of the registered name, legal forms and share descriptions left out
+    (:data:`_NAME_FORMS`), appears in the printed name. "ALPHABET INC." agrees with "Alphabet Inc. -
+    Class A Common Stock"; a registered name with no word left never agrees with anything."""
+
+    def words(text: str) -> list[str]:
+        cleaned = re.sub(r"[.'’]", "", text.lower()).replace("&", " and ")
+        return [word for word in re.split(r"[^a-z0-9]+", cleaned) if word]
+
+    own = {word for word in words(registered or "") if word not in _NAME_FORMS}
+    return bool(own) and own <= set(words(printed))
 
 
 def shared_reason(reasons: Iterable[str]) -> str:
@@ -294,29 +377,46 @@ def _plural(n: int, noun: str) -> str:
     return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
 
 
-def _reference_errors() -> tuple[type[BaseException], ...]:
-    """Failures of a reference lookup that mean "unknown for now" and never fail a pass: the module
-    is missing, no SEC contact is declared, the host refused or is cooling down, any other HTTP
-    failure, and EDGAR's own error when that module can be imported."""
-    errors: tuple[type[BaseException], ...] = (ImportError, ConfigurationError, HTTPError)
-    try:
-        from ..sources.edgar import EdgarError
-    except ImportError:
-        return errors
-    return (*errors, EdgarError)
-
-
 # --- records of one pass -----------------------------------------------------------------------------
 @dataclass(frozen=True)
 class _Issuer:
     """What the reference data says about a ticker and, when it does not say, why not."""
 
     cik: str | None = None
+    name: str | None = None  # the name the issuer is registered under
     sic: str | None = None
     sic_description: str | None = None
     sector: str | None = None  # a key of sectors.SECTORS
     why: str | None = None  # why the sector is unknown; None when it is known
     final: bool = True  # False: no request was spent on it yet, a later row of this pass may spend one
+    retry: bool = False  # the answer is missing for now only: asking again later may give it
+
+
+def issuer_fund_evidence(ticker: str, issuer: _Issuer) -> str | None:
+    """What the reference data says that makes the issuer of ``ticker`` a fund, or ``None``.
+
+    Verified: SEC's industry code :data:`FUND_SIC`. Judgements: the word pattern and the fund
+    name shape (:data:`FUND_WORDS`, :data:`FUND_ISSUER`) on the name SEC registers the issuer
+    under ("SPDR S&P 500 ETF TRUST" has no industry code at all); and the code
+    :data:`COMMODITY_POOL_SIC` together with a registered name that is a trust or a fund.
+    """
+    if issuer.sic == FUND_SIC:
+        return _fund_sic_why(ticker, issuer)
+    name = " ".join((issuer.name or "").split())
+    if not name:
+        return None
+    hit = FUND_WORDS.search(name)
+    if hit is not None:
+        return f"the issuer of {ticker} is registered as {name!r}, which contains {' '.join(hit.group(0).split())!r}"
+    if FUND_ISSUER.search(name):
+        return f"the issuer of {ticker} is registered as {name!r}, the name of a fund"
+    if issuer.sic == COMMODITY_POOL_SIC and _POOL_NAME.search(name):
+        return (
+            f"SEC's industry code for the issuer of {ticker} is {COMMODITY_POOL_SIC} "
+            f"({issuer.sic_description or 'commodity contracts brokers and dealers'}) and it is registered "
+            f"as {name!r}: a commodity pool"
+        )
+    return None
 
 
 @dataclass(frozen=True)
@@ -337,6 +437,12 @@ class _Listing:
 
     ids: frozenset[str]
     since: str | None  # the first filing date that listing covered
+    # report id -> (first_seen_at, visible_at) of a report listed then but left for a later pass
+    waiting: dict[str, tuple[str, str | None]] = field(default_factory=dict)
+
+
+# What a placeholder waits for (``payload["waiting_for"]``); a placeholder without it failed to read.
+WAIT_FILER, WAIT_TERM, WAIT_ROSTER_AGE, WAIT_REFERENCE = "filer", "term", "roster_age", "reference"
 
 
 @dataclass
@@ -349,8 +455,23 @@ class _Tally:
     failed: int = 0  # stored as a placeholder because the report could not be read
     unmatched: int = 0  # stored as a placeholder because the roster cannot place the filer yet
     unconfirmed: int = 0  # stored as a placeholder because the roster's answer is provisional
+    behind: int = 0  # stored as a placeholder because the roster is older than the filing date allows
+    waiting: int = 0  # stored as a placeholder until the reference data answers for a kept row
     held: int = 0  # placeholders not read again in this pass (see CongressRadar._hold)
     left: int = 0  # beyond the per-pass cap
+
+    def count(self, waiting_for: object) -> None:
+        """Count one placeholder by what it waits for."""
+        if waiting_for == WAIT_FILER:
+            self.unmatched += 1
+        elif waiting_for == WAIT_TERM:
+            self.unconfirmed += 1
+        elif waiting_for == WAIT_ROSTER_AGE:
+            self.behind += 1
+        elif waiting_for == WAIT_REFERENCE:
+            self.waiting += 1
+        else:
+            self.failed += 1
 
     def sentence(self) -> str:
         parts: list[str] = []
@@ -366,6 +487,12 @@ class _Tally:
             parts.append(
                 f"{self.unconfirmed} filed by a legislator whose current term the roster does not show yet"
             )
+        if self.behind:
+            parts.append(
+                f"{self.behind} filed after the roster was last confirmed (judged when it is refreshed)"
+            )
+        if self.waiting:
+            parts.append(f"{self.waiting} waiting for reference data on a kept row (asked for again later)")
         if self.held:
             parts.append(f"{self.held} not asked for again yet")
         if self.left:
@@ -381,10 +508,12 @@ class _Run:
     stats: RunStats
     roster: Roster | None = None
     issuers: dict[str, _Issuer] = field(default_factory=dict)
+    saved: int = 0  # filings stored in this pass, placeholders included
     lookups: int = 0  # reference lookups that may have reached the network
     not_looked_up: set[str] = field(default_factory=set)  # tickers left out because the limit was reached
     unanswered: set[str] = field(default_factory=set)  # tickers the reference data failed to answer for
     reference_down: str | None = None  # set when the reference data cannot answer for the rest of the pass
+    reference_retry: bool = False  # whether that is so for now only (a host cooling down)
     reference_error: str | None = None  # the first failure, named once in the log and in the note
     prices: dict[tuple[str, str], dict[str, Any] | None] = field(default_factory=dict)
     price_calls: int = 0
@@ -402,6 +531,7 @@ class _Case:
     actor: str
     role: str | None
     stamp: _Stamp
+    rows: tuple[PtrRow, ...] = ()  # all the rows of the report, in its order
 
 
 @dataclass
@@ -416,11 +546,28 @@ class _Verdict:
     date_problem: str | None = None
     fund_why: str | None = None
     duplicate_of: str | None = None  # "source:report id" of the stored report this row repeats
+    differs: dict[str, dict[str, Any]] | None = None  # field -> {"this_row", "on_file"} of a restated row
+    history_why: str | None = None  # why a kept row is history although its report is not
     ref_price: dict[str, Any] | None = None
+    direction: str = DIR_OTHER
+    option_kind: str | None = None  # "call" or "put" for an option row whose report says which
+    unreadable_why: str | None = None
+    ticker_from: str | None = None  # how a symbol printed in the asset name was confirmed as the ticker
+    ticker_why: str | None = None  # why such a symbol was not taken as the ticker
+    pending: str | None = None  # why the verdict may still change once the reference data answers
 
     def kill(self, reason: str) -> _Verdict:
         self.reason = reason
         return self
+
+
+@dataclass(frozen=True)
+class _Comparison:
+    """How a row stands against the rows on file from the same member's other reports."""
+
+    duplicate_of: str | None = None  # "source:report id" of the report whose row this one restates
+    differs: dict[str, dict[str, Any]] | None = None  # what the restatement changes
+    history_why: str | None = None  # set for an amendment's row nothing kept on file can be compared with
 
 
 class _Unavailable:
@@ -460,12 +607,20 @@ def _issuer_of(ticker: str, row: dict[str, Any] | None) -> _Issuer:
         why = f"the reference data has no industry code (SIC) for {ticker}"
     else:
         why = f"SIC code {sic} is not mapped to one of the desk's sectors"
-    return _Issuer(cik=text("cik"), sic=sic, sic_description=text("sic_description"), sector=sector, why=why)
+    return _Issuer(
+        cik=text("cik"),
+        name=text("name"),
+        sic=sic,
+        sic_description=text("sic_description"),
+        sector=sector,
+        why=why,
+    )
 
 
-def _unresolved(known: _Issuer, why: str, *, final: bool) -> _Issuer:
-    """``known`` as it stands, saying why nothing more was found out about the sector."""
-    return replace(known, why=None if known.sector else why, final=final)
+def _unresolved(known: _Issuer, why: str, *, final: bool, retry: bool = False) -> _Issuer:
+    """``known`` as it stands, saying why nothing more was found out about the sector; ``retry``
+    when the answer is only missing for now (a failure or a limit of this pass)."""
+    return replace(known, why=None if known.sector else why, final=final, retry=retry and not known.sector)
 
 
 def _is_on(source: PtrSource) -> tuple[bool, str]:
@@ -519,6 +674,8 @@ class CongressRadar(Bot):
         self._asked: dict[tuple[str, str], str | None] = {}
         # (source, report id) -> (failures in a row, not read again before)
         self._failed: dict[tuple[str, str], tuple[int, datetime]] = {}
+        # ticker -> (when the reference data answered, what it said); see ANSWER_MAX_AGE
+        self._answers: dict[str, tuple[datetime, _Issuer]] = {}
 
     # -- sources -----------------------------------------------------------------------------------
     def _source_list(self) -> list[PtrSource]:
@@ -575,12 +732,16 @@ class CongressRadar(Bot):
         return False, "; ".join(reasons) or "no PTR source is configured"
 
     def interval(self) -> float:
-        """The smallest poll interval among the sources that are on, never under a minute. A source
-        with a longer interval is polled on the first pass at which its own interval has passed."""
+        """The time until the next source that is on is due, never under a minute, so that each
+        chamber is polled at its own interval (House every 10 minutes and Senate every 15 by
+        default, not every 20). With no source on: the smallest interval, to look again."""
+        now = self.ctx.now()
         sources = self._source_list()
-        on = [self._poll_seconds(s.source) for s in sources if _is_on(s)[0]]
-        every = on or [self._poll_seconds(s.source) for s in sources]
-        return max(MIN_INTERVAL_SECONDS, min(every, default=MIN_INTERVAL_SECONDS))
+        on = [s.source for s in sources if _is_on(s)[0]]
+        if not on:
+            every = [self._poll_seconds(s.source) for s in sources]
+            return max(MIN_INTERVAL_SECONDS, min(every, default=MIN_INTERVAL_SECONDS))
+        return max(MIN_INTERVAL_SECONDS, min(self._seconds_until_due(sid, now) for sid in on))
 
     def describe(self) -> dict[str, object]:
         """Thresholds and, per source, whether it is on, its cadence and how its last polls went."""
@@ -615,6 +776,11 @@ class CongressRadar(Bot):
                 out["roster"] = self._roster.describe()
             except Exception as exc:
                 out["roster"] = {"error": _error_text(exc)}
+            taken = parse_iso(self._roster.as_of)
+            out["roster_as_of"] = self._roster.as_of
+            out["roster_age_hours"] = (
+                None if taken is None else round((self.ctx.now() - taken).total_seconds() / 3600, 1)
+            )
         return out
 
     async def doctor(self) -> list[Check]:
@@ -681,9 +847,13 @@ class CongressRadar(Bot):
     # -- one pass ----------------------------------------------------------------------------------
     async def run_once(self) -> RunStats:
         """Poll every source that is on and due. Raises when every source polled failed as a whole
-        (and when the roster cannot be loaded); a failure of one report is stored and counted."""
+        and nothing was stored in the pass, and when the roster cannot be loaded; a failure of one
+        report is stored and counted. When a source fails after part of its reports were stored,
+        the pass returns its numbers with the failure counted in ``errors`` and named in the note,
+        so that the stored work is counted."""
         stats = RunStats()
         run = _Run(now=self.ctx.now(), stats=stats)
+        self._answers = {t: a for t, a in self._answers.items() if run.now - a[0] < ANSWER_MAX_AGE}
         requests_before = self.http.total_requests
         notes: list[str] = []
         polled = 0
@@ -733,8 +903,14 @@ class CongressRadar(Bot):
                 f"reference data: the limit of {RESOLVER_BUDGET} lookups per run was reached, "
                 f"{_plural(len(run.not_looked_up), 'ticker')} not looked up"
             )
+        taken = parse_iso(run.roster.as_of) if run.roster is not None else None
+        if taken is not None and run.now - taken > timedelta(days=ROSTER_LAG_DAYS):
+            notes.append(
+                f"roster: last confirmed {iso(taken)}, {(run.now - taken).days} days ago; reports filed more "
+                f"than {ROSTER_LAG_DAYS} days after that wait for a refresh"
+            )
         stats.note = "; ".join(notes)
-        if polled and len(failures) == polled:
+        if polled and len(failures) == polled and not run.saved:
             raise failures[-1]
         return stats
 
@@ -749,11 +925,14 @@ class CongressRadar(Bot):
         """List one source, read what is new and remember the listing.
 
         The listing is remembered only when everything went through, so the next pass compares
-        with a list this desk has fully dealt with. Reports are read newest first; a reference
-        without a filing date (a document the House search shows before the index does) goes to
-        the front, as the newest ones do. One judgement added here: reports the listing numbers
-        as amendments are read after the others, so that the report an amendment repeats is on
-        file when the amendment's rows are compared with it.
+        with a list this desk has fully dealt with; reports left for a later pass by the per-pass
+        cap are remembered with what their first sight gave them (``waiting``), so that they keep
+        it. Reports are fetched newest first; a reference without a filing date (a document the
+        House search shows before the index does) goes to the front, as the newest ones do.
+        Judgement added here: once fetched, reports that amend another (the listing numbers them,
+        or a row is marked "Amended", which is all the House prints) are judged after the rest of
+        the batch, so that a report an amendment restates is on file when the amendment's rows are
+        compared with it, whichever was filed or fetched first.
         """
         sid = source.source
         since = to_eastern(run.now).date() - timedelta(days=max(0, int(self.settings.congress_backfill_days)))
@@ -777,34 +956,67 @@ class CongressRadar(Bot):
                 continue
             batch.append((ref, placeholder))
         tally.left = max(0, len(batch) - MAX_REPORTS_PER_SOURCE)
+        sights = {
+            ref.report_id: self._first_sight(run.now, ref, placeholder, listing) for ref, placeholder in batch
+        }
 
-        for ref, placeholder in batch[:MAX_REPORTS_PER_SOURCE]:
-            key = (sid, ref.report_id)
-            first_seen_at, visible_at = self._first_sight(run.now, ref, placeholder, listing)
-            signals: list[Signal] = []
+        fetched: list[tuple[ReportRef, PtrReport]] = []
+        stop: BaseException | None = None
+        for ref, _placeholder in batch[:MAX_REPORTS_PER_SOURCE]:
             try:
-                report = await source.fetch(ref)
-                stamp = self._stamp(run.now, ref, report, first_seen_at, visible_at)
-                filing, signals = await self._read(run, sid, ref, report, stamp)
-            except (RosterUnavailable, HostBlocked, ConfigurationError):
-                raise  # not about this report: the pass (roster) or this source (the other two) stops
+                fetched.append((ref, await source.fetch(ref)))
+            except (HostBlocked, ConfigurationError) as exc:
+                stop = exc  # not about this report: this source stops once what it gave is judged
+                break
             except Exception as exc:
                 if not _is_on(source)[0]:
-                    raise  # the source switched itself off: a refusal, not a broken report
-                self.log.warning("%s report %s could not be read: %s", sid, ref.report_id, _error_text(exc))
-                stamp = self._stamp(run.now, ref, None, first_seen_at, visible_at)
-                filing = self._filing(sid, ref, None, None, None, stamp)
-                filing.disposition = ERROR
-                filing.payload["error"] = _error_text(exc)
-                self._note_failure(key, run.now)
-            else:
-                self._failed.pop(key, None)
-            self._save(run, tally, filing, signals)
+                    stop = exc  # the source switched itself off: a refusal, not a broken report
+                    break
+                self._store_failure(run, tally, sid, ref, sights[ref.report_id], exc)
 
+        fetched.sort(key=lambda item: _amends(*item))  # stable: the fetch order holds within each group
+        for ref, report in fetched:
+            first_seen_at, visible_at = sights[ref.report_id]
+            try:
+                stamp = self._stamp(run.now, ref, report, first_seen_at, visible_at)
+                filing, signals = await self._read(run, sid, ref, report, stamp)
+            except RosterUnavailable:
+                raise  # not about this report: the pass stops
+            except Exception as exc:
+                self._store_failure(run, tally, sid, ref, sights[ref.report_id], exc)
+                continue
+            if filing.disposition != ERROR:
+                self._failed.pop((sid, ref.report_id), None)
+            self._save(run, tally, filing, signals)
+        if stop is not None:
+            raise stop
+
+        waiting = {
+            ref.report_id: {"first_seen_at": sights[ref.report_id][0], "visible_at": sights[ref.report_id][1]}
+            for ref, _placeholder in batch[MAX_REPORTS_PER_SOURCE:]
+        }
         self.store.kv_set(
             LISTED_KEY.format(source=sid),
-            {"at": iso(self.ctx.now()), "ids": ids, "since": since.isoformat()},
+            {"at": iso(self.ctx.now()), "ids": ids, "since": since.isoformat(), "waiting": waiting},
         )
+
+    def _store_failure(
+        self,
+        run: _Run,
+        tally: _Tally,
+        sid: str,
+        ref: ReportRef,
+        sight: tuple[str, str | None],
+        exc: Exception,
+    ) -> None:
+        """Store a report that could not be fetched or read as a placeholder, read again later."""
+        self.log.warning("%s report %s could not be read: %s", sid, ref.report_id, _error_text(exc))
+        stamp = self._stamp(run.now, ref, None, *sight)
+        filing = self._filing(sid, ref, None, None, None, stamp)
+        filing.disposition = ERROR
+        filing.payload["error"] = _error_text(exc)
+        self._note_failure((sid, ref.report_id), run.now)
+        self._save(run, tally, filing, [])
 
     def _listing(self, sid: str, now: datetime) -> _Listing | None:
         """The previous successful listing of ``sid`` when it finished at most
@@ -817,8 +1029,19 @@ class CongressRadar(Bot):
         if at is None or (limit is not None and now - at > limit):
             return None
         since = record.get("since")
+        waiting: dict[str, tuple[str, str | None]] = {}
+        stored = record.get("waiting")
+        for report_id, sight in stored.items() if isinstance(stored, dict) else ():
+            if isinstance(sight, dict) and isinstance(sight.get("first_seen_at"), str):
+                visible = sight.get("visible_at")
+                waiting[str(report_id)] = (
+                    sight["first_seen_at"],
+                    visible if isinstance(visible, str) else None,
+                )
         return _Listing(
-            ids=frozenset(str(i) for i in record["ids"]), since=since if isinstance(since, str) else None
+            ids=frozenset(str(i) for i in record["ids"]),
+            since=since if isinstance(since, str) else None,
+            waiting=waiting,
         )
 
     def _first_sight(
@@ -830,12 +1053,14 @@ class CongressRadar(Bot):
         have it, and was looking at its filing date already: a listing that started later (the
         look-back window was widened since) says nothing about it. That last condition is a
         judgement added here. A report with a stored placeholder keeps what it was given at first
-        sight.
+        sight, and so does a report the previous listing left for a later pass.
         """
         if placeholder is not None:
             payload = placeholder.get("payload")
             payload = payload if isinstance(payload, dict) else {}
             return payload.get("first_seen_at") or iso(now), payload.get("visible_at")
+        if listing is not None and ref.report_id in listing.waiting:
+            return listing.waiting[ref.report_id]
         appeared = (
             listing is not None
             and ref.report_id not in listing.ids
@@ -858,9 +1083,11 @@ class CongressRadar(Bot):
         whichever way the source wrote it: the House source writes 00:00 Eastern, the Senate
         source midnight UTC (both name the same day, see :func:`eastern_day`). Without a stamp the
         listed filing date stands in, also at 00:00 Eastern. History: not seen to appear, and no
-        stamp or a stamp older than ``ALERT_MAX_AGE_HOURS`` (plus CONVERGENCE's day of slack when
-        the stamp is only a date, see :meth:`_max_age`): the same age rule CONVERGENCE applies when
-        it scores.
+        stamp or a stamp that was already older than ``ALERT_MAX_AGE_HOURS`` (plus CONVERGENCE's
+        day of slack when the stamp is only a date, see :meth:`_max_age`) when the desk first saw
+        the report: the age rule CONVERGENCE applies when it scores, applied at first sight. A
+        report that was fresh then and is read later (it failed, or waited for the roster) stays
+        live and is counted; whether it is still worth an alert is CONVERGENCE's call.
         """
         published_at, precision = None, PRECISION_DATE
         if report is not None and report.filed_at:
@@ -871,7 +1098,8 @@ class CongressRadar(Bot):
         filing_date = ref.filing_date if parse_date(ref.filing_date) else eastern_day(published_at)
         moment = parse_iso(published_at)
         limit = self._max_age(precision)
-        old = moment is None or (limit is not None and now - moment > limit)
+        first_seen = parse_iso(first_seen_at) or now
+        old = moment is None or (limit is not None and first_seen - moment > limit)
         return _Stamp(
             published_at=published_at,
             precision=precision,
@@ -886,24 +1114,21 @@ class CongressRadar(Bot):
 
         Two judgements that spare the chamber's site requests which cannot change anything:
 
-        * a report whose filer the roster could not place (or placed only provisionally) is read
-          again only when the roster snapshot is another one than the one that was asked (or
-          the five days are over, to close the case): the same snapshot gives the same answer.
-          A snapshot that does not say when it was taken cannot be told from the next one, so
-          it is asked every pass;
-        * a report that failed is read again at the next poll, and after every further failure
-          twice as long is waited, up to six hours.
+        * a report the roster could not decide (filer unknown or ambiguous, term not published
+          yet, snapshot too old for the filing date) is read again only when the roster snapshot
+          is another one than the one that was asked: the same snapshot gives the same answer.
+          There is no time limit: such a report is never closed on an answer the roster did not
+          give. A snapshot that does not say when it was taken cannot be told from the next one,
+          so it is asked every pass;
+        * a report that failed, or waits for the reference data, is read again at the next poll,
+          and after every further failure twice as long is waited, up to six hours.
 
         Both are remembered in memory only, so a restart reads each placeholder once.
         """
         key = (sid, ref.report_id)
-        asked = self._asked.get(key)
-        if asked is not None:
-            payload = placeholder.get("payload")
-            first_seen = parse_iso(payload.get("first_seen_at")) if isinstance(payload, dict) else None
-            if first_seen is None or run.now - first_seen >= UNMATCHED_GRACE:
-                return False
-            return (await self._roster_for(run)).as_of == asked
+        if key in self._asked:
+            asked = self._asked[key]
+            return asked is not None and (await self._roster_for(run)).as_of == asked
         failed = self._failed.get(key)
         return failed is not None and run.now < failed[1]
 
@@ -916,15 +1141,10 @@ class CongressRadar(Bot):
         """Store one filing and emit its signals. Counted in the funnel once: when the filing is
         new (or replaces a placeholder) and is not history."""
         filing_id, created = self.store.save_filing(filing)
+        run.saved += 1
         if filing.disposition == ERROR:
             run.stats.errors += 1
-            match = filing.payload.get("match")
-            if isinstance(match, dict) and match.get("provisional"):
-                tally.unconfirmed += 1
-            elif match is not None:
-                tally.unmatched += 1
-            else:
-                tally.failed += 1
+            tally.count(filing.payload.get("waiting_for"))
             return
         if not created:
             return  # already on file from another pass: the stored copy stands
@@ -954,13 +1174,24 @@ class CongressRadar(Bot):
     async def _read(
         self, run: _Run, sid: str, ref: ReportRef, report: PtrReport, stamp: _Stamp
     ) -> tuple[Filing, list[Signal]]:
-        """Turn one fetched report into a filing with its rows, and the signals of its kept rows."""
+        """Turn one fetched report into a filing with its rows, and the signals of its kept rows.
+
+        The rows are not judged while the roster cannot decide who filed the report and whether
+        they held the seat: the filer is unknown or ambiguous, the roster's answer is provisional,
+        or the snapshot was taken more than :data:`ROSTER_LAG_DAYS` days before the filing date.
+        The report then waits as a placeholder that says why, asked again whenever the roster
+        changes (:meth:`_hold`), for as long as it is listed: it is never recorded as "not a
+        member" on an answer the roster did not give. A live report also waits, read again at
+        the next poll, while the reference data cannot say for now what the issuer of a row it
+        would keep is (its industry, whether it is a fund, or whether a symbol in its name is a
+        ticker), as long as CONVERGENCE could still alert on it (:meth:`_alertable`); after that
+        the rows are recorded with what is missing named.
+        """
         roster = await self._roster_for(run)
         match = roster.match(ref, report)
         member = match.member if match.status not in (MATCH_UNKNOWN, MATCH_AMBIGUOUS) else None
-        unconfirmed = member is not None and match.provisional
         key = (sid, ref.report_id)
-        filing = self._filing(sid, ref, report, match, member, stamp)
+        filing = self._filing(sid, ref, report, match, member, stamp, roster.as_of)
 
         if filing.payload["paper"] and not report.rows:
             self._asked.pop(key, None)
@@ -974,26 +1205,12 @@ class CongressRadar(Bot):
             self._asked.pop(key, None)
             filing.disposition, filing.kill_reason = KILLED, "ptr_no_transactions"
             return filing, []
-        first_seen = parse_iso(stamp.first_seen_at) or run.now
-        if (member is None or unconfirmed) and run.now - first_seen < UNMATCHED_GRACE:
-            # The roster may lag behind a swearing-in or a new term: keep the report open instead
-            # of deciding now.
+        waiting_for, why = self._undecided(roster, match, member, stamp)
+        if waiting_for is not None:
             self._asked[key] = roster.as_of
             filing.disposition = ERROR
-            until = iso(first_seen + UNMATCHED_GRACE)
-            if member is None:
-                filing.payload["error"] = (
-                    f"the roster cannot say who filed this report ({match.status}): {match.how}. It is "
-                    f"asked again when the roster changes, until {until}; after that its rows are "
-                    "recorded as not filed by a member."
-                )
-            else:
-                filing.payload["error"] = (
-                    f"the roster lists {member.name} as serving but shows no term covering the filing "
-                    f"date yet ({match.status}, provisional): {match.how}. It is asked again when the "
-                    f"roster changes, until {until}; after that each row is judged on the terms the "
-                    "roster shows."
-                )
+            filing.payload["waiting_for"] = waiting_for
+            filing.payload["error"] = why
             return filing, []
         self._asked.pop(key, None)
 
@@ -1007,22 +1224,73 @@ class CongressRadar(Bot):
             actor=filing.actor,
             role=None if member is None else member.role if sitting else f"former {member.role}",
             stamp=stamp,
+            rows=tuple(report.rows),
         )
         ids, warning = row_ids(report.rows)
         if warning:
             filing.payload["warnings"].append(warning)
         signals: list[Signal] = []
+        pending: list[str] = []
         for seq, (row, row_id) in enumerate(zip(report.rows, ids, strict=True), start=1):
             verdict = await self._judge(run, case, row)
             filing.transactions.append(self._transaction(case, seq, row, row_id, verdict))
             if verdict.reason is None:
                 signals.append(self._signal(case, row, row_id, verdict))
+            if verdict.pending is not None and verdict.pending not in pending:
+                pending.append(verdict.pending)
+        if pending and self._alertable(stamp, run.now):
+            filing.transactions, filing.disposition = [], ERROR
+            filing.payload["waiting_for"] = WAIT_REFERENCE
+            filing.payload["error"] = (
+                "the reference data could not answer for a row that would be kept: "
+                + "; ".join(pending)
+                + ". The report is read again at the next poll, while it can still be alerted on."
+            )
+            self._note_failure(key, run.now)
+            return filing, []
         if signals:
             filing.disposition = KEPT
         else:
             filing.disposition = KILLED
             filing.kill_reason = shared_reason(t.kill_reason or "" for t in filing.transactions)
         return filing, signals
+
+    def _undecided(
+        self, roster: Roster, match: MemberMatch, member: Member | None, stamp: _Stamp
+    ) -> tuple[str | None, str]:
+        """What the roster leaves open about the filer of a report (a ``WAIT_*`` value and the
+        sentence stored with the placeholder), or ``(None, "")`` when it decides."""
+        if member is None:
+            return WAIT_FILER, (
+                f"the roster cannot say who filed this report ({match.status}): {match.how}. Its rows are "
+                "not judged until it can; the report is read again whenever the roster changes."
+            )
+        if match.provisional:
+            return WAIT_TERM, (
+                f"the roster lists {member.name} as serving but shows no term covering the filing date yet "
+                f"({match.status}, provisional): {match.how}. Its rows are not judged until the roster "
+                "shows the term; the report is read again whenever the roster changes."
+            )
+        taken = parse_iso(roster.as_of)
+        filed = parse_date(stamp.filing_date)
+        if taken is not None and filed is not None:
+            gap = (filed - to_eastern(taken).date()).days
+            if gap > ROSTER_LAG_DAYS:
+                return WAIT_ROSTER_AGE, (
+                    f"the roster was last confirmed at {roster.as_of}, {gap} days before the filing date "
+                    f"{stamp.filing_date}: it cannot say whether {member.name} held the seat then. The "
+                    "rows are judged once the roster is refreshed."
+                )
+        return None, ""
+
+    def _alertable(self, stamp: _Stamp, now: datetime) -> bool:
+        """Whether CONVERGENCE would still alert on a signal of this report now: its age rule
+        (``Convergence._is_stale``), mirrored. History never is; without an age limit, always."""
+        if stamp.is_backfill:
+            return False
+        limit = self._max_age(None if stamp.visible_at else stamp.precision)
+        moment = parse_iso(stamp.visible_at) or parse_iso(stamp.published_at)
+        return limit is None or moment is None or now - moment <= limit
 
     def _filing(
         self,
@@ -1032,11 +1300,13 @@ class CongressRadar(Bot):
         match: MemberMatch | None,
         member: Member | None,
         stamp: _Stamp,
+        roster_as_of: str | None = None,
     ) -> Filing:
         """The filing record of a report, before its rows are judged (disposition still open).
 
         ``form_type`` is ``PTR/A`` when the listing numbers the report as an amendment or when one
-        of its rows is marked "Amended" (the House marks amendments on the rows only).
+        of its rows is marked "Amended" (the House marks amendments on the rows only). The match
+        block names the roster snapshot that gave it (``roster_as_of``).
         """
         rows = report.rows if report is not None else []
         amended = ref.amendment > 0 or any(_is_amended_row(row) for row in rows)
@@ -1057,7 +1327,7 @@ class CongressRadar(Bot):
                 "visible_at": stamp.visible_at,
                 "first_seen_at": stamp.first_seen_at,
                 "state_district": ref.state_district,
-                "match": _match_record(match),
+                "match": _match_record(match, roster_as_of),
                 "warnings": list(report.warnings) if report is not None else [],
                 "amendment": ref.amendment,
                 "paper": bool(ref.paper or (report is not None and report.paper)),
@@ -1071,13 +1341,13 @@ class CongressRadar(Bot):
     async def _judge(self, run: _Run, case: _Case, row: PtrRow) -> _Verdict:
         """Apply the row rules in the order of :data:`RULES`; the first that fires decides.
 
-        Rule 5 (fund) fires on what is known when the row is judged: the report's own type and
-        name always; the issuer's SEC industry code when the reference data has it (for a row
-        that is not a stock or option: only when it is already on file); the price data's
-        instrument type when a price was fetched. Requests for reference data are spent only on
-        rows that reach the minimum amount: the rows to keep and the amendment repeats (see
-        :meth:`_issuer`). So a fund that nothing in the report gives away, and whose amount is
-        below the minimum, is recorded as below the minimum.
+        Rule 4 reads the report's asset type only (see the note above :data:`FUND_WORDS`); rule 5
+        (fund) fires on what is known when the row is judged: the report's name and ticker always;
+        the issuer's SEC industry code and registered name when the reference data has them; the
+        price data's instrument type when a price was fetched. Requests for reference data are
+        spent only on rows that reach the minimum amount: the rows to keep and the amendment
+        repeats (see :meth:`_issuer`). So a fund that nothing in the report gives away, and whose
+        amount is below the minimum, is recorded as below the minimum.
         """
         verdict = _Verdict()
         stamp = case.stamp
@@ -1090,53 +1360,63 @@ class CongressRadar(Bot):
         else:
             verdict.lag_days = lag
         verdict.ticker = clean_ticker(row.ticker)
+        if row.asset_type == ASSET_OPTION:
+            verdict.option_kind = option_kind(row)
+        verdict.direction = direction_of(row.tx_type, verdict.option_kind)
 
         # 1. not a member of Congress on the day of the trade (the filing date when the row has none)
         tx_date = row.tx_date if parse_date(row.tx_date) is not None else None
         if case.member is None or not self._in_office(case, tx_date or stamp.filing_date):
             return verdict.kill("ptr_not_member")
-        # 2. type, date or amount missing or inconsistent
+        # 2. type, date or amount missing or inconsistent; for an option, call or put not said
         if row.tx_type not in TX_TYPES or tx_date is None or row.amount_min is None:
             return verdict.kill("ptr_unreadable_row")
         if row.amount_max is not None and row.amount_max < row.amount_min:
             return verdict.kill("ptr_unreadable_row")
+        if row.asset_type == ASSET_OPTION and row.tx_type != TX_EXCHANGE and verdict.option_kind is None:
+            verdict.unreadable_why = (
+                "the report does not say whether the option is a call or a put (or names both), so "
+                "whether the trade bets on the stock rising or falling cannot be read"
+            )
+            return verdict.kill("ptr_unreadable_row")
         # 3. an exchange is a corporate action, not a market trade
         if row.tx_type == TX_EXCHANGE:
             return verdict.kill("ptr_exchange")
-        # 4 and 5. not a stock or option - unless it is a fund, which is then said as such
-        evidence = fund_evidence(case.source, row)
+        # 4. not a stock or an option by the report's own type
+        if row.asset_type not in (ASSET_STOCK, ASSET_OPTION):
+            return verdict.kill("ptr_non_equity_asset")
+        # 5. a fund, by what the report says
+        evidence = fund_evidence(row)
         if evidence:
             verdict.fund_why = "; ".join(evidence)
             return verdict.kill("ptr_fund_or_etf")
-        ticker = verdict.ticker
         live = not stamp.is_backfill
-        if row.asset_type not in (ASSET_STOCK, ASSET_OPTION):
-            if ticker is not None:
-                on_file = await self._issuer(run, ticker, spend=False, live=live)
-                if on_file.sic == FUND_SIC:
-                    verdict.issuer, verdict.fund_why = on_file, _fund_sic_why(ticker, on_file)
-                    return verdict.kill("ptr_fund_or_etf")
-            return verdict.kill("ptr_non_equity_asset")
-        # 6. no ticker: the security cannot be identified, and a ticker is never guessed from a name
-        if ticker is None:
-            return verdict.kill("ptr_no_ticker")
-
         below = row.amount_max is not None and row.amount_max < self.settings.congress_min_usd
+        # 6. no ticker: the security cannot be identified, and a ticker is never guessed from a name
+        ticker = verdict.ticker
+        if ticker is None:
+            ticker = await self._ticker_from_name(run, row, verdict, spend=not below, live=live)
+            if ticker is None:
+                return verdict.kill("ptr_no_ticker")
+            verdict.ticker = ticker
+
         verdict.issuer = issuer = await self._issuer(run, ticker, spend=not below, live=live)
         # 5 again, now with reference data
-        if issuer.sic == FUND_SIC:
-            verdict.fund_why = _fund_sic_why(ticker, issuer)
+        fund_why = issuer_fund_evidence(ticker, issuer)
+        if fund_why is not None:
+            verdict.fund_why = fund_why
             return verdict.kill("ptr_fund_or_etf")
         # 7. the disclosed range tops out below the minimum
         if below:
             verdict.committee_match = self._committee_match(case, issuer)
             return verdict.kill("ptr_below_min_amount")
-        # 8. an amendment's row and a row on file from another report say the same thing
-        repeated_in = self._repeats_stored_row(case, row, ticker)
-        if repeated_in is not None:
-            verdict.duplicate_of = repeated_in
+        # 8. an amendment's row and a row on file from another report tell of the same trade
+        compared = self._compare_with_stored(case, row, ticker)
+        if compared.duplicate_of is not None:
+            verdict.duplicate_of, verdict.differs = compared.duplicate_of, compared.differs
             verdict.committee_match = self._committee_match(case, issuer)
             return verdict.kill("ptr_amendment_duplicate")
+        verdict.history_why = compared.history_why
 
         if live:
             price = await self._price(run, ticker, tx_date)
@@ -1149,8 +1429,54 @@ class CongressRadar(Bot):
                 return verdict.kill("ptr_fund_or_etf")
             if price is not None and price.get("close") is not None:
                 verdict.ref_price = {k: price.get(k) for k in ("date", "close", "last", "source")}
+        if issuer.retry:
+            verdict.pending = f"{ticker}: {issuer.why}"
         verdict.committee_match = self._committee_match(case, issuer)
         return verdict
+
+    async def _ticker_from_name(
+        self, run: _Run, row: PtrRow, verdict: _Verdict, *, spend: bool, live: bool
+    ) -> str | None:
+        """The symbol a stock or option row prints in front of its asset name, or as its whole
+        name, when the ticker column is empty (``details["ticker_in_name"]``, set by the Senate
+        source: "AAPL - Apple Inc. - Common Stock", "WBD").
+
+        The symbol is the filer's own entry. It is taken as the ticker only when the reference
+        data knows it and the name it is registered under agrees with the rest of the asset name
+        (:func:`names_agree`; a name that is nothing but the symbol has nothing to disagree
+        with). Otherwise the row keeps rule 6 and ``ticker_why`` says why. Reference requests
+        follow the rows' budget (``spend``), as for any ticker.
+        """
+        hint = clean_ticker(row.details.get("ticker_in_name"))
+        if hint is None:
+            return None
+        issuer = await self._issuer(run, hint, spend=spend, live=live)
+        rest = symbol_and_rest(row.asset_name, hint)
+        start = f"the asset name begins with {hint}"
+        if issuer.cik is None and issuer.name is None:
+            missing = issuer.why or f"its answer for {hint} names no registrant (no CIK, no registered name)"
+            verdict.ticker_why = f"{start}, which the reference data does not confirm as a ticker: {missing}"
+            if issuer.retry:
+                verdict.pending = f"{hint}: {issuer.why}"
+            return None
+        if rest and issuer.name is None:
+            verdict.ticker_why = (
+                f"{start}, but the reference data gives no registered name for {hint} to compare with {rest!r}"
+            )
+            return None
+        if rest and not names_agree(issuer.name, rest):
+            verdict.ticker_why = (
+                f"{start}, but the reference data registers {hint} as {issuer.name!r}, which does not match "
+                f"{rest!r}"
+            )
+            return None
+        registered = f"registers it as {issuer.name!r}" if issuer.name else f"knows it (CIK {issuer.cik})"
+        verdict.ticker_from = (
+            f"the symbol {hint} printed in front of the asset name; the reference data {registered}"
+            if rest
+            else f"the asset name is the symbol {hint}; the reference data {registered}"
+        )
+        return hint
 
     def _in_office(self, case: _Case, day: str | None) -> bool:
         """Whether the filer held a seat on ``day``; without any date, on the filing date."""
@@ -1160,28 +1486,35 @@ class CongressRadar(Bot):
             return case.sitting
         return bool(case.roster.in_office(case.member.bioguide, day))
 
-    def _repeats_stored_row(self, case: _Case, row: PtrRow, ticker: str) -> str | None:
-        """The stored report (``source:id``) whose row this row repeats, or ``None``.
+    def _compare_with_stored(self, case: _Case, row: PtrRow, ticker: str) -> _Comparison:
+        """How the row stands against the same member's rows on file from other reports with the
+        same ticker, date and type ("counterparts"). Records on file are never rewritten, so the
+        copy read second gives way. Judgements, in this order:
 
-        A row repeats another when the same member's row with the same ticker, date, type, owner
-        and amount range is on file from a different report and one of the two comes from an
-        amendment (the listing numbers its report as one, or the row is marked "Amended"). A
-        corrected row differs in one of those fields and is a new fact.
-
-        Judgement added here: the rule holds whichever of the two was read first. Reports are
-        read newest first, so during a first sync a row marked "Amended" can be on file before
-        the row it repeats; the copy read second is the one recorded as the repeat, so that one
-        trade is never kept twice.
+        * a counterpart with the same owner and range, one of the two from an amendment (the
+          listing numbers its report as one, or the row is marked "Amended"): a repeat, recorded
+          as the duplicate of that report (whichever was read first: during a first sync a row
+          marked "Amended" can be on file before the row it repeats);
+        * an amendment's row whose counterpart was kept but says another owner or range: the
+          amendment restates that trade, recorded as its duplicate with what it changes
+          (``differs``), never as a second trade; the stored row stays the kept one. A kept row
+          that another row of the same report restates exactly is that row's, so a spouse's trade
+          printed beside the member's own identical one is never taken for a correction of it;
+        * an ordinary row whose counterpart comes from an amendment: the amendment on file
+          restates it, so this row is the duplicate, with what differs;
+        * an amendment's row with no kept counterpart: it may restate a report that is not on file
+          (most Senate amendments name a report older than the look-back window), so whether it
+          is a new trade cannot be told; it is kept as history, never alerted (``history_why``).
         """
         if case.member is None:
-            return None
+            return _Comparison()
         stored = self.store.query(
-            "SELECT f.source AS source, f.ext_id AS ext_id, f.payload AS payload, t.details AS details "
+            "SELECT f.source AS source, f.ext_id AS ext_id, f.payload AS payload, t.details AS details, "
+            "t.owner AS owner, t.amount_min AS amount_min, t.amount_max AS amount_max, "
+            "t.disposition AS disposition, t.kill_reason AS kill_reason "
             "FROM transactions t JOIN filings f ON f.id = t.filing_id "
             "WHERE t.source IN (?, ?) AND t.actor_id = ? AND t.ticker = ? AND t.tx_date = ? "
-            "AND t.tx_code = ? "
-            "AND t.owner IS ? AND t.amount_min IS ? AND t.amount_max IS ? "
-            "AND NOT (f.source = ? AND f.ext_id = ?) ORDER BY f.id, t.seq",
+            "AND t.tx_code = ? AND NOT (f.source = ? AND f.ext_id = ?) ORDER BY f.id, t.seq",
             (
                 SRC_HOUSE,
                 SRC_SENATE,
@@ -1189,24 +1522,81 @@ class CongressRadar(Bot):
                 ticker.upper(),
                 row.tx_date,
                 row.tx_type,
-                row.owner,
-                row.amount_min,
-                row.amount_max,
                 case.source,
                 case.ref.report_id,
             ),
         )
+        mine = {"owner": row.owner, "amount_min": row.amount_min, "amount_max": row.amount_max}
+
+        def differs(other: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
+            changed = {k: {"this_row": v, "on_file": other[k]} for k, v in mine.items() if other[k] != v}
+            return changed or None
+
+        def where(other: dict[str, Any]) -> str:
+            return f"{other['source']}:{other['ext_id']}"
+
         amended = case.ref.amendment > 0 or _is_amended_row(row)
-        for other in stored:
+        same = [other for other in stored if differs(other) is None]
+        for other in same:
             if amended or _stored_from_amendment(other):
-                return f"{other['source']}:{other['ext_id']}"
-        return None
+                return _Comparison(duplicate_of=where(other))
+        if amended:
+            kept = [other for other in stored if other["disposition"] == KEPT]
+            free = [other for other in kept if not self._restated_by_another_row(case, row, ticker, other)]
+            if free:
+                return _Comparison(duplicate_of=where(free[0]), differs=differs(free[0]))
+            if kept:
+                on_file = (
+                    f" (the kept row in {where(kept[0])} with the same ticker, date and type is restated "
+                    "exactly by another row of this report)"
+                )
+            elif stored:
+                on_file = f" (the row on file in {where(stored[0])} was not kept: {stored[0]['kill_reason']})"
+            else:
+                on_file = ""
+            return _Comparison(
+                history_why=(
+                    f"a row of an amendment that matches no kept row on file{on_file}: whether it is a new "
+                    "trade cannot be told, so it is kept as history and never alerted"
+                )
+            )
+        for other in stored:
+            if _stored_from_amendment(other):
+                return _Comparison(duplicate_of=where(other), differs=differs(other))
+        return _Comparison()
+
+    @staticmethod
+    def _restated_by_another_row(case: _Case, row: PtrRow, ticker: str, other: dict[str, Any]) -> bool:
+        """Whether a row of the report other than ``row`` says exactly what the row on file
+        ``other`` says: ticker (from the ticker column or printed in front of the name), date,
+        type, owner and range."""
+        for mine in case.rows:
+            if mine is row:
+                continue
+            symbol = clean_ticker(mine.ticker) or clean_ticker(mine.details.get("ticker_in_name"))
+            if (
+                symbol == ticker.upper()
+                and (mine.tx_date, mine.tx_type) == (row.tx_date, row.tx_type)
+                and (mine.owner, mine.amount_min, mine.amount_max)
+                == (other["owner"], other["amount_min"], other["amount_max"])
+            ):
+                return True
+        return False
 
     def _committee_match(self, case: _Case, issuer: _Issuer) -> dict[str, Any]:
         """The ``committee_match`` block of a row: the roster's answer for a legislator in office
-        on the filing date. When the issuer's sector is unknown the block says what is missing."""
+        on the filing date; for anyone else the same keys with nothing matched and the reason.
+        When the issuer's sector is unknown the block says what is missing."""
         if case.member is None or not case.sitting:
-            return {"level": None, "why": NOT_IN_OFFICE}
+            return {
+                "level": None,
+                "committee": None,
+                "committee_name": None,
+                "sector": SECTORS.get(issuer.sector or ""),
+                "why": NOT_IN_OFFICE,
+                "chair_or_ranking": False,
+                "title": None,
+            }
         block = dict(case.roster.committee_match(case.member, sector=issuer.sector, sic=issuer.sic))
         if issuer.sector is None:
             why = issuer.why or "the issuer's industry is unknown"
@@ -1233,19 +1623,26 @@ class CongressRadar(Bot):
             "lag_days": verdict.lag_days,
             "owner_raw": row.owner_raw,
         }
-        if verdict.fund_why:
-            details["fund_why"] = verdict.fund_why
-        if verdict.date_problem:
-            details["date_problem"] = verdict.date_problem
-        if verdict.duplicate_of:
-            details["duplicate_of"] = verdict.duplicate_of
+        for key, value in (
+            ("fund_why", verdict.fund_why),
+            ("date_problem", verdict.date_problem),
+            ("duplicate_of", verdict.duplicate_of),
+            ("differs", verdict.differs),
+            ("history_why", verdict.history_why),
+            ("option_kind", verdict.option_kind),
+            ("unreadable_why", verdict.unreadable_why),
+            ("ticker_from", verdict.ticker_from),
+            ("ticker_why", verdict.ticker_why),
+        ):
+            if value:
+                details[key] = value
         from_source = plain_values(row.details, skip=("filing_status",), lists=True)
         if from_source:
             details["source_details"] = from_source
         return Transaction(
             seq=seq,
             tx_code=row.tx_type or "unknown",
-            direction=direction_of(row.tx_type),
+            direction=verdict.direction,
             disposition=KEPT if verdict.reason is None else KILLED,
             kill_reason=verdict.reason,
             actor=case.actor,
@@ -1298,6 +1695,13 @@ class CongressRadar(Bot):
             # The House numbers no amendment: it prints "Amended" under the row. That word is
             # copied, and ``amendment`` (a number) is left out rather than invented.
             details["filing_status"] = row.details.get("filing_status")
+        for key, value in (
+            ("history_why", verdict.history_why),
+            ("option_kind", verdict.option_kind),
+            ("ticker_from", verdict.ticker_from),
+        ):
+            if value:
+                details[key] = value
         if verdict.ref_price is not None:
             details["ref_price"] = verdict.ref_price
         return Signal(
@@ -1305,16 +1709,18 @@ class CongressRadar(Bot):
             key=f"{case.source}:{case.ref.report_id}:{row_id}",
             bot=BOT_CONGRESS,
             subject=ticker,
-            subject_name=display_name(row.asset_name, ticker),
+            subject_name=display_name(
+                symbol_and_rest(row.asset_name, ticker) if verdict.ticker_from else row.asset_name, ticker
+            ),
             actor=member.name,
-            direction=direction_of(row.tx_type),
+            direction=verdict.direction,
             official_url=case.ref.url,
             actor_role=case.role,
             amount_min=row.amount_min,
             amount_max=row.amount_max,
             event_time=row.tx_date,
             published_at=stamp.published_at,
-            is_backfill=stamp.is_backfill,
+            is_backfill=stamp.is_backfill or verdict.history_why is not None,
             details=details,
         )
 
@@ -1351,7 +1757,8 @@ class CongressRadar(Bot):
     async def _issuer(self, run: _Run, ticker: str, *, spend: bool, live: bool) -> _Issuer:
         """Reference data for ``ticker``, asked for at most once per pass.
 
-        What costs nothing is always used: the store's entities (with the default resolver).
+        What costs nothing is always used: the store's entities (with the default resolver) and
+        the answers of the last :data:`ANSWER_MAX_AGE`.
         A lookup that may reach the network is made only with ``spend`` - for a stock or option
         row whose range reaches the minimum (a row to keep, or an amendment's repeat of a stored
         row) - and at most :data:`RESOLVER_BUDGET` times per pass, of which rows of history may
@@ -1368,11 +1775,21 @@ class CongressRadar(Bot):
         return issuer
 
     async def _look_up(self, run: _Run, ticker: str, *, spend: bool, live: bool) -> _Issuer:
+        """What the reference data says about ``ticker`` (see :meth:`_issuer`). An answer is
+        remembered for :data:`ANSWER_MAX_AGE` and costs nothing in later passes. A failure means
+        "unknown for now", never a failed report: a missing module or SEC contact for the rest of
+        the process, a refusal for the rest of the pass, anything else for this ticker in this
+        pass. Only an HTTP failure or the EDGAR client's own error is marked as worth asking again
+        (``retry``, see :func:`_for_now`): a broken answer or a defect of the resolver is not cured
+        by asking again minutes later, so the rows are judged without the answer."""
         stored: dict[str, Any] | None = None
         if self._resolver is None:
             stored = self.store.get_entity(ticker)
             if stored is not None and stored.get("sic"):
                 return _issuer_of(ticker, stored)
+        remembered = self._answers.get(ticker)
+        if remembered is not None and run.now - remembered[0] < ANSWER_MAX_AGE:
+            return remembered[1]
         known = _issuer_of(ticker, stored) if stored else _Issuer()
         if self._resolver is None and not self.settings.sec_contact_declared:
             return _unresolved(known, NO_SEC_CONTACT, final=True)
@@ -1384,19 +1801,20 @@ class CongressRadar(Bot):
             )
         if run.reference_down is not None:
             run.unanswered.add(ticker)
-            return _unresolved(known, run.reference_down, final=True)
+            return _unresolved(known, run.reference_down, final=True, retry=run.reference_retry)
         if run.lookups >= (RESOLVER_BUDGET if live else RESOLVER_BUDGET - LIVE_RESERVE):
             run.not_looked_up.add(ticker)
             return _unresolved(
                 known,
                 f"not looked up: the limit of {RESOLVER_BUDGET} reference lookups per run was reached",
                 final=False,
+                retry=True,
             )
         run.lookups += 1
         run.not_looked_up.discard(ticker)
         try:
             row = await (self._resolver or self._edgar_lookup)(ticker)
-        except _reference_errors() as exc:
+        except Exception as exc:
             why = (
                 f"the reference data could not answer during this run ({type(exc).__name__}): unknown for now"
             )
@@ -1408,10 +1826,14 @@ class CongressRadar(Bot):
                     "stays unknown for now",
                     run.reference_error,
                 )
-            if isinstance(exc, (ImportError, ConfigurationError, HostBlocked)):
-                run.reference_down = why  # nothing else will get through in this pass either
-            return _unresolved(known, why, final=True)
-        return _issuer_of(ticker, row)
+            lasting = isinstance(exc, (ImportError, ConfigurationError))
+            retry = not lasting and _for_now(exc)
+            if lasting or isinstance(exc, HostBlocked):
+                run.reference_down, run.reference_retry = why, retry  # nothing else gets through
+            return _unresolved(known, why, final=True, retry=retry)
+        issuer = _issuer_of(ticker, row)
+        self._answers[ticker] = (run.now, issuer)
+        return issuer
 
     async def _edgar_lookup(self, ticker: str) -> dict[str, Any] | None:
         """The network half of the default resolver: SEC's ticker file and the issuer's profile."""
@@ -1459,12 +1881,27 @@ class CongressRadar(Bot):
         }
 
 
-def _match_record(match: MemberMatch | None) -> dict[str, Any] | None:
+def _for_now(exc: Exception) -> bool:
+    """Whether a failure of the reference data is one that asking again later may cure: an HTTP
+    failure (a refusal or a cool-down included) or the EDGAR client's own error (SEC's ticker file
+    could not be read). A judgement: anything else is taken for a broken answer or a defect of
+    the resolver."""
+    if isinstance(exc, HTTPError):
+        return True
+    try:
+        from ..sources import edgar
+    except ImportError:
+        return False
+    error = getattr(edgar, "EdgarError", None)
+    return isinstance(error, type) and isinstance(exc, error)
+
+
+def _match_record(match: MemberMatch | None, roster_as_of: str | None = None) -> dict[str, Any] | None:
     """The ``match`` block of a filing's payload, copied from the roster's answer: its status and
     its own words, the names of the rules a match beyond plain equality rests on
-    (``MemberMatch.rules``), and ``provisional`` when the roster said its answer is not confirmed
+    (``MemberMatch.rules``), ``provisional`` when the roster said its answer is not confirmed
     yet (``MemberMatch.provisional``: listed as serving, but no published term covers the filing
-    date)."""
+    date), and when the snapshot that answered was last confirmed (``roster_as_of``)."""
     if match is None:
         return None
     record: dict[str, Any] = {"status": match.status, "how": match.how}
@@ -1472,7 +1909,15 @@ def _match_record(match: MemberMatch | None) -> dict[str, Any] | None:
         record["rules"] = list(match.rules)
     if match.provisional:
         record["provisional"] = True
+    if roster_as_of is not None:
+        record["roster_as_of"] = roster_as_of
     return record
+
+
+def _amends(ref: ReportRef, report: PtrReport) -> bool:
+    """Whether a fetched report amends another: the listing numbers it, or a row is marked
+    "Amended" (the House numbers no amendment)."""
+    return ref.amendment > 0 or any(_is_amended_row(row) for row in report.rows)
 
 
 def _says_amended(filing_status: object) -> bool:

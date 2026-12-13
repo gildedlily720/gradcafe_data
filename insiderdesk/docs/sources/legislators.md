@@ -576,6 +576,10 @@ recovery after it, no snapshot, a 304 with nothing stored, redirects (followed t
 `raw.githubusercontent.com`, refused elsewhere, a loop cut short) and files that cannot be used. The
 `live` test fetches the four files (one request per second) and checks their shapes only.
 
+`tests/test_congress_e2e.py` loads the same four files through `load_roster` (a replay at the data
+set's address) inside the whole CONGRESS RADAR chain, and checks the member, role, committee seats,
+leadership and `committee_match` of every kept row against a roster built straight from the files.
+
 No fixture, test or document contains a cookie, a token or an e-mail address (a test checks the
 fixtures).
 

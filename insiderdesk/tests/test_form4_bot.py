@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import traceback
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 
@@ -25,11 +27,14 @@ from insiderdesk.bots.brief import Brief
 from insiderdesk.bots.convergence import Convergence
 from insiderdesk.bots.form4 import (
     ATTEMPTS_KEY,
+    CONTEXT_KEY,
     DISCOVERY_KEY,
     F4_UNREADABLE,
     MAX_ATTEMPTS,
     MAX_CONTEXT_PER_ISSUER,
     MAX_FILINGS_PER_RUN,
+    MAX_NETWORK_ATTEMPTS,
+    NETWORK_GIVE_UP_DAYS,
     WAITING_KEY,
     Form4Watch,
 )
@@ -304,6 +309,39 @@ def test_at_most_400_filings_are_read_in_a_pass_and_the_rest_wait(settings, stor
     assert store.kv_get(WAITING_KEY) == [] and store.scalar("SELECT COUNT(*) FROM filings") == 450
 
 
+def test_an_amendment_newer_than_its_original_waits_for_it_when_the_pass_is_full(
+    settings, store, sec, monkeypatch
+):
+    monkeypatch.setattr("insiderdesk.bots.form4.MAX_FILINGS_PER_RUN", 1)  # one a pass: as with 401 new
+    amendment = listed("amendment_repeats_purchase", acc(30), "2026-12-10T22:00:00Z")
+    sec.add(CEO, amendment)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, amendment)
+    bot, _ = make_bot(settings, store)
+
+    run(bot.run_once())
+    assert sec.fetched() == [acc(10)]  # the original first, although the amendment is newer
+    assert [w["accession"] for w in store.kv_get(WAITING_KEY)] == [acc(30)]  # and not read as context
+    run(bot.run_once())
+    row = stored(store, acc(30))
+    assert (row["disposition"], row["kill_reason"]) == (KILLED, "f4_amendment_duplicate")
+    assert [s["key"] for s in store.signals()] == [acc(10)]
+
+
+def test_filings_that_keep_failing_with_server_errors_do_not_hold_back_the_others(settings, store, sec):
+    broken = [listed("gift", acc(n), f"2026-12-10T21:{50 - n}:00Z") for n in (1, 2, 3)]
+    sec.add(*broken, CEO)  # the purchase is the oldest of the four
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, *broken)
+    for filing in broken:
+        sec.file_answers[filing.accession] = httpx.Response(503, text="busy")
+    bot, _ = make_bot(settings, store)
+
+    run(bot.run_once())
+    assert sec.fetched() == [acc(1), acc(2), acc(3)]  # three server errors in a row end the reading
+    stats = run(bot.run_once())
+    assert sec.fetched()[3:] == [acc(10), acc(1), acc(2), acc(3)]  # what waits comes before the retries
+    assert stored(store, acc(10))["disposition"] == KEPT and stats.kept == 1
+
+
 def test_the_search_lists_the_filings_when_the_feed_is_garbage(settings, store, sec):
     sec.feed_answers[0] = httpx.Response(200, text="<html><body>Service Unavailable</body></html>")
     gift = listed("gift", acc(14), "2026-12-10T21:25:00Z")
@@ -463,8 +501,73 @@ def test_network_failures_do_not_count_as_attempts_and_three_in_a_row_end_the_pa
     sec.file_answers.clear()
     stats = run(bot.run_once())
     assert sec.feed_starts() == [0, 100, 0]  # placeholders and waiting filings end the paging
-    assert sec.fetched()[3:] == [acc(1), acc(2), acc(3), acc(4), acc(5)]
+    assert sec.fetched()[3:] == [acc(4), acc(5), acc(1), acc(2), acc(3)]  # waiting first, then retries
     assert (stats.scanned, stats.errors) == (5, 0) and store.kv_get(WAITING_KEY) == []
+
+
+def test_a_redirect_is_refused_and_is_the_hosts_failure_not_the_filings(settings, store, sec):
+    gift = listed("gift", acc(44), "2026-12-10T21:25:00Z")
+    sec.add(gift)
+    elsewhere = "https://collector.example.org/x.txt"
+    sec.file_answers[acc(44)] = httpx.Response(302, headers={"Location": elsewhere})
+    trap = sec.router.get(elsewhere).mock(return_value=httpx.Response(200, text="not a filing"))
+    bot, _ = make_bot(settings, store)
+    stats = run(bot.run_once())
+    row = stored(store, acc(44))
+    assert row["disposition"] == ERROR and "redirect" in row["payload"]["error"]
+    assert stats.errors == 1 and store.kv_get(ATTEMPTS_KEY) is None  # not one of the filing's attempts
+    assert not trap.called  # the contact never went to the other address
+
+
+def test_a_failing_filing_older_than_the_age_limit_is_a_history_placeholder(settings, store, sec):
+    old = listed("gift", acc(41), "2026-12-01T21:00:00Z")  # nine days before the pass
+    sec.add(old)
+    sec.file_answers[acc(41)] = httpx.Response(404, text="<html>Not Found</html>")
+    bot, _ = make_bot(settings, store)
+    stats = run(bot.run_once())
+    row = stored(store, acc(41))
+    assert (row["disposition"], row["is_backfill"]) == (ERROR, 1)
+    assert stats.errors == 0 and store.funnel()["errors"] == 0  # history stays out of the funnel
+    assert stats.note == "no new filings, 1 could not be read (asked for again next run)"
+
+
+def test_a_placeholder_that_ages_past_the_limit_while_failing_becomes_history(settings, store, sec):
+    gift = listed("gift", acc(45), "2026-12-10T21:25:00Z")
+    sec.add(gift)
+    sec.file_answers[acc(45)] = httpx.Response(404, text="<html>Not Found</html>")
+    bot, clock = make_bot(settings, store)
+    assert run(bot.run_once()).errors == 1
+    assert stored(store, acc(45))["is_backfill"] == 0 and store.funnel()["errors"] == 1
+
+    clock.set("2026-12-13T15:00:00Z")  # 65.5 hours after acceptance: past the 48-hour limit
+    stats = run(bot.run_once())
+    row = stored(store, acc(45))
+    assert (row["disposition"], row["is_backfill"]) == (ERROR, 1)
+    assert stats.errors == 0 and store.funnel()["errors"] == 0
+    assert store.kv_get(ATTEMPTS_KEY) == {acc(45): 2}
+
+
+def test_a_filing_that_fails_with_server_errors_for_a_week_is_stored_as_unreadable(settings, store, sec):
+    assert (MAX_NETWORK_ATTEMPTS, NETWORK_GIVE_UP_DAYS) == (10, 7)
+    old = listed("gift", acc(42), "2026-12-01T21:00:00Z")  # nine days old
+    recent = listed("gift", acc(43), "2026-12-10T21:00:00Z")
+    sec.add(old, recent)
+    for filing in (old, recent):
+        sec.file_answers[filing.accession] = httpx.Response(503, text="busy")
+    bot, _ = make_bot(settings, store)
+    for _ in range(MAX_NETWORK_ATTEMPTS - 1):
+        run(bot.run_once())
+    assert stored(store, acc(42))["disposition"] == ERROR
+
+    run(bot.run_once())
+    row = stored(store, acc(42))
+    assert (row["disposition"], row["kill_reason"], row["is_backfill"]) == (UNPARSED, F4_UNREADABLE, 1)
+    assert row["payload"]["attempts"] == MAX_NETWORK_ATTEMPTS
+    assert stored(store, acc(43))["disposition"] == ERROR  # younger than a week: still asked for
+    assert store.kv_get(ATTEMPTS_KEY) is None  # neither failure was the filing's own
+    fetched = len(sec.fetched())
+    run(bot.run_once())
+    assert sec.fetched()[fetched:] == [acc(43)]
 
 
 # --- history ------------------------------------------------------------------------------------------
@@ -511,6 +614,118 @@ def test_an_amendment_repeating_a_purchase_creates_no_second_signal(settings, st
     assert [s["key"] for s in store.signals()] == [acc(10)]
 
 
+def test_an_original_read_after_its_amendment_repeats_it_and_creates_no_second_signal(settings, store, sec):
+    amendment = listed("amendment_repeats_purchase", acc(30), "2026-12-10T22:00:00Z")
+    sec.add(CEO, amendment)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, amendment)
+    sec.file_answers[acc(10)] = httpx.Response(503, text="busy")  # the original fails once
+    bot, _ = make_bot(settings, store)
+    run(bot.run_once())
+    assert stored(store, acc(10))["disposition"] == ERROR
+    first = stored(store, acc(30))
+    assert (first["disposition"], first["is_backfill"]) == (KEPT, 0)  # its original is not on file yet
+
+    del sec.file_answers[acc(10)]
+    run(bot.run_once())
+    row = stored(store, acc(10))
+    assert (row["disposition"], row["kill_reason"]) == (KILLED, "f4_amendment_duplicate")
+    assert [s["key"] for s in store.signals()] == [acc(30)]
+
+
+def test_an_amendment_filed_by_one_of_several_joint_filers_repeats_their_purchase(settings, store, sec):
+    joint = listed("joint_filers_entities", acc(6), "2026-12-10T21:00:00Z")  # led by the first of three
+    xml = re.sub(r"\s*<reportingOwner>.*?</reportingOwner>", "", joint.xml, count=2, flags=re.S)
+    xml = xml.replace("<documentType>4</documentType>", "<documentType>4/A</documentType>").replace(
+        "</periodOfReport>",
+        "</periodOfReport>\n  <dateOfOriginalSubmission>2026-12-10</dateOfOriginalSubmission>",
+    )
+    amendment = Listed(acc(31), xml, utc("2026-12-10T22:00:00Z"), "4/A")
+    assert amendment.facts.owners == joint.facts.owners[2:]  # the third filer alone
+    sec.add(joint, amendment)
+    sec.issuers[joint.facts.issuer_cik] = issuer_doc(joint, amendment)
+    bot, _ = make_bot(settings, store)
+    run(bot.run_once())
+    row = stored(store, acc(31))
+    assert (row["disposition"], row["kill_reason"]) == (KILLED, "f4_amendment_duplicate")
+    assert [s["key"] for s in store.signals()] == [acc(6)]
+
+
+def test_an_amendment_of_an_original_filed_before_the_age_limit_is_history(settings, store, sec):
+    xml = (
+        ownership_xml("amendment_repeats_purchase")
+        .replace("2026-12-09", "2026-11-18")  # the purchase and the period
+        .replace("<dateOfOriginalSubmission>2026-12-10<", "<dateOfOriginalSubmission>2026-11-19<")
+    )
+    late = Listed(acc(32), xml, utc("2026-12-10T22:00:00Z"), "4/A")  # accepted today, original not on file
+    sec.add(late)
+    sec.issuers[EXRB[0]] = exrb_doc(late)
+    bot, _ = make_bot(settings, store)
+    stats = run(bot.run_once())
+    row = stored(store, acc(32))
+    assert (row["disposition"], row["is_backfill"]) == (KEPT, 1)
+    (signal,) = store.signals()
+    assert signal["is_backfill"] == 1 and signal["details"]["amends"] is None
+    assert (stats.scanned, stats.note) == (0, "no new filings, 1 older filing stored as history")
+
+
+def test_an_amendment_names_its_original_when_the_original_is_on_file(settings, store, sec):
+    settings.form4_min_usd = 100_000.0  # the purchase the amendment adds: 4,000 sh at $25.80 = $103,200
+    sec.add(CEO)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO)
+    bot, _ = make_bot(settings, store)
+    run(bot.run_once())
+
+    adds = listed("amendment_adds_purchase", acc(33), "2026-12-10T22:10:00Z")
+    sec.add(adds)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, adds)
+    run(bot.run_once())
+    signal = next(s for s in store.signals() if s["key"] == acc(33))
+    assert signal["details"]["amends"] == acc(10)  # filed 2026-12-10 by the same owner
+    assert (signal["quantity"], signal["amount_usd"]) == (4_000.0, 103_200.0)  # the repeated row is not
+
+
+# --- issuers without a trading symbol -------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("tickers", "reason", "subject"),
+    [
+        (("EXHC",), "f4_below_threshold", "EXHC"),  # EDGAR lists one: judged as usual
+        ((), "f4_not_open_market", None),  # EDGAR lists none: no market to buy it on
+        (None, "f4_not_open_market", None),  # EDGAR has no such filer (404)
+    ],
+)
+def test_a_purchase_in_an_issuer_without_a_symbol_is_judged_with_the_tickers_edgar_lists(
+    settings, store, sec, tickers, reason, subject
+):
+    no_symbol = listed("ticker_none", acc(34), "2026-12-10T21:40:00Z")  # 10,000 sh at $12.00
+    f = no_symbol.facts
+    assert f.symbol is None
+    sec.add(no_symbol)
+    if tickers is not None:
+        sec.issuers[f.issuer_cik] = submissions_doc(
+            f.issuer_cik, f.issuer_name, (no_symbol,), tickers=tickers
+        )
+    bot, _ = make_bot(settings, store)
+    run(bot.run_once())
+    row = stored(store, acc(34))
+    assert (row["disposition"], row["kill_reason"], row["subject"]) == (KILLED, reason, subject)
+    assert sec.issuers_asked()[0] == f.issuer_cik
+
+
+def test_a_failed_ticker_lookup_leaves_the_filing_to_be_read_again(settings, store, sec):
+    no_symbol = listed("ticker_none", acc(34), "2026-12-10T21:40:00Z")
+    f = no_symbol.facts
+    sec.add(no_symbol)
+    sec.issuers[f.issuer_cik] = submissions_doc(f.issuer_cik, f.issuer_name, (no_symbol,), tickers=("EXHC",))
+    sec.issuer_answers[f.issuer_cik] = httpx.Response(503, text="busy")
+    bot, _ = make_bot(settings, store)
+    run(bot.run_once())
+    assert stored(store, acc(34))["disposition"] == ERROR and store.kv_get(ATTEMPTS_KEY) is None
+
+    del sec.issuer_answers[f.issuer_cik]
+    run(bot.run_once())
+    assert stored(store, acc(34))["kill_reason"] == "f4_below_threshold"
+
+
 # --- cluster context ----------------------------------------------------------------------------------
 def test_a_purchase_loads_the_issuers_recent_filings_and_convergence_sees_the_cluster(settings, store, sec):
     grant = listed("grant_and_tax_withholding", acc(21), "2026-12-09T15:00:00Z")
@@ -522,11 +737,10 @@ def test_a_purchase_loads_the_issuers_recent_filings_and_convergence_sees_the_cl
 
     stats = run(bot.run_once())
     assert sec.issuers_asked() == [EXRB[0]]
-    assert sec.fetched() == [acc(10), acc(20), acc(21)]  # the feed's filing, then context newest first
-    assert (
-        stats.note
-        == "3 new filings: 1 purchase kept, 2 killed (below threshold 1, grants 1), 2 context filings loaded"
-    )
+    assert sec.fetched() == [acc(10), acc(20), acc(21)]  # the feed's filing, then the issuer's newest first
+    # accepted within the alert age, the two filings of the issuer's list are news, not context
+    assert stats.note == "3 new filings: 1 purchase kept, 2 killed (below threshold 1, grants 1)"
+    assert [stored(store, acc(n))["is_backfill"] for n in (20, 21)] == [0, 0]
     assert stored(store, acc(20))["kill_reason"] == "f4_below_threshold"
     assert store.find_filing(SRC_FORM4, acc(22)) is None
 
@@ -542,19 +756,35 @@ def test_a_purchase_loads_the_issuers_recent_filings_and_convergence_sees_the_cl
 def test_context_filings_load_no_context_of_their_own(settings, store, sec):
     # A Form 4 Example Robotics filed as the reporting owner of another issuer is in its own list.
     xml = ownership_xml("purchase_below_threshold").replace("0000999103", EXRB[0])
-    as_owner = Listed(acc(23), xml, utc("2026-12-09T16:00:00Z"))
+    xml = xml.replace("2026-12-10", "2026-12-07")  # three days old: context, not news
+    as_owner = Listed(acc(23), xml, utc("2026-12-07T16:00:00Z"))
     sec.add(CEO)
     sec.add(as_owner, feed=False)
     sec.issuers[EXRB[0]] = exrb_doc(CEO, as_owner)
     bot, _ = make_bot(settings, store)
     run(bot.run_once())
-    assert stored(store, acc(23))["kill_reason"] == "f4_below_threshold"  # a genuine purchase of EXEP
+    row = stored(store, acc(23))
+    assert (row["kill_reason"], row["is_backfill"]) == ("f4_below_threshold", 1)  # a genuine purchase of EXEP
     assert sec.issuers_asked() == [EXRB[0]]
 
 
-def test_at_most_60_context_filings_are_loaded_per_issuer(settings, store, sec):
+def test_a_fresh_filing_found_in_an_issuers_list_loads_the_context_of_its_own_issuer(settings, store, sec):
+    xml = ownership_xml("purchase_below_threshold").replace("0000999103", EXRB[0])
+    as_owner = Listed(acc(23), xml, utc("2026-12-10T19:00:00Z"))  # news: read like a listed filing
+    sec.add(CEO)
+    sec.add(as_owner, feed=False)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, as_owner)
+    sec.issuers["0000999003"] = issuer_doc(as_owner)
+    bot, _ = make_bot(settings, store)
+    stats = run(bot.run_once())
+    assert stored(store, acc(23))["is_backfill"] == 0 and stats.scanned == 2
+    assert sec.issuers_asked() == [EXRB[0], "0000999003"]
+
+
+@pytest.mark.parametrize("hours_old", [31.5, 54.0])
+def test_at_most_60_context_filings_are_loaded_per_issuer(settings, store, sec, hours_old):
     assert MAX_CONTEXT_PER_ISSUER == 60
-    first, gift = utc("2026-12-09T15:00:00Z"), ownership_xml("gift")
+    first, gift = utc(THURSDAY) - timedelta(hours=hours_old), ownership_xml("gift")
     context = [Listed(acc(100 + i), gift, first - timedelta(minutes=i)) for i in range(65)]  # newest first
     sec.add(CEO)
     sec.add(*context, feed=False)
@@ -562,10 +792,88 @@ def test_at_most_60_context_filings_are_loaded_per_issuer(settings, store, sec):
     bot, _ = make_bot(settings, store)
     stats = run(bot.run_once())
     assert sec.fetched() == [acc(10)] + [f.accession for f in context[:60]]
-    assert stats.note == (
-        "61 new filings: 1 purchase kept, 60 killed (gifts 60), 60 context filings loaded, "
-        "5 context filings not loaded (at most 60 per issuer and pass)"
+    if hours_old < 48:  # news: the rest waits for the next pass, like any listed filing
+        assert stats.note == (
+            "61 new filings: 1 purchase kept, 60 killed (gifts 60), 5 more waiting for the next run"
+        )
+        assert [w["accession"] for w in store.kv_get(WAITING_KEY)] == [f.accession for f in context[60:]]
+    else:  # context: the rest is read when the issuer is loaded again
+        assert stats.note == (
+            "1 new filing: 1 purchase kept, 60 context filings loaded, "
+            "5 context filings not loaded (at most 60 per issuer and pass)"
+        )
+        run(bot.run_once())
+        assert sec.fetched()[61:] == [f.accession for f in context[60:]]
+
+
+def test_issuer_context_that_failed_to_load_is_loaded_in_a_later_pass(settings, store, sec):
+    sec.add(CEO)
+    sec.add(DIRECTOR, feed=False)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, DIRECTOR)
+    sec.issuer_answers[EXRB[0]] = httpx.Response(503, text="busy")
+    bot, _ = make_bot(settings, store)
+    first = run(bot.run_once())
+    assert first.note.startswith(
+        "1 new filing: 1 purchase kept; issuer context for CIK 0000999001 not loaded ("
     )
+    assert store.find_filing(SRC_FORM4, acc(20)) is None
+
+    del sec.issuer_answers[EXRB[0]]
+    second = run(bot.run_once())
+    assert second.note == "1 new filing: 0 purchases kept, 1 killed (below threshold 1)"
+    assert stored(store, acc(20))["is_backfill"] == 0
+    run(bot.run_once())
+    assert sec.issuers_asked() == [EXRB[0], EXRB[0]]  # nothing is due once it was loaded
+
+    run(Convergence(bot.ctx).run_once())
+    (signal,) = store.signals()
+    assert (signal["score"], signal["status"]) == (88, SIG_PASSED)
+
+
+def test_a_refusal_while_loading_context_is_finished_in_a_later_pass(settings, store, sec):
+    older = Listed(acc(25), DIRECTOR.xml, utc("2026-12-08T21:00:00Z"))  # 49.5 hours old: context
+    sec.add(CEO)
+    sec.add(older, feed=False)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, older)
+    sec.file_answers[acc(25)] = httpx.Response(403, text="slow down")
+    bot, _ = make_bot(settings, store)
+    with pytest.raises(HostBlocked):
+        run(bot.run_once())
+    assert store.find_filing(SRC_FORM4, acc(25)) is None and store.kv_get(WAITING_KEY) == []
+    assert list(store.kv_get(CONTEXT_KEY)) == [EXRB[0]]
+
+    del sec.file_answers[acc(25)]
+    later, _ = make_bot(settings, store)  # a new client: the refusal paused the first one
+    stats = run(later.run_once())
+    row = stored(store, acc(25))
+    assert (row["kill_reason"], row["is_backfill"]) == ("f4_below_threshold", 1)
+    assert stats.note == "no new filings, 1 context filing loaded"
+    assert store.kv_get(CONTEXT_KEY) == {}
+
+
+def test_a_fresh_filing_found_in_the_issuers_list_is_news_and_waits_after_a_refusal(settings, store, sec):
+    sec.add(CEO)
+    sec.add(DIRECTOR, feed=False)  # accepted 24 hours before the pass: news, not context
+    sec.issuers[EXRB[0]] = exrb_doc(CEO, DIRECTOR)
+    sec.file_answers[acc(20)] = httpx.Response(403, text="slow down")
+    bot, _ = make_bot(settings, store)
+    with pytest.raises(HostBlocked):
+        run(bot.run_once())
+    assert [w["accession"] for w in store.kv_get(WAITING_KEY)] == [acc(20)]
+
+    del sec.file_answers[acc(20)]
+    later, _ = make_bot(settings, store)
+    stats = run(later.run_once())
+    assert stats.note == "1 new filing: 0 purchases kept, 1 killed (below threshold 1)"
+    assert stored(store, acc(20))["is_backfill"] == 0
+
+
+def test_an_issuer_edgar_does_not_know_is_not_asked_for_again(settings, store, sec):
+    sec.add(CEO)  # no submissions document: data.sec.gov answers 404
+    bot, _ = make_bot(settings, store)
+    run(bot.run_once())
+    run(bot.run_once())
+    assert sec.issuers_asked() == [EXRB[0]] and store.kv_get(CONTEXT_KEY) is None
 
 
 def test_a_failed_issuer_lookup_is_noted_and_the_pass_goes_on(settings, store, sec):
@@ -598,6 +906,37 @@ def test_a_later_co_buyer_flags_the_earlier_signal_for_re_scoring(settings, stor
     rescored = store.get_signal(first["id"])
     assert (rescored["score"], rescored["status"], rescored["rescore"]) == (88, SIG_PASSED, 0)
     assert any(c["code"] == "cluster" for c in rescored["score_detail"]["components"])
+
+
+# --- links ----------------------------------------------------------------------------------------------
+def test_a_listing_whose_link_leaves_the_filing_folder_gets_the_built_address(settings, store, sec):
+    gone = listed("gift", acc(45), "2026-12-10T21:30:00Z")
+    sec.add(CEO, gone, feed=False)
+    sec.issuers[EXRB[0]] = exrb_doc(CEO)
+    sec.file_answers[acc(45)] = httpx.Response(404, text="<html>Not Found</html>")
+    waiting = []
+    for filing in (CEO, gone):
+        (owner_cik, owner), f = filing.facts.owners[0], filing.facts
+        waiting.append(
+            {
+                "accession": filing.accession,
+                "form": "4",
+                "accepted_at": filing.accepted.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "filed_date": filing.filed,
+                "ciks": [owner_cik, f.issuer_cik],
+                "names": [owner, f.issuer_name],
+                "index_url": "https://collector.example.org/login",  # kept by an earlier version
+                "xml_name": None,
+            }
+        )
+    store.kv_set(WAITING_KEY, waiting)
+    bot, _ = make_bot(settings, store)
+    run(bot.run_once())
+    (signal,) = store.signals()
+    assert (
+        signal["official_url"] == stored(store, acc(10))["url"] == index_url(CEO.facts.owners[0][0], acc(10))
+    )
+    assert stored(store, acc(45))["url"] == index_url(gone.facts.owners[0][0], acc(45))
 
 
 # --- end to end ---------------------------------------------------------------------------------------
@@ -736,3 +1075,49 @@ def test_the_contact_is_never_logged_or_stored(settings, store, sec, caplog):
     )
     assert contact not in dump and "example.org" not in dump
     assert contact not in json.dumps(bot.describe()) and contact not in bot.enabled()[1]
+
+
+def test_a_contact_echoed_by_a_server_is_never_stored_logged_or_noted(settings, store, sec, caplog):
+    caplog.set_level(logging.DEBUG)
+    contact = settings.sec_user_agent
+    echo = f"Service unavailable. Your client: {contact}"
+    gift = listed("gift", acc(14), "2026-12-10T21:25:00Z")
+    sec.feed_answers[0] = httpx.Response(503, text=echo)  # the feed fails: EFTS lists instead
+    sec.add(CEO, gift, feed=False)
+    sec.search = [gift, CEO]
+    sec.file_answers[acc(14)] = httpx.Response(503, text=echo)
+    sec.issuer_answers[EXRB[0]] = httpx.Response(500, text=echo)
+    bot, _ = make_bot(settings, store)
+    stats = run(bot.run_once())
+    assert (stats.kept, stats.errors) == (1, 1)
+    assert "feed could not be read" in stats.note and "context for CIK 0000999001 not loaded" in stats.note
+    sec.feed_answers[0] = httpx.Response(500, text=echo)
+    *_, feed = run(bot.doctor())
+    assert feed.ok is False
+    dump = json.dumps(
+        [store.query(f"SELECT * FROM {table}") for table in ("kv", "filings", "transactions", "signals")],
+        default=str,
+    )
+    for text in (caplog.text, stats.note, feed.detail, dump):
+        assert contact not in text and "Test Operator" not in text and "example.org" not in text
+
+
+def test_errors_raised_out_of_a_pass_carry_no_echoed_contact(settings, store, sec):
+    contact = settings.sec_user_agent
+    echo = f"upstream error for {contact}"
+    sec.feed_answers[0] = httpx.Response(503, text=echo)
+    sec.search_answers[0] = httpx.Response(503, text=echo)
+    bot, _ = make_bot(settings, store)
+    with pytest.raises(EdgarError, match="EDGAR full-text search failed too") as failed:
+        run(bot.run_once())
+
+    sec.feed_answers[0] = httpx.Response(403, text=echo)
+    refused_bot, _ = make_bot(settings, store)
+    with pytest.raises(HostBlocked) as refused:
+        run(refused_bot.run_once())
+    assert refused.value.status == 403 and refused.value.retry_in > 0
+    assert "example.org" not in refused.value.body
+    for error in (failed.value, refused.value):
+        printed = "".join(traceback.format_exception(error))  # what the engine logs and stores
+        assert contact not in printed and "example.org" not in printed
+        assert error.__cause__ is None and error.__suppress_context__  # no server text chained on

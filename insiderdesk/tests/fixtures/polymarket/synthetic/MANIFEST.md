@@ -2,8 +2,7 @@
 
 These files are not raw captures. Each one was made on 2026-12-13 for `tests/test_polymarket.py`,
 for a case that no raw capture in the parent folder shows: from a raw capture there, or (the two
-Gamma files and the resolutions file) from a live response captured the same day with the project
-User-Agent. Every change to a source is listed below; everything else is copied value for value,
+Gamma files) from a live response captured the same day with the project User-Agent. Every change to a source is listed below; everything else is copied value for value,
 numbers with their served text. Profile fields (`name`, `pseudonym`, `bio`, `profile_image`,
 `profile_image_optimized`) are empty strings in every file whose rows have them. No file holds a
 cookie, a token or a contact address.
@@ -65,7 +64,7 @@ Trimmed from the live answer to
 `closed`, `acceptingOrders`, `liquidity`, `volume`, `negRisk`, `version`, `closedTime`,
 `resolutionStatus`, `clobTokenIds`, `outcomes` (where served) and, of its event, `slug`,
 `seriesSlug` and the `slug`, `seriesType`, `recurrence` of each series. Values are unchanged. The
-full response can be promoted to a raw fixture by the main session. As served, the 15-minute
+full response is the raw fixture `../gamma_markets_keyset_recurring_live.json`. As served, the 15-minute
 market has no `volume` field (it had not traded yet) and the closed 5-minute market has
 `liquidity` `"0"`.
 
@@ -80,17 +79,6 @@ disagree give no recurrence at all. No served market had two series.
 `clob_book_binary_yes.json` with its `asks` array emptied (`[]`); everything else, including the
 74 bid levels, is unchanged. An empty side must give `None` for that side (spec 9); no raw book
 capture has an empty side.
-
-## resolutions_v2_resolved_synthetic.json
-
-A verbatim copy of the live answer to
-`GET https://data-api.polymarket.com/v2/resolutions?condition=<3 ids>` (200,
-2026-12-13T09:56:58Z, sent with the project User-Agent), not changed in any byte. It is here
-because `dataapi_resolutions_by_condition.json` has no resolved native V2 condition: its first row
-is the BTC 5-minute up/down market of 09:45-09:50 UTC, `resolved` with `payouts`
-`[1000000, 0]` and a `reporter` field the spec does not list; the others are an `active` row and a
-`posed` row whose `last_update_timestamp` is epoch seconds as a string. It can be promoted to a raw
-fixture by the main session.
 
 ## resolutions_two_rows_one_condition_synthetic.json
 

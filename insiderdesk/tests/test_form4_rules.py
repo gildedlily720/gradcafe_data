@@ -83,6 +83,7 @@ def row(
     title: str = "Common Stock",
     notes: tuple[str, ...] = (),
     holding_notes: tuple[str, ...] = (),
+    swap: bool = False,
 ) -> Form4Row:
     """One transaction row; by default an open-market purchase worth $250,000. ``notes`` are
     footnotes on the transaction side, ``holding_notes`` on the amount-owned / ownership columns."""
@@ -94,7 +95,7 @@ def row(
         deemed_execution_date=None,
         form_type="4",
         code=code,
-        equity_swap=False,
+        equity_swap=swap,
         timeliness="",
         shares=shares,
         price=price,
@@ -257,6 +258,14 @@ PLAN_STATEMENTS = [
     # the linking word nearest the rule decides, and the last buy-or-sell word before it
     "Pursuant to instructions given by the reporting person, the shares were purchased under a Rule 10b5-1 plan.",
     "The reporting person sold shares in October and purchased these shares pursuant to a Rule 10b5-1 plan.",
+    # "non-" and "without" negate only what directly follows them
+    "The shares were purchased pursuant to a non-discretionary Rule 10b5-1 trading plan.",
+    "The purchase was effected automatically, without any action by the reporting person, pursuant to a Rule "
+    "10b5-1 trading plan.",
+    # abbreviations do not end the sentence, and "via" links like "through"
+    "Pursuant to a Rule 10b5-1 trading plan adopted on Nov. 3, 2026, the broker purchased these shares.",
+    "Under a Rule 10b5-1 plan entered into by Messrs. Doe and Roe, the shares were purchased.",
+    "Shares bought via 10b5-1 plan.",
 ]
 PLAN_MENTIONS = [
     "This purchase was not made pursuant to a Rule 10b5-1 trading plan.",
@@ -287,6 +296,11 @@ PLAN_MENTIONS = [
     "The purchase was made under a trading plan independent of Rule 10b5-1.",
     "The reporting person adopted a Rule 10b5-1 purchase plan on March 1, 2026.",  # names the plan only
     "Under the reporting person's Rule 10b5-1 plan, no shares were purchased.",
+    # plan trades reported somewhere else
+    "Mr. Doe's 10b5-1 plan purchases are reported on a separate Form 4.",
+    "Transactions under the reporting person's Rule 10b5-1 plan are reported separately.",
+    "Purchases under the reporting person's 10b5-1 plan, if any, are reported on separate Forms 4.",
+    "Mr. Doe's spouse made trades under a Rule 10b5-1 plan, which are not reported herein.",
     # about sales
     "The shares were sold pursuant to a Rule 10b5-1 plan.",
     "The shares were disposed of pursuant to a Rule 10b5-1 plan.",
@@ -399,6 +413,36 @@ def test_remarks_stating_a_plan_kill_every_purchase() -> None:
     assert reasons(ev) == ["f4_plan_10b5_1", "f4_plan_10b5_1"]
 
 
+@pytest.mark.parametrize(
+    "remarks",
+    [
+        "Mr. Doe's 10b5-1 plan purchases are reported on a separate Form 4.",
+        "Transactions under the reporting person's Rule 10b5-1 plan are reported separately.",
+        "Purchases under the reporting person's 10b5-1 plan, if any, are reported on separate Forms 4.",
+        "Mr. Doe's spouse made trades under a Rule 10b5-1 plan, which are not reported herein.",
+    ],
+)
+def test_remarks_saying_plan_trades_are_reported_elsewhere_only_flag(remarks: str) -> None:
+    ev = judge(doc(row(), remarks=remarks))
+    assert reasons(ev) == [None]
+    assert flags(ev) == ["plan_hint"]
+
+
+def test_checked_box_meant_for_a_sale_spares_a_purchase_that_denies_the_plan() -> None:
+    notes = {
+        "F1": "The sale was effected pursuant to a Rule 10b5-1 trading plan adopted on June 1, 2026.",
+        "F2": "This purchase was not made pursuant to a Rule 10b5-1 trading plan.",
+    }
+    sale = row("S", acquired="D", shares=5_000.0, price=30.0, notes=("F1",))
+    ev = judge(doc(sale, row(notes=("F2",)), notes=notes, box=True))
+    assert reasons(ev) == ["f4_sale", None]
+    assert flags(ev) == ["plan_hint"]  # doubtful, so flagged
+    # without the denial, or without another row that names the plan, the box still kills
+    assert reasons(judge(doc(sale, row(), notes=notes, box=True))) == ["f4_sale", "f4_plan_10b5_1"]
+    lone = doc(row("S", acquired="D", shares=5_000.0, price=30.0), row(notes=("F2",)), notes=notes, box=True)
+    assert reasons(judge(lone)) == ["f4_sale", "f4_plan_10b5_1"]
+
+
 def test_remarks_about_sales_under_a_plan_only_flag_the_purchase() -> None:
     remarks = "The sales reported on this Form 4 were effected pursuant to a Rule 10b5-1 trading plan."
     ev = judge(doc(row("S", acquired="D"), row(), remarks=remarks))
@@ -495,6 +539,21 @@ VENUE_STATEMENTS = [
     # the action word nearest the linking word decides
     "The shares purchased in 2025 were sold, and the reporting person acquired these shares in a private "
     "placement.",
+    # "non-" negates only the word it is joined to
+    "Purchased in a non-brokered private placement.",
+    "The reporting person, a non-U.S. person, purchased the shares in the Issuer's Regulation S offering.",
+    "Purchased under the Issuer's Non-Employee Director Stock Purchase Plan.",
+    # an open market named only to be denied or set aside
+    "The shares were not acquired by the reporting person on the open market; they were purchased from the "
+    "Issuer in a private placement.",
+    "Unlike the reporting person's prior open market purchases, these shares were purchased in the Issuer's "
+    "registered direct offering.",
+    # a bare PIPE, quoted or not
+    "Shares purchased in the PIPE.",
+    "Shares purchased in a 'PIPE' financing.",
+    "Shares purchased in the \u201cPIPE\u201d transaction.",
+    # "approx." does not end the sentence
+    "The shares were purchased at approx. the offering price in the Issuer's registered direct offering.",
 ]
 VENUE_MENTIONS = [
     "Following the issuer's public offering in March, the reporting person purchased these shares.",
@@ -541,6 +600,11 @@ VENUE_MENTIONS = [
     "The reporting person also holds shares acquired in other offerings by the Issuer.",
     "The reporting person purchased these shares before this offering.",  # "is" inside "this" is no link
     "The shares were purchased in the IPO price stabilization period.",
+    # the venue belongs to a clause that describes something else
+    "Shares purchased after the expiration of the lock-up agreement entered into in connection with the IPO.",
+    "Shares purchased in a brokerage transaction at a price below the price paid in the Issuer's IPO.",
+    "The reporting person purchased these shares through a brokerage firm that also acted as an underwriter "
+    "in the Issuer's offering.",
     # too far from the purchase to be tied to it
     "These shares were purchased on December 9, 2026 at the prices reported in Column 4 by the reporting "
     "person's spouse for an account held in the name of the Doe Family Trust established in 2019 for the "
@@ -649,10 +713,46 @@ def test_open_market_in_the_remarks_blocks_the_kill() -> None:
         ("The purchase was not an open market purchase.", False),
         ("Acquired in a private placement.", False),
         ("", False),
+        ("None of these shares were acquired in open market transactions.", False),
+        ("The reporting person has not sold any shares in the open market.", False),
+        # about sales, or about earlier purchases set aside by "unlike"
+        ("The reporting person sold shares in the open market in 2025.", False),
+        (
+            "The reporting person has agreed not to sell any shares in the open market until the lock-up period "
+            "expires.",
+            False,
+        ),
+        (
+            "The reporting person is not permitted to sell shares in the open market until June 30, 2027.",
+            False,
+        ),
+        (
+            "Unlike the reporting person's prior open market purchases, these shares were purchased in the "
+            "Issuer's registered direct offering.",
+            False,
+        ),
+        ("The reporting person previously purchased shares in the open market.", False),
+        # still said: a clause of its own, or a purchase word after the phrase
+        ("The reporting person, who is a director, purchased the shares in the open market.", True),
+        ("All transactions reported on this Form 4 were effected in the open market.", True),
     ],
 )
 def test_negated_or_absent_open_market(text: str, expected: bool) -> None:
     assert says_open_market(text) is expected
+
+
+@pytest.mark.parametrize(
+    "remarks",
+    [
+        "The reporting person has agreed not to sell any shares in the open market until the lock-up period "
+        "expires.",
+        "The reporting person is not permitted to sell shares in the open market until June 30, 2027.",
+    ],
+)
+def test_remarks_about_not_selling_in_the_open_market_do_not_rescue_a_placement(remarks: str) -> None:
+    ev = judge(noted("Purchased from the Issuer in a private placement at $8.00 per share.", remarks=remarks))
+    assert reasons(ev) == ["f4_not_open_market"]
+    assert ev.signal is None and not ev.has_valid_purchase
 
 
 def test_negated_open_market_does_not_block_the_kill() -> None:
@@ -829,13 +929,14 @@ def test_amendment_seen_before_its_original_is_kept() -> None:
     assert reasons(ev) == [None]
     assert ev.signal is not None
     assert ev.signal.details["form_type"] == "4/A"
-    assert ev.signal.details["amends"] == "2026-12-10"
+    assert ev.signal.details["amends"] is None  # the original is not on file
     assert ev.purchase_signatures == [("0000999101", "2026-12-09", 10_000, 25.5)]
 
 
 def test_amendment_adding_a_purchase_keeps_only_the_new_row() -> None:
     known = frozenset(judge(load("ceo_single_purchase.xml")).purchase_signatures)
-    ev = judge(load("amendment_adds_purchase.xml"), ctx(form_type="4/A", known_purchases=known))
+    context = ctx(form_type="4/A", known_purchases=known, amends="0000999001-26-000040")
+    ev = judge(load("amendment_adds_purchase.xml"), context)
     assert reasons(ev) == ["f4_amendment_duplicate", None]
     assert ev.filing.disposition == KEPT
     signal = ev.signal
@@ -848,7 +949,7 @@ def test_amendment_adding_a_purchase_keeps_only_the_new_row() -> None:
         "2026-12-10",
         "2026-12-10",
     )
-    assert details["amends"] == "2026-12-10"
+    assert details["amends"] == "0000999001-26-000040"  # the accession of the original
     assert details["shares_after"] == 114_000.0
     assert details["holding_increase_pct"] == pytest.approx(4_000 / 110_000 * 100)
     assert ev.purchase_signatures == [("0000999101", "2026-12-10", 4_000, 25.8)]
@@ -900,12 +1001,27 @@ def test_sub_cent_price_correction_is_not_a_duplicate() -> None:
 
 
 def test_amends_key_exists_only_for_amendments() -> None:
-    plain = judge(doc(row())).signal
-    amended = judge(doc(row(), document_type="4/A", original="2026-12-01")).signal
-    undated = judge(doc(row(), document_type="4/A")).signal
+    plain = judge(doc(row()), ctx(amends="0000999001-26-000040")).signal
+    amended = judge(
+        doc(row(), document_type="4/A", original="2026-12-01"),
+        ctx(form_type="4/A", amends="0000999001-26-000040"),
+    ).signal
+    unknown = judge(doc(row(), document_type="4/A", original="2026-12-01")).signal
     assert plain is not None and "amends" not in plain.details
-    assert amended is not None and amended.details["amends"] == "2026-12-01"
-    assert undated is not None and undated.details["amends"] is None
+    assert amended is not None and amended.details["amends"] == "0000999001-26-000040"
+    # the date of the original submission is not an accession: unknown stays None
+    assert unknown is not None and unknown.details["amends"] is None
+
+
+def test_original_whose_amendment_was_stored_first_is_a_duplicate() -> None:
+    # The amendment came first (the original failed or was queued) and already carries the purchase.
+    amended = frozenset({(CEO.cik, "2026-12-09", 10_000, 25.0)})
+    ev = judge(doc(row(), row(shares=4_000.0, date="2026-12-10")), ctx(amended_purchases=amended))
+    assert reasons(ev) == ["f4_amendment_duplicate", None]
+    assert ev.filing.disposition == KEPT and ev.signal is not None and ev.signal.amount_usd == 100_000.0
+    # a 4/A is checked against stored purchases, not against other amendments
+    again = judge(doc(row(), document_type="4/A"), ctx(form_type="4/A", amended_purchases=amended))
+    assert reasons(again) == [None]
 
 
 # --- rule h: the dollar threshold -------------------------------------------------------------------
@@ -986,14 +1102,32 @@ def test_priority_list_is_the_documented_one() -> None:
 @pytest.mark.parametrize("first", range(len(PRIORITY)))
 def test_killed_filing_with_a_purchase_reports_the_reason_that_explains_it(first: int) -> None:
     present = PRIORITY[first:]
-    # lowest priority first, and enough grant rows that counting would name the grants
-    rows = [ROW_FOR_REASON[reason] for reason in reversed(present)] + [row("A")] * 8
+    # lowest priority first, and one grant row: every reason is as common as the grant, so the tie is
+    # broken by what explains the purchase
+    rows = [ROW_FOR_REASON[reason] for reason in reversed(present)] + [row("A")]
     # only the footnotes a row refers to: one that no row refers to would be read like the remarks
     notes = {note_id: PRIORITY_NOTES[note_id] for r in rows for note_id in r.footnote_ids}
     known = frozenset({(CEO.cik, "2026-12-09", 777, 11.0)})
     ev = judge(doc(*rows, notes=notes, document_type="4/A"), ctx(form_type="4/A", known_purchases=known))
-    assert reasons(ev) == [*reversed(present), *["f4_grant_award"] * 8]
+    assert reasons(ev) == [*reversed(present), "f4_grant_award"]
     assert (ev.filing.disposition, ev.filing.kill_reason) == (KILLED, present[0])
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        # docs/ARCHITECTURE.md rule 3: the reason shared by most rows names the filing
+        (
+            (row(price=None), row("S", acquired="D"), row("S", acquired="D"), row("S", acquired="D")),
+            "f4_sale",
+        ),
+        ((row(acquired="D"), *[row("A")] * 4), "f4_grant_award"),
+        ((row(price=None), row(price=None), row("S", acquired="D")), "f4_no_price"),
+    ],
+)
+def test_most_common_reason_names_a_killed_filing_even_with_a_purchase(rows, expected: str) -> None:
+    ev = judge(doc(*rows))
+    assert (ev.filing.disposition, ev.filing.kill_reason) == (KILLED, expected)
 
 
 @pytest.mark.parametrize(
@@ -1168,6 +1302,8 @@ def test_signal_matches_the_insider_buy_contract() -> None:
             "footnote_flags": [],
             "sic": "3569",
             "sector": "industrials",
+            "security_titles": ["Common Stock"],
+            "equity_swap": False,
         },
     )
 
@@ -1204,14 +1340,45 @@ def test_event_time_is_the_latest_kept_date_whatever_the_row_order() -> None:
     )
 
 
+@pytest.mark.parametrize("tickers", [None, ()])
+def test_purchase_in_an_issuer_without_a_trading_symbol_is_not_an_open_market_buy(tickers) -> None:
+    # No symbol in the document and none listed by EDGAR: there is no public market to buy in.
+    ev = judge(load("ticker_none.xml"), ctx(issuer_tickers=tickers))
+    assert reasons(ev) == ["f4_not_open_market"]
+    assert (ev.filing.disposition, ev.filing.kill_reason) == (KILLED, "f4_not_open_market")
+    assert ev.signal is None and not ev.has_valid_purchase and ev.purchase_signatures == []
+    assert ev.filing.subject is None and ev.filing.transactions[0].ticker is None
+
+
 def test_issuer_without_a_symbol_is_tracked_by_cik() -> None:
-    ev = judge(load("ticker_none.xml"))
+    # A footnote that says open market keeps the purchase, flagged as doubtful.
+    ev = judge(noted("Purchased in the open market.", symbol=None), ctx(issuer_tickers=()))
+    assert reasons(ev) == [None]
+    assert flags(ev) == ["offering_hint"]
     assert ev.filing.subject is None
     assert ev.filing.transactions[0].ticker is None
     assert ev.signal is not None
-    assert ev.signal.subject == "CIK0000999008"
-    assert ev.signal.subject_name == "Example Holdings Co"
-    assert ev.signal.details["issuer_cik"] == "0000999008"
+    assert ev.signal.subject == "CIK0000999001"
+    assert ev.signal.subject_name == "Example Robotics Inc"
+    assert ev.signal.details["issuer_cik"] == "0000999001"
+
+
+def test_symbol_missing_from_the_document_but_listed_by_edgar() -> None:
+    ev = judge(load("ticker_none.xml"), ctx(issuer_tickers=("EXHC",)))
+    assert reasons(ev) == [None]
+    assert flags(ev) == []
+    assert ev.signal is not None
+    # the one ticker EDGAR lists is the issuer's trading symbol
+    assert (ev.filing.subject, ev.filing.transactions[0].ticker, ev.signal.subject) == (
+        "EXHC",
+        "EXHC",
+        "EXHC",
+    )
+    # with several listed tickers the document does not say which one was bought
+    several = judge(load("ticker_none.xml"), ctx(issuer_tickers=("EXHC", "EXHCP")))
+    assert reasons(several) == [None]
+    assert several.signal is not None and several.signal.subject == "CIK0000999008"
+    assert several.filing.subject is None
 
 
 def test_best_ranked_owner_leads_the_rows_and_the_signal() -> None:
@@ -1340,8 +1507,8 @@ def holding(shares: float | None, *, table: str = TABLE_NON_DERIVATIVE, ownershi
     )
 
 
-def stake(document: Form4Doc) -> tuple[float | None, float | None, bool]:
-    signal = judge(document).signal
+def stake(document: Form4Doc, context: Form4Context | None = None) -> tuple[float | None, float | None, bool]:
+    signal = judge(document, context).signal
     assert signal is not None
     details = signal.details
     return details["shares_after"], details["holding_increase_pct"], details["new_position"]
@@ -1421,7 +1588,7 @@ def test_rows_of_another_ownership_line_or_table_do_not_decide_how_the_balance_i
 
 def test_first_shares_are_a_new_position() -> None:
     assert stake(doc(row(shares=4_000.0, after=4_000.0))) == (4_000.0, None, True)
-    assert stake(load("ticker_none.xml")) == (10_000.0, None, True)
+    assert stake(load("ticker_none.xml"), ctx(issuer_tickers=("EXHC",))) == (10_000.0, None, True)
 
 
 @pytest.mark.parametrize(
@@ -1449,7 +1616,11 @@ def test_shares_left_on_another_transaction_line_rule_out_a_new_position() -> No
 
 
 def test_inconsistent_balance_gives_no_percentage() -> None:
-    assert stake(doc(row(shares=4_000.0, after=3_000.0))) == (3_000.0, None, True)
+    # Fewer shares owned afterwards than were bought: the balance cannot be read, so nothing is claimed.
+    assert stake(doc(row(shares=4_000.0, after=3_000.0))) == (3_000.0, None, False)
+    assert stake(doc(row(shares=10_000.0, after=5_000.0))) == (5_000.0, None, False)
+    assert stake(doc(row(shares=10_000.0, after=0.0))) == (0.0, None, False)
+    assert stake(doc(row(shares=3_000.0, price=50.0, after=2_000.0))) == (2_000.0, None, False)
 
 
 def test_missing_amount_owned_means_unknown() -> None:
@@ -1518,10 +1689,11 @@ def test_indirect_trust_fixture() -> None:
         ("2026-12-24", "2026-12-30", 3, True),
         ("2026-12-31", "2027-01-05", 2, False),  # New Year's Day 2027 is a Friday
         ("2026-12-31", "2027-01-06", 3, True),
-        ("2026-12-10", "2026-12-09", 0, False),  # filed "before" the trade: nothing to count
+        ("2026-12-10", "2026-12-10", 0, False),  # filed on the trade day
+        ("2026-12-10", "2026-12-09", None, None),  # filed "before" the trade: the dates contradict
     ],
 )
-def test_business_days_to_file(traded: str, filed: str, days: int, late: bool) -> None:
+def test_business_days_to_file(traded: str, filed: str, days: int | None, late: bool | None) -> None:
     signal = judge(doc(row(date=traded)), ctx(filed_date=filed, accepted_at=None)).signal
     assert signal is not None
     assert (signal.details["business_days_to_file"], signal.details["late"]) == (days, late)
@@ -1630,6 +1802,37 @@ def test_flags_are_sorted_unique_and_shared_by_filing_and_signal() -> None:
     assert ev.signal is not None and ev.signal.details["footnote_flags"] == flags(ev)
 
 
+def test_security_titles_and_equity_swaps_of_kept_rows_are_carried() -> None:
+    ev = judge(doc(row(title="Series A Preferred Stock"), row(date="2026-12-10", swap=True)))
+    assert ev.signal is not None
+    assert ev.signal.details["security_titles"] == ["Common Stock", "Series A Preferred Stock"]
+    assert ev.signal.details["equity_swap"] is True
+    plain = judge(doc(row())).signal
+    assert plain is not None
+    assert (plain.details["security_titles"], plain.details["equity_swap"]) == (["Common Stock"], False)
+
+
+def test_rows_sharing_a_long_footnote_are_read_once(monkeypatch) -> None:
+    # Joint filers attach the same footnote to every row; reading it again for each row made a
+    # 20-row filing take seconds.
+    footnote = "The reporting person purchased the shares in the offering " * 300
+    calls: list[int] = []
+    sentences = form4_rules._sentences
+
+    def counted(text: str) -> list[str]:
+        calls.append(len(text))
+        return sentences(text)
+
+    monkeypatch.setattr(form4_rules, "_sentences", counted)
+    work = []
+    for rows in (1, 20):
+        calls.clear()
+        document = doc(*[row(notes=("F1",)) for _ in range(rows)], notes={"F1": footnote})
+        assert reasons(judge(document)) == ["f4_not_open_market"] * rows
+        work.append(sum(calls))
+    assert work[0] == work[1]
+
+
 def test_clean_purchase_has_no_flags() -> None:
     ev = judge(load("ceo_single_purchase.xml"))
     assert flags(ev) == []
@@ -1727,11 +1930,13 @@ def test_scoring_sees_cautions_entities_and_new_positions(store, settings) -> No
     )
     assert component(fund, "entity_owner") is not None
     stored, fresh = scored(
-        judge(load("ticker_none.xml"), ctx(accession="0000999008-26-000001")), store, settings
+        judge(load("ticker_none.xml"), ctx(accession="0000999008-26-000001", issuer_tickers=("EXHC",))),
+        store,
+        settings,
     )
     assert component(fresh, "conviction").reason == "first reported holding: a new position"
     brief = briefing.build_brief({**stored, "score": fresh.total, "score_detail": fresh.to_dict()})
-    assert "**INSIDER BUY · CIK0000999008**" in brief and "new position" in brief
+    assert "**INSIDER BUY · EXHC**" in brief and "new position" in brief
 
 
 def test_cluster_evidence_counts_small_buyers_but_not_plan_purchases(store, settings) -> None:

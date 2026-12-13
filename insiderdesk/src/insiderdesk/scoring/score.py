@@ -60,14 +60,22 @@ def _tier_max(tiers: list[dict[str, Any]], value: float) -> dict[str, Any] | Non
     return None
 
 
+# Components that say the signal's claim no longer holds. Any one of them holds the total at 0 and
+# fails the signal whatever the threshold or the other components (Score.vetoed): their -100 alone
+# would leave a very strong cluster (up to 112 points before the cap) above a low threshold.
+VETO_CODES = frozenset({"dissolved", "contradicted_on_chain"})
+
+
 def _finish(components: list[ScoreComponent], rubric: Rubric) -> Score:
     components = [c for c in components if c.points != 0 or c.code == "base"]
     total = sum(c.points for c in components)
+    vetoed = any(c.code in VETO_CODES for c in components)
     return Score(
-        total=float(max(0.0, min(100.0, round(total, 1)))),
+        total=0.0 if vetoed else float(max(0.0, min(100.0, round(total, 1)))),
         components=components,
         threshold=rubric.threshold,
         rubric_version=rubric.version,
+        vetoed=vetoed,
     )
 
 

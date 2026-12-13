@@ -7,12 +7,12 @@ kill rules (`evaluate`) and `parse_submission` against these files.
 
 Every file in this folder was taken on 2026-12-13 from a public GitHub repository that keeps it as
 test data, and is kept byte for byte as downloaded (size and SHA-256 below). Each one is believed to
-be a verbatim copy of a document EDGAR published: the complete submission files carry EDGAR's own
-SGML header (accession number, acceptance stamp, filer blocks) around the ownership XML, and the
-bare XML files are complete `ownershipDocument`s with issuer and owner CIKs, signatures and
-footnotes. Two files are containers, kept whole as their repositories keep them: a gzip-compressed
-XML file, and a VCR cassette (YAML) in which another project's test suite recorded two EDGAR
-responses. The tests take the document out of them.
+be a copy of a document EDGAR published, verbatim except where the notes below say otherwise: the
+complete submission files carry EDGAR's own SGML header (accession number, acceptance stamp, filer
+blocks) around the ownership XML, and the bare XML files are complete `ownershipDocument`s with
+issuer and owner CIKs, signatures and footnotes. Two files are containers, kept whole as their
+repositories keep them: a gzip-compressed XML file, and a VCR cassette (YAML) in which another
+project's test suite recorded two EDGAR responses. The tests take the document out of them.
 
 **None of these files was fetched from sec.gov by this project, and none has been compared with
 EDGAR yet.** `www.sec.gov` refuses automated clients that do not declare a contact in their
@@ -102,7 +102,40 @@ unusual cases.
   S); an open-market purchase by an officer or director without the 10b5-1 box (the two purchases
   by insiders, case 1, both have it ticked) and one above 250,000 dollars by an officer or
   director; schema `X0407`; codes J, K, X, V, W, I, U and D; timeliness `L`; an equity swap; a
-  blank symbol (`NONE` is covered); XML namespaces; numbers with thousands separators.
+  blank symbol (`NONE` is covered); XML namespaces; numbers with thousands separators. Nor, found
+  by the second reading below: any open-market purchase that the default threshold keeps (the
+  only purchase above it is the trust's subscription); a code P line reported as disposed, with
+  price 0, or with its price only in a footnote; a footnote stating an offering, placement or plan
+  purchase on a code P line; a 4/A repeating a purchase; several owners with different boxes; a
+  deemed execution date, an amount owned given as a value, a derivative holding line, a line on
+  Form 5 (`transactionFormType` 5), a date with a time-zone suffix; the 10b5-1 box missing from an
+  X0508 or X0609 document (only the two X0306 files lack it).
+- **A second, independent reading (2026-12-13).** Every document was read again with a separate
+  regular-expression script that does not import insiderdesk, and every value the first reading
+  had put in the test was derived again (2,593 values), sizes and hashes included: all agree. The
+  signatures, added to the test since, were read the same way. One judgement differs:
+  the purchase in `form4lens/0001193125-26-476417.txt` is a subscription for shares that have no
+  market (symbol `NONE`, file number 000-56723, 585,480.0937 shares at 25.62 dollars making
+  15,000,000.00 dollars), so a reader expects `f4_not_open_market`; the code keeps it, and the
+  test marks its two verdict cases `xfail(strict=True)`. Doubts that only EDGAR can settle:
+  - `edgartools/form4.snow.xml` is not byte for byte what EDGAR published: it has no XML
+    declaration, and its footnotes are hard-wrapped near 120 columns with continuation
+    indentation, as an editor leaves them. Its figures agree with each other (the five sales add
+    up to the 200,000 shares exercised, the balances run down line by line, every price lies in
+    its footnote's range); the option line's `A` for an exercise and its `200000.0` underlying
+    shares cannot be checked.
+  - `edgartools/0001562180-25-000280.nc`: after one line feed, all 211 lines end in a bare carriage
+    return. EDGAR's feed archives are not known to be written that way; the storage of the
+    repository is the likelier source. The content is coherent (film number 25519649, filed
+    2025-01-08 for 2025-01-06).
+  - `edgartools/374WaterForm4.xml`: the option line's 757,756 owned afterwards (the units line's
+    number) against 757,576 granted reads like a slip of the filer; that EDGAR shows the same is
+    not known.
+  - `form4lens/0001183010-26-000071.txt` carries a second signature, for a trust that is not one of
+    its reporting owners: unusual, not a sign of editing.
+  - The twelve form4lens files are coherent inside (CIKs, names, dates, share arithmetic, the
+    X0609 elements, Workiva file names whose Unix times fall 3 and 4 seconds before the acceptance
+    stamps) but come from a young repository, on a branch that is not pinned.
 - **Seen but not kept:**
   - `dgunning/edgartools` `tests/cassettes/test_current_filings_get_accession_number_not_found.yaml`
     at the same commit: real recordings of EDGAR's "latest filings" Atom feed (2025-12-12),

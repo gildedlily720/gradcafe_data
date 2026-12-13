@@ -191,7 +191,9 @@ def sample_signals() -> list[Signal]:
                 "closed": False,
             },
             "price_now": {"best_bid": 0.42, "best_ask": 0.43, "mid": 0.425, "at": iso(last)},
-            "onchain_verified": False,
+            # Never checked: these sample fills are made up. (WHALE TRACKER writes false only onto a
+            # signal it had already emitted, when the chain later contradicts it.)
+            "onchain_verified": None,
             "tx_hashes": [w["tx_hash"] for w in wallets],
         },
     )

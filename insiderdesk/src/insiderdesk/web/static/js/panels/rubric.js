@@ -3,7 +3,7 @@
 // has no words for is still listed, under its own name, with its value.
 
 import { byId, fill, h, setText } from "../dom.js";
-import { duration, humanize, int, isNum, isText, outcomePrice, points, usd } from "../format.js";
+import { DASH, humanize, int, interval, isNum, isText, outcomePrice, points, usd } from "../format.js";
 
 const KINDS = [
   ["insider_buy", "Insider buy", "FORM 4 WATCH"],
@@ -52,8 +52,7 @@ const KILL_GROUPS = [
   ["", "CONVERGENCE"],
 ];
 
-export function render(data, ctx) {
-  ctx.rubric = data;
+export function render(data) {
   const threshold = isNum(data.threshold) ? Math.round(data.threshold) : null;
   setText(byId("rubric-meta"), [isText(data.version) ? `version ${data.version}` : "", threshold !== null ? `threshold ${threshold}` : ""].filter(Boolean).join(" · "));
   const cool = isNum(data.alert_cooldown_hours) ? int(data.alert_cooldown_hours) : null;
@@ -152,7 +151,7 @@ function describe(kind, name, value, add) {
       return Object.entries(value).forEach(([k, pts]) => add("Wallet rank", words[k] || humanize(k), pts));
     }
     if (name === "price_room" && value && typeof value === "object") return priceRoom(value, add);
-    if (name === "tight" && value && isNum(value.points)) return add("Tight timing", `the cluster formed within ${duration(value.within_seconds)}`, value.points);
+    if (name === "tight" && value && isNum(value.points)) return add("Tight timing", `the cluster formed within ${interval(value.within_seconds)}`, value.points);
     if (name === "every_wallet_meaningful" && value && isNum(value.points)) {
       return add("Every wallet meaningful", `each wallet bought at least ${usd(value.min_usd)}`, value.points);
     }
@@ -176,11 +175,13 @@ function priceRoom(value, add) {
   if (v.long_shot && isNum(v.long_shot.points)) add("Price room", `entry below ${outcomePrice(v.long_shot.below)}: a long shot`, v.long_shot.points);
 }
 
+/** A rubric setting as text: a missing value is a dash, never "null". */
 function plainValue(value) {
-  if (value === null || value === undefined) return "—";
+  if (value === null || value === undefined || value === "") return DASH;
+  if (typeof value === "number") return Number.isFinite(value) ? String(value) : DASH;
   if (typeof value !== "object") return String(value);
   return Object.entries(value)
-    .map(([k, v]) => `${humanize(k).toLowerCase()} ${v !== null && typeof v === "object" ? "(see scoring.yaml)" : String(v)}`)
+    .map(([k, v]) => `${humanize(k).toLowerCase()} ${v !== null && typeof v === "object" ? "(see scoring.yaml)" : plainValue(v)}`)
     .join("; ");
 }
 
@@ -212,7 +213,3 @@ function killReasons(reasons) {
   );
 }
 
-export function failed(message) {
-  setText(byId("rubric-meta"), "could not be loaded");
-  fill(byId("rubric-body"), h("p", { class: "notice is-attn" }, `The rubric could not be loaded: ${message}`));
-}

@@ -354,15 +354,30 @@ How the parser reads it:
 | accession | `<id>` | the link, then the summary (pattern `NNNNNNNNNN-NN-NNNNNN`), then the 18-digit folder in the link |
 | form | `<category term>` | the title prefix before ` - ` |
 | filer CIK and name | the title, `<name> (<cik>) (<role>)` | the CIK in the link's `/data/<cik>/` |
-| `accepted_at` | `<updated>`, which carries its own UTC offset | `None` |
+| `accepted_at` | `<updated>`, which carries its own UTC offset | `None`, also for a time written without a zone |
 | `filed_date` | `Filed:` in the summary | `None` |
-| `index_url` | the first link seen for the accession | `None` |
+| `index_url` | the first link of the accession that points into its own archive folder (`checked_link`) | built on the first filer when links were given and none passed; `None` when the entry has no link |
 
 Entries of one accession are **merged** into one `FeedEntry` whose `ciks` and `names` list every
 filer seen, in feed order. The result keeps the feed's order, which is expected to be newest
 first. Only forms `4` and `4/A` are kept: `type=4` is believed to match by prefix. A Form 4 entry
 whose accession cannot be found is skipped and logged; if no entry at all can be read the parser
 raises, and a feed without entries is an empty list.
+
+Three rules guard against a feed that is not what it should be. They are judgment, not observation:
+
+- **Links are checked, not copied.** `checked_link(link, accession)` accepts only
+  `https://www.sec.gov/Archives/edgar/data/<cik>/<accession without dashes>/` and at most one file
+  name below it. Another host, plain `http`, another filing's folder, a query, a fragment or a `..`
+  segment is refused, and the address is built with `index_url` instead. The link becomes the
+  `official_url` of a signal, the one link the desk shows for a filing, so it must lead to the
+  filing.
+- **A time without a zone is not guessed.** An `<updated>` value without `Z` or an offset leaves
+  `accepted_at` empty (the parser logs how many entries of the page did that); the bot then takes
+  the time from the submission header (section 4).
+- **Digits are ASCII.** Every pattern the client reads numbers with (accessions, CIKs, dates, times,
+  SIC codes) matches `0-9` only, so full-width or Arabic-Indic digits never pass for a CIK or a
+  date, here or in any other format of this client.
 
 **Cadence and limits.** None of this is verified (section 9). The listing is expected to cover
 recent filings only, so it is a way to *follow* EDGAR, not to look back. The client asks for 100
@@ -481,9 +496,9 @@ Published format: one JSON object whose values are
 | Field | Atom feed (A) | EFTS (D) | Submissions list (E) |
 |---|---|---|---|
 | `accession`, `form`, `filed_date` | yes | yes | yes |
-| `accepted_at` (UTC) | yes, from `<updated>` | **no** | yes, verified UTC |
+| `accepted_at` (UTC) | yes, from `<updated>` when it carries a zone | **no** | yes, verified UTC |
 | `ciks`, `names` | every filer seen, feed order | every filer, issuer last (observed) | only the entity whose list it is |
-| `index_url` | the feed's link | built on the last CIK | built on the list's CIK |
+| `index_url` | the feed's link when it passes `checked_link`, else built on the first CIK | built on the last CIK | built on the list's CIK |
 | `xml_name` | no | yes | yes |
 
 No endpoint says which filer is the issuer. `Submission.issuer_cik` does.
@@ -563,10 +578,25 @@ Consequences in the client:
 | Unknown filing (404), unknown CIK (404) | `EdgarError` with `.url` and `.status == 404`; the host is not penalised |
 | A body that is not what the endpoint should return (an HTML notice instead of a feed, EFTS's error object, a submission without header or XML, a document about another CIK or accession) | `EdgarError` with `.url` |
 | A value that cannot name anything (a CIK that is not a number, a malformed accession, an EFTS offset outside the window, a reversed date range) | `EdgarError`, without a request |
+| A redirect (`3xx`) from any endpoint | `EdgarError` with `.status` set to the `3xx` and `.url` the address asked for; the `Location` is never requested |
 | One unreadable record among readable ones | skipped, with a warning on the `insiderdesk.sources.edgar` logger |
 | A list in which no record can be read | `EdgarError`: the format has probably changed |
 
 `EdgarError` is a `RuntimeError`, not an `HTTPError`; `HostBlocked` is an `HTTPError`.
+
+**Redirects are not followed.** `Http` follows redirects unless told otherwise, and every request
+to a `sec.gov` host carries the operator's contact in its `User-Agent`. A `Location` header could
+send that contact to any host, so every request of this client is made with
+`follow_redirects=False`. None of the five endpoints is expected to redirect; one that does is
+reported, not obeyed.
+
+**Server text is cleaned of the contact.** A server may echo the `User-Agent` back in an error
+body. `redact_contact(text, contact)` replaces the declared contact, its name part and their
+URL-encoded spellings with `[contact]` (without regard to case; pieces shorter than four characters
+are left alone), and any other e-mail address, also one written with `%40`, with `[address]`. The
+client applies it to EFTS's echoed error message, which it cuts to 300 characters. `HTTPError`'s
+own message comes from `Http`, which cleans it only of remembered secrets, so FORM 4 WATCH rebuilds
+the text from `.status`, `.url` and `.body` and cleans it before using it (6.1).
 
 ## 6. Suggested use by FORM 4 WATCH
 
@@ -586,6 +616,51 @@ An entry from EFTS or from a submissions list is identified by its accession exa
 from the feed, so the three can be de-duplicated against each other. Only the feed and the
 submissions list give the acceptance time; a filing first seen through EFTS gets it from its
 submission header.
+
+### 6.1 What FORM 4 WATCH does with it
+
+The bot is `src/insiderdesk/bots/form4.py`; its module docstring gives the full account. The
+decisions that rest on this client's behaviour:
+
+- **Reading order.** Filings never tried (listed now, or waiting from an earlier pass) come before
+  the ERROR placeholders that are read again. Each group is ordered newest first, with originals
+  before amendments, and the order is fixed before the limit of 400 filings a pass cuts. So an
+  amendment never takes its original's place in a full pass, and placeholders that keep failing
+  never hold back the filings behind them.
+- **Failures of the host.** A network failure, a `5xx` that outlasts the retries or a refused
+  redirect is the host's failure, not the filing's. It does not use up one of the filing's five
+  attempts, and three in a row end the reading for the pass. A filing accepted more than 7 days ago
+  that has failed this way 10 times is stored as unreadable (`f4_unreadable`): by then it could
+  only be history.
+- **History placeholders.** The placeholder of a filing that is history (accepted before the alert
+  age limit) or context is stored with `is_backfill`. So is a live placeholder that ages past the
+  limit while it keeps failing. Either way it stays out of the funnel's errors.
+- **Issuers without a trading symbol.** When a filing gives no `issuerTradingSymbol` and has a
+  purchase row, the bot asks `issuer_profile` (cached for 30 days) for the tickers EDGAR lists for
+  the issuer and gives them to the rules. A single ticker becomes the subject. No ticker means no
+  market to buy on: the purchase is killed as `f4_not_open_market`, unless the footnotes say it was
+  bought in the open market, in which case it is kept and flagged. A 404 counts as no ticker; any
+  other failure leaves the filing to be read again.
+- **Amendments, both ways.** A 4/A is checked against the issuer's stored purchases, and an original
+  against the purchases of the issuer's stored 4/As. Both checks run under the CIK of every
+  reporting owner of the stored filing, since one joint filer may amend alone. A repeat is
+  `f4_amendment_duplicate` and makes no second signal. A 4/A names its original in
+  `details.amends` when exactly one stored Form 4 of the issuer, filed by one of its owners, has
+  the filing date the 4/A gives in `dateOfOriginalSubmission`. That date is the Eastern date of
+  acceptance (section 1.3). In every other case `amends` stays empty. A 4/A whose original date is
+  older than the alert age limit, with a day's slack, is history.
+- **News or context in an issuer's list.** After a genuine purchase the bot reads the issuer's list
+  (E), once per pass. A filing in it accepted within the alert age limit is news: it is read like a
+  listed filing, counted in the funnel, able to alert, and left waiting when the pass ends first.
+  Older filings are context (`is_backfill`), at most 60 per issuer and pass, news first.
+- **Context is finished later.** An issuer stays due under `form4:context` for
+  `FORM4_CLUSTER_DAYS` when its list failed or its filings were not all read (the limit, a refusal,
+  three failures of the host). Later passes load it again. A 404 for the issuer ends this.
+- **Links.** The bot stores a listing's link only when it passes `checked_link`, and the built index
+  address otherwise. This also covers listings remembered by an earlier version of the bot.
+- **The contact.** Every error text is cleaned with `redact_contact` before it is stored, logged,
+  put in the run note or raised. `HostBlocked` is raised again with a cleaned body and no chained
+  exception.
 
 ## 7. Fixtures
 
@@ -647,10 +722,10 @@ Everything on `www.sec.gov`:
    was fetched by this project. That `<ACCEPTANCE-DATETIME>` is Eastern wall-clock time rests on
    the published format and one real pair of documents from 2022; that the file is served under
    every filer's folder, on the published layout and one real recording. How a missing file
-   answers is unknown: a 404 is what the client expects; an HTML page with status 200, reached
-   directly or through a redirect (which `Http` follows), would raise `EdgarError` ("not a
-   complete submission text file"); a 403 would be taken by `Http` for a refusal and pause every
-   `sec.gov` host for 11 minutes.
+   answers is unknown: a 404 is what the client expects; an HTML page with status 200 would raise
+   `EdgarError` ("not a complete submission text file"); a redirect is not followed and raises
+   `EdgarError` with its status (section 5), which the bot counts as a failure of the host; a 403
+   would be taken by `Http` for a refusal and pause every `sec.gov` host for 11 minutes.
 3. `company_tickers.json`: its shape, the spelling of share-class tickers, its size and how often
    SEC regenerates it.
 4. Whether `www.sec.gov` sends cache validators to this client (the client sends no conditional

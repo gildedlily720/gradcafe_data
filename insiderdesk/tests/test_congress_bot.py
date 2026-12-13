@@ -187,7 +187,15 @@ ARMED_MATCH = {
     "chair_or_ranking": True,
     "title": "Chair",
 }
-NOT_IN_OFFICE = {"level": None, "why": "not in office any more: no committee seats"}
+NOT_IN_OFFICE = {  # a filer out of office: the contract's keys, nothing matched, and the reason (ACME)
+    "level": None,
+    "committee": None,
+    "committee_name": None,
+    "sector": "defense and aerospace",
+    "why": "not in office any more: no committee seats",
+    "chair_or_ranking": False,
+    "title": None,
+}
 NO_ASSIGNMENTS = "Committee assignments for the 119th Congress are not published yet."  # the roster's words
 
 
@@ -635,7 +643,12 @@ def test_a_purchase_by_a_sitting_member_becomes_one_signal_shaped_as_the_contrac
     assert stats.note == "House: 1 new report, 1 kept; Senate: off (agreement not accepted)"
     assert d.bot.ctx.wake.is_set()  # CONVERGENCE is woken at once
     assert d.house.asked_since == [date(2026, 10, 26)]  # CONGRESS_BACKFILL_DAYS (45) before today
-    assert store.kv_get("congress:house_ptr:listed") == {"at": T0, "ids": ["20039001"], "since": "2026-10-26"}
+    assert store.kv_get("congress:house_ptr:listed") == {
+        "at": T0,
+        "ids": ["20039001"],
+        "since": "2026-10-26",
+        "waiting": {},
+    }
 
     filing = d.filing("20039001")
     assert {k: v for k, v in filing.items() if k not in ("id", "observed_at", "payload")} == {
@@ -663,6 +676,7 @@ def test_a_purchase_by_a_sitting_member_becomes_one_signal_shaped_as_the_contrac
         "match": {
             "status": MATCH_SITTING,
             "how": "the name Hon. Dana Whitfield belongs to W000901, in office on 2026-12-09",
+            "roster_as_of": "2026-12-10T12:00:00Z",  # the snapshot that answered
         },
         "warnings": ["row 1: the owner cell is blank"],
         "amendment": 0,
@@ -896,20 +910,29 @@ ROW_RULES = [
     ("exchange", {"tx": TX_EXCHANGE}, "ptr_exchange"),
     ("government security", TREASURY, "ptr_non_equity_asset"),
     ("corporate bond with a ticker", {"asset": ASSET_OTHER, "raw": "CS"}, "ptr_non_equity_asset"),
-    ("fund by its type", {"asset": ASSET_OTHER, "raw": "EF", "ticker": "SPDX"}, "ptr_fund_or_etf"),
+    ("fund's type: not a stock or option", {"asset": ASSET_OTHER, "raw": "EF", "ticker": "SPDX"}, "ptr_non_equity_asset"),
     ("fund by its name", {"name": "Short Term Corporate Bond ETF", "ticker": "STCB"}, "ptr_fund_or_etf"),
     ("no ticker", {"ticker": None}, "ptr_no_ticker"),
     ("placeholder ticker", {"ticker": "--"}, "ptr_no_ticker"),
     (
-        "ticker hinted in the name only",
-        {"ticker": None, "details": {"ticker_in_name": "ACME"}},
+        "symbol in the name the reference data does not know",
+        {"ticker": None, "name": "ZZQX - Zeta Quarry Corp", "details": {"ticker_in_name": "ZZQX"}},
+        "ptr_no_ticker",
+    ),
+    (
+        "symbol in the name registered to another company",
+        {"ticker": None, "name": "ACME - Apex Mining Corp", "details": {"ticker_in_name": "ACME"}},
         "ptr_no_ticker",
     ),
     ("below the minimum", BELOW, "ptr_below_min_amount"),
     # two rules at once: the earlier one decides
     ("unreadable before exchange", {"tx": TX_EXCHANGE, "low": None, "high": None}, "ptr_unreadable_row"),
     ("exchange before non-equity", {**TREASURY, "tx": TX_EXCHANGE}, "ptr_exchange"),
-    ("fund instead of non-equity", {"asset": ASSET_OTHER, "raw": "MF", "ticker": None}, "ptr_fund_or_etf"),
+    (
+        "non-equity before fund",
+        {"asset": ASSET_OTHER, "raw": "EF", "name": "Short Term Corporate Bond ETF", "ticker": "STCB"},
+        "ptr_non_equity_asset",
+    ),
     ("fund before no ticker", {"ticker": None, "name": "Total Market Index Fund"}, "ptr_fund_or_etf"),
     ("fund before below the minimum", {**BELOW, "name": "Prime Money Market Reserve"}, "ptr_fund_or_etf"),
     ("non-equity before below the minimum", {**TREASURY, **BELOW}, "ptr_non_equity_asset"),
@@ -933,6 +956,240 @@ def test_each_row_rule_kills_its_row_and_the_first_that_fires_decides(
     assert (filing["disposition"], filing["kill_reason"], filing["n_kept"]) == (KILLED, reason, 0)
     assert counts(stats) == (1, 0, 1, 0, 0, 0) and stats.kill_reasons == {reason: 1}
     assert store.signals() == [] and not d.bot.ctx.wake.is_set()
+
+
+# Names printed on stock rows, as filers print them: ETFs and mutual funds arrive typed ST or Stock
+# (docs/sources/house.md found no EF code among 1,220 rows; docs/sources/senate.md 6.3 lists IVV,
+# HYG and RNWGX typed Stock), so the name is what gives them away.
+FUND_NAMES = [
+    ("SPDR Gold Trust", "GLD"),
+    ("SPDR Gold Shares", "GLD"),
+    ("iShares Gold Trust", "IAU"),
+    ("iShares Silver Trust", "SLV"),
+    ("Invesco QQQ Trust, Series 1", "QQQ"),
+    ("Invesco QQQ Trust", "QQQ"),
+    ("SPDR S&P 500 ETF Trust", "SPY"),
+    ("SPDR S&P 500", "SPY"),
+    ("SPDR Dow Jones Industrial Average", "DIA"),
+    ("United States Oil Fund, LP", "USO"),
+    ("ProShares UltraPro QQQ", "TQQQ"),
+    ("Direxion Daily Semiconductor Bull 3X Shares", "SOXL"),
+    ("Grayscale Bitcoin Trust", "GBTC"),
+    ("iShares Bitcoin Trust ETF", "IBIT"),
+    ("Technology Select Sector SPDR Fund", "XLK"),
+    ("Select Sector SPDR Trust - Energy", "XLE"),
+    ("Vanguard S&P 500 Index Fund ETF Shares", "VOO"),
+    ("Vanguard Total Stock Market Index Fund Admiral Shares", "VTSAX"),
+    ("American Funds New World Fund Class R-6", "RNWGX"),
+    ("Fidelity 500 Index Fund", "FXAIX"),
+    ("Fidelity Contrafund", "FCNTX"),  # the name says nothing: the mutual-fund ticker does
+    ("Schwab S&P 500 Index Fund", "SWPPX"),
+    ("PIMCO Income Fund Institutional Class", "PIMIX"),
+    ("Adams Diversified Equity Fund, Inc.", "ADX"),
+    ("Cohen & Steers Infrastructure Fund, Inc", "UTF"),
+]
+# Operating companies whose names carry words funds use, or a sponsor's name.
+COMPANY_NAMES = [
+    ("Northern Trust Corporation - Common Stock", "NTRS"),
+    ("Truist Financial Corporation Common Stock", "TFC"),
+    ("State Street Corporation Common Stock", "STT"),
+    ("Eaton Corporation, PLC Ordinary Shares", "ETN"),
+    ("Eaton Corporation, PLC Ordinary Shares (ETN)", None),
+    ("Federated Hermes, Inc. Class B Common Stock", "FHI"),
+    ("Franklin Resources, Inc. Common Stock", "BEN"),
+    ("Invesco Ltd Common Stock", "IVZ"),
+    ("BlackRock, Inc. Common Stock", "BLK"),
+    ("WisdomTree, Inc. Common Stock", "WT"),
+    ("Virtu Financial, Inc. Class A Common Stock", "VIRT"),
+    ("Ellington Financial Inc. Common Stock", "EFC"),
+    ("S&P Global Inc. Common Stock", "SPGI"),
+    ("Royal Gold, Inc. Common Stock", "RGLD"),
+    # not a company either, but not a fund: a note (tests/fixtures/senate, filed typed Stock)
+    ("GS Managed Structured Note Strategy S&P 500 Linked Note", None),
+]
+
+
+@pytest.mark.parametrize("raw", ["ST", "Stock"], ids=["House", "Senate"])
+def test_fund_names_filed_as_stock_are_funds_and_company_names_are_not(raw: str) -> None:
+    def said(name: str, ticker: str | None) -> list[str]:
+        return congress.fund_evidence(row(ticker=ticker, name=name, raw=raw))
+
+    assert [name for name, ticker in FUND_NAMES if not said(name, ticker)] == []
+    assert {name: said(name, ticker) for name, ticker in COMPANY_NAMES if said(name, ticker)} == {}
+    assert said("Fidelity Contrafund", "FCNTX") == [
+        "the ticker FCNTX has the shape Nasdaq gives mutual funds (five letters ending in X)"
+    ]
+
+
+def registrant(ticker: str) -> dict[str, Any]:
+    """The reference-data row of ``ticker`` with what SEC publishes for its registrant (from
+    tests/fixtures/congress/sec/observed_registrants.derived.json)."""
+    rows = json.loads((FIXTURES / "congress" / "sec" / "observed_registrants.derived.json").read_text())
+    for item in rows:
+        if ticker in item["tickers"]:
+            return {
+                "ticker": ticker,
+                "cik": str(item["cik"]).zfill(10),
+                "name": item["name"],
+                "sic": item["sic"] or None,
+                "sic_description": item["sicDescription"] or None,
+                "sector": None,
+            }
+    raise LookupError(ticker)
+
+
+def test_a_fund_the_report_does_not_give_away_is_found_by_its_registered_name_or_pool_code(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store, senate=True)
+    for ticker in ("GLD", "SPY", "IBIT", "CME"):
+        d.resolver.known[ticker] = registrant(ticker)
+    pool_code = {"sic": "6221", "sic_description": "Commodity Contracts Brokers & Dealers", "sector": None}
+    d.resolver.known["PMTX"] = {"ticker": "PMTX", "cik": "0000999011", "name": "Example Metals Trust", **pool_code}
+    d.resolver.known["FUTB"] = {"ticker": "FUTB", "cik": "0000999012", "name": "Example Futures Inc", **pool_code}
+    d.senate.add(
+        report(
+            by_senator(),
+            [  # each named by its symbol alone, as some filers do: the name gives nothing away
+                row("1", raw="Stock", ticker="GLD", name="GLD", low=250_001.0, high=500_000.0),
+                row("2", raw="Stock", ticker="SPY", name="SPY"),
+                row("3", raw="Stock", ticker="IBIT", name="IBIT"),
+                row("4", raw="Stock", ticker="PMTX", name="PMTX"),
+                row("5", raw="Stock", ticker="CME", name="CME"),
+                row("6", raw="Stock", ticker="FUTB", name="FUTB"),
+            ],
+        )
+    )
+    stats = d.go()
+
+    gold, spy, ibit, pool, exchange, broker = d.rows(SENATE_ID, SRC_SENATE)
+    assert [t["kill_reason"] for t in (gold, spy, ibit, pool)] == ["ptr_fund_or_etf"] * 4
+    assert gold["details"]["fund_why"] == "the issuer of GLD is registered as 'SPDR GOLD TRUST', which contains 'SPDR'"
+    assert spy["details"]["fund_why"] == (  # SEC gives this one no industry code at all
+        "the issuer of SPY is registered as 'SPDR S&P 500 ETF TRUST', which contains 'SPDR'"
+    )
+    assert ibit["details"]["fund_why"] == (
+        "the issuer of IBIT is registered as 'iShares Bitcoin Trust ETF', which contains 'iShares'"
+    )
+    assert pool["details"]["fund_why"] == (
+        "SEC's industry code for the issuer of PMTX is 6221 (Commodity Contracts Brokers & Dealers) and it "
+        "is registered as 'Example Metals Trust': a commodity pool"
+    )
+    # A company filed under the same code, or under the exchanges' code, stays a company.
+    assert (exchange["kill_reason"], broker["kill_reason"]) == (None, None)
+    assert (exchange["details"]["sector"], broker["details"]["sector"]) == ("financials", "financials")
+    assert counts(stats) == (1, 1, 0, 0, 0, 2)
+
+
+def test_a_symbol_printed_in_front_of_the_asset_name_is_the_ticker_once_the_reference_data_confirms_it(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store, senate=True)
+    for ticker in ("AAPL", "GOOGL", "LMT"):
+        d.resolver.known[ticker] = registrant(ticker)
+    d.senate.add(
+        report(
+            by_senator(),
+            [  # docs/sources/senate.md 6.3: the Senate source offers the symbol as ticker_in_name
+                row(
+                    "1",
+                    raw="Stock",
+                    ticker=None,
+                    name="AAPL - Apple Inc. - Common Stock",
+                    tx=TX_SALE_PARTIAL,
+                    low=50_001.0,
+                    high=100_000.0,
+                    details={"ticker_in_name": "AAPL"},
+                ),
+                row(
+                    "2",
+                    raw="Stock",
+                    ticker=None,
+                    name="GOOGL - Alphabet Inc. - Class A Common Stock",
+                    low=15_001.0,
+                    high=50_000.0,
+                    details={"ticker_in_name": "GOOGL"},
+                ),
+                row("3", raw="Stock", ticker=None, name="LMT", details={"ticker_in_name": "LMT"}),
+            ],
+        )
+    )
+    stats = d.go()
+
+    apple, alphabet, lockheed = d.rows(SENATE_ID, SRC_SENATE)
+    assert [(t["kill_reason"], t["ticker"]) for t in (apple, alphabet, lockheed)] == [
+        (None, "AAPL"),
+        (None, "GOOGL"),
+        (None, "LMT"),
+    ]
+    assert apple["details"]["ticker_from"] == (
+        "the symbol AAPL printed in front of the asset name; the reference data registers it as 'Apple Inc.'"
+    )
+    assert alphabet["details"]["ticker_from"].endswith("registers it as 'Alphabet Inc.'")
+    assert lockheed["details"]["ticker_from"] == (
+        "the asset name is the symbol LMT; the reference data registers it as 'LOCKHEED MARTIN CORP'"
+    )
+    sale = d.signal(SENATE_ID, "1", SRC_SENATE)
+    assert sale is not None and (sale["subject"], sale["subject_name"]) == ("AAPL", "Apple Inc. - Common Stock")
+    assert sale["direction"] == DIR_SELL and sale["details"]["ticker_from"] == apple["details"]["ticker_from"]
+    assert (sale["details"]["sic"], sale["details"]["sector"]) == ("3571", "technology")
+    assert counts(stats) == (1, 1, 0, 0, 0, 3)
+
+
+def test_a_put_bets_against_the_stock_and_an_option_the_report_does_not_call_a_call_or_a_put_is_unread(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store)
+    option = {"asset": ASSET_OPTION, "raw": "OP"}
+    d.house.add(
+        report(
+            ref("20039001"),
+            [  # the House prints the kind only in the row's description (docs/sources/house.md)
+                row("1", **option, comment="Purchased 50 put options with a strike price of $40 and an expiration date of 1/15/27."),
+                row("2", **option, comment="Purchased 20 call options with a strike price of $35 and an expiration date of 3/20/27."),
+                row("3", **option, tx=TX_SALE_FULL, details={"description": "Sold 10 put options with a strike price of $30."}),
+                row("4", **option, comment="Options exercised."),
+                row("5", **option, comment="Bought calls and sold puts."),
+            ],
+        )
+    )
+    stats = d.go()
+
+    put, call, sold_put, neither, both = d.rows("20039001")
+    assert [(t["tx_code"], t["direction"], t["details"]["option_kind"]) for t in (put, call, sold_put)] == [
+        (TX_PURCHASE, DIR_SELL, "put"),  # buying a put is a bet that the stock falls
+        (TX_PURCHASE, DIR_BUY, "call"),
+        (TX_SALE_FULL, DIR_BUY, "put"),
+    ]
+    for unread in (neither, both):
+        assert unread["kill_reason"] == "ptr_unreadable_row" and "option_kind" not in unread["details"]
+        assert unread["details"]["unreadable_why"] == (
+            "the report does not say whether the option is a call or a put (or names both), so whether the "
+            "trade bets on the stock rising or falling cannot be read"
+        )
+    bearish = d.signal("20039001", "1")
+    assert bearish is not None and bearish["direction"] == DIR_SELL
+    assert (bearish["details"]["tx_type"], bearish["details"]["option_kind"]) == (TX_PURCHASE, "put")
+    assert counts(stats) == (1, 1, 0, 0, 0, 3)
+    d.score()
+    scored = d.signal("20039001", "1") or {}
+    codes = [c["code"] for c in scored["score_detail"]["components"]]
+    assert "option" not in codes  # not scored as a leveraged bet on the stock rising
+
+
+def test_a_fund_by_its_industry_code_is_a_fund_below_the_minimum_too_once_the_code_is_known(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store)
+    pooled = {"ticker": "FNDX", "name": "Pooled Income Shares"}  # nothing in the report says fund
+    d.house.add(report(ref("20039001"), [row("1", **pooled), row("2", **pooled, **BELOW)]))
+    d.go()
+
+    reaching, small = d.rows("20039001")
+    why = "SEC's industry code for the issuer of FNDX is 6726 (Unit Investment Trusts)"
+    assert (reaching["kill_reason"], reaching["details"]["fund_why"]) == ("ptr_fund_or_etf", why)
+    assert (small["kill_reason"], small["details"]["fund_why"]) == ("ptr_fund_or_etf", why)  # rule 5 before 7
+    assert d.resolver.calls == ["FNDX"]  # asked once, for the row that reaches the minimum
 
 
 def test_a_row_dated_outside_the_filers_time_in_office_is_not_a_members_trade(
@@ -983,29 +1240,20 @@ def test_a_row_dated_outside_the_filers_time_in_office_is_not_a_members_trade(
     "source, changes, why",
     [
         (
-            SRC_HOUSE,
-            {"asset": ASSET_OTHER, "raw": "EF", "ticker": "SPDX", "name": "Broad Market Shares"},
-            "the report's asset type is EF (Exchange Traded Funds (ETF))",
-        ),
-        (
-            SRC_HOUSE,
-            {"asset": ASSET_OTHER, "raw": "MF", "ticker": None, "name": "Growth Portfolio Class A"},
-            "the report's asset type is MF (Mutual Funds)",
-        ),
-        (
-            SRC_HOUSE,
-            {"asset": ASSET_OTHER, "raw": "EF", "ticker": "STCB", "name": "Short Term Corporate Bond ETF"},
-            "the report's asset type is EF (Exchange Traded Funds (ETF)); the asset name contains 'ETF'",
-        ),
-        (
             SRC_SENATE,
             {"raw": "Stock", "ticker": "STCB", "name": "Short Term Corporate Bond ETF"},
             "the asset name contains 'ETF'",
         ),
         (
+            SRC_HOUSE,
+            {"ticker": "RA", "name": "Brookfield Real Assets Income Fund Inc. Common Stock"},
+            "the asset name ends in 'Fund Inc. Common Stock', the name of a fund",
+        ),
+        (
             SRC_SENATE,
-            {"asset": ASSET_OTHER, "raw": "Mutual Fund", "ticker": None, "name": "Balanced Portfolio"},
-            "the report's asset type is 'Mutual Fund'",
+            {"raw": "Stock", "ticker": "RNWGX", "name": "American Funds New World Fund Class R-6"},
+            "the asset name ends in 'Fund Class R-6', the name of a fund; the ticker RNWGX has the shape "
+            "Nasdaq gives mutual funds (five letters ending in X)",
         ),
         (
             SRC_HOUSE,
@@ -1013,7 +1261,7 @@ def test_a_row_dated_outside_the_filers_time_in_office_is_not_a_members_trade(
             "SEC's industry code for the issuer of FNDX is 6726 (Unit Investment Trusts)",
         ),
     ],
-    ids=["house ETF code", "house fund code", "code and name", "name only", "senate label", "reference data"],
+    ids=["name", "name shape", "name and ticker", "reference data"],
 )
 def test_a_fund_is_recorded_with_what_gave_it_away(
     settings: Settings, store: Store, source: str, changes: dict[str, Any], why: str
@@ -1029,7 +1277,7 @@ def test_a_fund_is_recorded_with_what_gave_it_away(
 
 def test_the_fund_words_are_narrow_on_purpose() -> None:
     def evidence(name: str, ticker: str | None = "XXXX", raw: str = "ST", **details: Any) -> list[str]:
-        return congress.fund_evidence(SRC_HOUSE, row(name=name, ticker=ticker, raw=raw, details=details))
+        return congress.fund_evidence(row(name=name, ticker=ticker, raw=raw, details=details))
 
     for not_a_fund in (
         "Harbor Trust Bancorp",  # "Trust" alone is in the names of operating companies
@@ -1045,13 +1293,9 @@ def test_the_fund_words_are_narrow_on_purpose() -> None:
     # A word that is the row's own ticker says nothing about the asset.
     assert evidence("Eton Industrial plc (ETN)", "ETN") == []
     assert evidence("Eton Industrial plc ETN", None, ticker_in_name="ETN") == []
-    # The tables are per chamber: a House code means nothing on a Senate row.
-    assert congress.fund_evidence(SRC_SENATE, row(raw="EF", asset=ASSET_OTHER)) == []
-    assert set(congress.FUND_TYPES[SRC_HOUSE]) == {"EF", "HE", "HN", "MF"}
-    assert congress.FUND_TYPES[SRC_SENATE] == {}
-    # An exchange-traded note is debt: its code is not a fund's, so rule 4 (non-equity) takes it.
-    note = row(name="Ultra Short Volatility Notes", ticker="XXXX", raw="ET", asset=ASSET_OTHER)
-    assert congress.fund_evidence(SRC_HOUSE, note) == []
+    # A row typed as neither a stock nor an option is rule 4's, whatever it is called.
+    note = row(name="Ultra Short Volatility ETN", ticker="XXXX", raw="ET", asset=ASSET_OTHER)
+    assert congress.fund_evidence(note) == []
     # Closed-end funds filed as stocks, named as in tests/fixtures/house/ptr/20035491.pdf.
     assert evidence("Brookfield Real Assets Income Fund Inc. Common Stock", "RA") == [
         "the asset name ends in 'Fund Inc. Common Stock', the name of a fund"
@@ -1063,7 +1307,7 @@ def test_the_fund_words_are_narrow_on_purpose() -> None:
     assert evidence("The Pacific Basin Fund", "PBF") == ["the asset name ends in 'Fund', the name of a fund"]
     # The shape of a fund's name counts on a stock row only: a bond's issuer may be a "... Fund".
     bond = row(name="STATE REVOLVING FUND", ticker=None, raw="GS", asset=ASSET_OTHER)
-    assert congress.fund_evidence(SRC_HOUSE, bond) == []
+    assert congress.fund_evidence(bond) == []
 
 
 def test_price_data_that_lists_the_ticker_as_a_fund_kills_the_row(settings: Settings, store: Store) -> None:
@@ -1085,25 +1329,37 @@ def test_price_data_that_lists_the_ticker_as_a_fund_kills_the_row(settings: Sett
     assert stats.kill_reasons == {"ptr_fund_or_etf": 1} and stats.signals == 0
 
 
-def test_a_non_equity_row_is_called_a_fund_when_the_issuer_already_on_file_is_one(
+def test_rule_4_reads_the_reports_type_before_any_fund_evidence(
     settings: Settings, store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The contract's order: non-equity asset, then fund or ETF, and a non-equity asset is "not a
+    stock or option" (models.KILL_REASONS). A row the report types as neither is a non-equity asset
+    whatever its name, its issuer or its type says about a fund."""
+
     async def never(*_args: Any) -> None:
         raise AssertionError("no reference request is spent on a row that is not a stock or option")
 
     plant(monkeypatch, "edgar", module("edgar", lookup_ticker=never, EdgarError=RuntimeError))
     store.put_entities([{k: v for k, v in ISSUERS["FNDX"].items() if v is not None}])
-    d = desk(settings, store, own_resolver=False)
-    fund = row("1", asset=ASSET_OTHER, raw="OT", ticker="FNDX", name="Pooled Income Shares")
-    d.house.add(report(ref("20039001"), [fund, row("2", asset=ASSET_OTHER, raw="OT", ticker="ZZZZ")]))
+    d = desk(settings, store, own_resolver=False, senate=True)
+    rows = [
+        row("1", asset=ASSET_OTHER, raw="OT", ticker="FNDX", name="Pooled Income Shares"),  # a fund's issuer
+        row("2", asset=ASSET_OTHER, raw="ET", ticker="VLTN", name="Ultra Short Volatility ETN"),  # a note
+        row("3", asset=ASSET_OTHER, raw="BA", ticker=None, name="Prime Money Market Account"),  # a deposit
+        row("4", asset=ASSET_OTHER, raw="HN", ticker=None, name="Listen Ventures IV, LP"),  # a fund's type
+        row("5", asset=ASSET_OTHER, raw="EF", ticker="STCB", name="Short Term Corporate Bond ETF"),
+    ]
+    d.house.add(report(ref("20039001"), rows))
+    other = row("1", asset=ASSET_OTHER, raw="Other", ticker=None, name="Treasury Money Market ETF")
+    d.senate.add(report(by_senator(), [other]))
     d.go()
 
-    known, unknown = d.rows("20039001")
-    assert known["kill_reason"] == "ptr_fund_or_etf" and known["details"]["sic"] == "6726"
-    assert known["details"]["fund_why"] == (
-        "SEC's industry code for the issuer of FNDX is 6726 (Unit Investment Trusts)"
-    )
-    assert unknown["kill_reason"] == "ptr_non_equity_asset" and "fund_why" not in unknown["details"]
+    typed_other = d.rows("20039001")
+    for tx in typed_other:  # the HN row is 20020055's in tests/fixtures/house
+        assert tx["kill_reason"] == "ptr_non_equity_asset" and "fund_why" not in tx["details"]
+    assert typed_other[0]["details"]["sic"] is None  # not even the store is asked for a non-equity row
+    (senate_row,) = d.rows(SENATE_ID, SRC_SENATE)
+    assert senate_row["kill_reason"] == "ptr_non_equity_asset"
 
 
 # --- reports as a whole ------------------------------------------------------------------------------
@@ -1227,7 +1483,7 @@ def test_a_report_listed_twice_is_read_once(settings: Settings, store: Store) ->
 
 
 # --- who filed ---------------------------------------------------------------------------------------
-def test_a_filer_the_roster_cannot_place_is_asked_about_again_and_closed_after_five_days(
+def test_a_filer_the_roster_cannot_place_waits_and_is_never_recorded_as_not_a_member(
     settings: Settings, store: Store
 ) -> None:
     d = desk(settings, store)
@@ -1241,8 +1497,14 @@ def test_a_filer_the_roster_cannot_place_is_asked_about_again_and_closed_after_f
     assert held["payload"]["match"] == {
         "status": MATCH_UNKNOWN,
         "how": "no legislator in the roster is called Hon. Priya Raman",
+        "roster_as_of": "2026-12-10T12:00:00Z",
     }
-    assert "until 2026-12-15T15:00:00Z" in held["payload"]["error"] and d.rows("20039050") == []
+    assert held["payload"]["waiting_for"] == "filer" and d.rows("20039050") == []
+    assert held["payload"]["error"] == (
+        "the roster cannot say who filed this report (unknown): no legislator in the roster is called "
+        "Hon. Priya Raman. Its rows are not judged until it can; the report is read again whenever the "
+        "roster changes."
+    )
 
     # The same roster snapshot would give the same answer: the report is not fetched again.
     second = d.later()
@@ -1255,21 +1517,24 @@ def test_a_filer_the_roster_cannot_place_is_asked_about_again_and_closed_after_f
     assert d.house.fetched == ["20039050"] * 2 and third.errors == 1
     assert d.filing("20039050")["disposition"] == ERROR
 
-    # Five days after first sight the case is closed with what the roster said.
-    d.clock.now = NOW + timedelta(days=5)
-    closed = d.go()
+    # Weeks later, with yet another snapshot that still cannot place the filer, nothing is closed:
+    # "not a member" is never recorded on an answer the roster did not give.
+    d.clock.now = NOW + timedelta(days=30)
+    d.roster.as_of = "2027-01-09T12:00:00Z"
+    later = d.go()
+    still = d.filing("20039050")
+    assert (still["disposition"], still["kill_reason"], later.errors) == (ERROR, None, 1)
+    assert still["payload"]["first_seen_at"] == T0 and d.rows("20039050") == []
+    assert store.signals() == [] and store.scalar("SELECT COUNT(*) FROM filings") == 1
+
+    # Once the roster knows her the rows are judged, and the report counts once, as live as it
+    # was when it was first seen; whether it is still worth an alert is CONVERGENCE's call.
+    d.roster.people["R000904"] = RAMAN
+    d.roster.as_of = "2027-01-09T18:00:00Z"
+    placed = d.later()
     final = d.filing("20039050")
-    assert (final["disposition"], final["kill_reason"], final["actor_id"]) == (KILLED, "ptr_not_member", None)
-    assert final["payload"]["match"]["how"] == "no legislator in the roster is called Hon. Priya Raman"
-    assert final["payload"]["first_seen_at"] == T0 and "error" not in final["payload"]
-    assert [t["kill_reason"] for t in d.rows("20039050")] == ["ptr_not_member"] * 2
-    assert [(t["actor"], t["actor_id"], t["actor_role"]) for t in d.rows("20039050")] == [
-        ("Hon. Priya Raman", None, None)
-    ] * 2
-    # By now the report is old news: stored as history, outside the funnel.
-    assert final["is_backfill"] == 1 and counts(closed) == (0, 0, 0, 0, 0, 0)
-    assert closed.note.startswith("House: 1 older stored as history;")
-    assert store.scalar("SELECT COUNT(*) FROM filings") == 1
+    assert (final["disposition"], final["actor_id"], final["is_backfill"]) == (KEPT, "R000904", 0)
+    assert counts(placed) == (1, 1, 0, 0, 0, 2)
 
 
 def test_a_filer_the_roster_learns_about_is_kept_and_counted_once(settings: Settings, store: Store) -> None:
@@ -1291,6 +1556,37 @@ def test_a_filer_the_roster_learns_about_is_kept_and_counted_once(settings: Sett
     assert counts(d.later()) == (0, 0, 0, 0, 0, 0)
 
 
+def test_a_report_filed_days_after_the_roster_was_last_confirmed_waits_for_a_fresher_roster(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store)
+    d.roster.as_of = "2026-12-05T12:00:00Z"  # the refreshes have failed since
+    d.house.add(report(ref("20039001"), [row()]))
+    first = d.go()
+
+    waiting = d.filing("20039001")
+    assert (waiting["disposition"], waiting["payload"]["waiting_for"]) == (ERROR, "roster_age")
+    assert waiting["payload"]["error"] == (
+        "the roster was last confirmed at 2026-12-05T12:00:00Z, 4 days before the filing date 2026-12-09: "
+        "it cannot say whether Dana Whitfield held the seat then. The rows are judged once the roster is "
+        "refreshed."
+    )
+    assert counts(first) == (0, 0, 0, 0, 1, 0) and d.rows("20039001") == []
+    assert "House: 1 filed after the roster was last confirmed (judged when it is refreshed)" in first.note
+    assert first.note.endswith(
+        "roster: last confirmed 2026-12-05T12:00:00Z, 5 days ago; reports filed more than 3 days after that "
+        "wait for a refresh"
+    )
+    assert d.bot.describe()["roster_age_hours"] == 123.0
+
+    d.later()  # the same snapshot would give the same answer: not fetched again
+    assert d.house.fetched == ["20039001"]
+    d.roster.as_of = "2026-12-10T12:00:00Z"  # refreshed
+    judged = d.later()
+    assert d.filing("20039001")["disposition"] == KEPT and counts(judged) == (1, 1, 0, 0, 0, 1)
+    assert d.house.fetched == ["20039001"] * 2
+
+
 def test_two_legislators_with_the_printed_name_are_not_told_apart_by_guessing(
     settings: Settings, store: Store
 ) -> None:
@@ -1305,14 +1601,12 @@ def test_two_legislators_with_the_printed_name_are_not_told_apart_by_guessing(
     assert "(ambiguous): two legislators are called Hon. Dana Whitfield" in held["payload"]["error"]
 
     d.clock.now = NOW + timedelta(days=5, minutes=1)
+    d.roster.as_of = "2026-12-15T15:00:00Z"
     d.go()
-    final = d.filing("20039001")
-    assert (final["disposition"], final["kill_reason"]) == (KILLED, "ptr_not_member")
-    assert final["payload"]["match"] == {
-        "status": MATCH_AMBIGUOUS,
-        "how": "two legislators are called Hon. Dana Whitfield",
-    }
-    assert store.signals() == []
+    still = d.filing("20039001")
+    assert (still["disposition"], still["kill_reason"]) == (ERROR, None)  # never closed as "not a member"
+    assert still["payload"]["match"]["status"] == MATCH_AMBIGUOUS
+    assert d.rows("20039001") == [] and store.signals() == []
 
 
 def test_a_roster_snapshot_without_a_date_is_asked_on_every_pass(settings: Settings, store: Store) -> None:
@@ -1364,24 +1658,21 @@ def test_a_provisional_answer_of_the_roster_waits_like_an_unknown_filer_until_th
     assert {t["actor_role"] for t in d.rows("20039001")} == {"Rep. TX-7 (R)"}
 
 
-def test_a_provisional_answer_still_standing_after_five_days_is_judged_on_the_published_terms(
-    settings: Settings, store: Store
-) -> None:
+def test_a_provisional_answer_still_standing_after_five_days_still_waits(settings: Settings, store: Store) -> None:
     d = desk(settings, store)
     unconfirmed_whitfield(d)
     d.go()
 
     d.clock.now = NOW + timedelta(days=5)
-    closed = d.go()
+    d.roster.as_of = "2026-12-15T12:00:00Z"  # a newer snapshot, still without the new term
+    later = d.go()
 
-    final = d.filing("20039001")
-    assert (final["disposition"], final["actor_id"], final["is_backfill"]) == (KEPT, "W000901", 1)
-    assert final["payload"]["match"]["provisional"] is True and "error" not in final["payload"]
-    inside, after = d.rows("20039001")
-    assert (inside["kill_reason"], after["kill_reason"]) == (None, "ptr_not_member")
-    assert {t["actor_role"] for t in (inside, after)} == {"former Rep. TX-7 (R)"}
-    assert inside["details"]["committee_match"] == NOT_IN_OFFICE
-    assert counts(closed) == (0, 0, 0, 0, 0, 1)  # old news by now: history, kept as context
+    held = d.filing("20039001")
+    assert (held["disposition"], held["actor_id"], later.errors) == (ERROR, "W000901", 1)
+    assert held["payload"]["waiting_for"] == "term" and held["payload"]["match"]["provisional"] is True
+    # Never "former" and never "not a member" on a provisional answer.
+    assert d.rows("20039001") == [] and store.signals() == []
+    assert later.note.startswith("House: 1 filed by a legislator whose current term the roster does not show yet")
 
 
 # --- history, live, seen to appear -------------------------------------------------------------------
@@ -1482,6 +1773,51 @@ def test_reports_left_over_by_the_per_run_cap_are_not_taken_for_new_arrivals(
     assert counts(second) == (0, 0, 0, 0, 0, 2)
     assert second.note.startswith("House: 2 older stored as history;")
     assert d.bot.describe()["max_reports_per_source"] == 2
+
+
+def test_reports_that_appear_together_beyond_the_cap_keep_what_their_first_sight_gave_them(
+    settings: Settings, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(congress, "MAX_REPORTS_PER_SOURCE", 2)
+    d = desk(settings, store)
+    d.go()  # a listing with nothing in it: what is listed from now on is seen to appear
+    d.house.add(  # posted late, with stamps four to six days old
+        report(ref("20038801", filed="2026-12-06"), [row(on="2026-12-01")], filed_at="2026-12-06T15:00:00Z"),
+        report(ref("20038802", filed="2026-12-05"), [row(on="2026-12-01")], filed_at="2026-12-05T15:00:00Z"),
+        report(ref("20038803", filed="2026-12-04"), [row(on="2026-12-01")], filed_at="2026-12-04T15:00:00Z"),
+    )
+    d.later()
+    seen = d.clock.stamp
+    assert d.house.fetched == ["20038801", "20038802"]
+    assert store.kv_get("congress:house_ptr:listed")["waiting"] == {
+        "20038803": {"first_seen_at": seen, "visible_at": seen}
+    }
+
+    nxt = d.later()
+    leftover = d.filing("20038803")
+    assert leftover["is_backfill"] == 0  # live, as the two read with it
+    assert (leftover["payload"]["visible_at"], leftover["payload"]["first_seen_at"]) == (seen, seen)
+    assert counts(nxt) == (1, 1, 0, 0, 0, 1) and nxt.note.startswith("House: 1 new report, 1 kept;")
+    assert store.kv_get("congress:house_ptr:listed")["waiting"] == {}
+
+
+def test_a_report_fresh_when_first_seen_stays_live_however_late_it_is_finally_read(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store)
+    d.house.break_report(ref("20039001"), ValueError("the PDF could not be read"))
+    first = d.go()
+    assert counts(first) == (0, 0, 0, 0, 1, 0) and store.funnel()["scanned"] == 1
+
+    d.house.outcomes["20039001"] = report(ref("20039001"), [row()])
+    late = d.later(hours=72)  # filed 91.5 hours before: older than ALERT_MAX_AGE_HOURS by now
+    filing = d.filing("20039001")
+    assert (filing["disposition"], filing["is_backfill"], filing["payload"]["first_seen_at"]) == (KEPT, 0, T0)
+    assert counts(late) == (1, 1, 0, 0, 0, 1) and "older stored as history" not in late.note
+    funnel = store.funnel()
+    assert (funnel["scanned"], funnel["kept"], funnel["errors"]) == (1, 1, 0)  # counted once, live
+    d.score()
+    assert (d.signal("20039001") or {})["status"] == SIG_KILLED  # whether to alert is CONVERGENCE's call
 
 
 def test_reports_older_than_the_previous_listings_window_are_not_seen_to_appear(
@@ -1627,14 +1963,37 @@ def test_a_trade_dated_after_the_filing_is_reported_as_written_and_flagged(
     assert "freshness" not in [c["code"] for c in scored["score_detail"]["components"]]
 
 
+def test_a_former_legislators_leadership_title_and_seats_count_for_nothing(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store, senate=True)
+    d.roster.terms["O000902"] = [("2021-01-03", "2026-11-30")]  # the Majority Whip left on 2026-11-30
+    d.senate.add(report(by_senator(), [row("1", raw="Stock", ticker="BOLT", name="Bolt Savings Bancorp", on="2026-11-20")]))
+    d.go()
+
+    signal = d.signal(SENATE_ID, "1", SRC_SENATE)
+    assert signal is not None and signal["actor_role"] == "former Sen. GA (D)"
+    assert signal["details"]["leadership"] is None and signal["details"]["committees"] == []
+    assert signal["details"]["committee_match"] == {**NOT_IN_OFFICE, "sector": SECTORS["financials"]}
+    d.score()
+    scored = d.signal(SENATE_ID, "1", SRC_SENATE) or {}
+    codes = [c["code"] for c in scored["score_detail"]["components"]]
+    assert "leadership" not in codes and "committee" not in codes and "committee_rank" not in codes
+
+
 # --- amendments --------------------------------------------------------------------------------------
-def test_an_amendment_repeating_a_stored_row_is_a_duplicate_and_a_corrected_row_is_a_new_fact(
+def test_an_amendment_repeating_or_correcting_a_stored_row_restates_it_and_is_never_a_second_trade(
     settings: Settings, store: Store
 ) -> None:
     d = desk(settings, store, senate=True)
     original = by_senator("aaaa1111-0000-4000-8000-000000000001", filed="2026-12-08")
-    d.senate.add(report(original, [row("1", raw="Stock"), row("2", raw="Stock", ticker="BOLT")]))
-    assert counts(d.go()) == (1, 1, 0, 0, 0, 2)
+    d.senate.add(
+        report(
+            original,
+            [row("1", raw="Stock"), row("2", raw="Stock", ticker="BOLT"), row("3", raw="Stock", on="2026-12-02")],
+        )
+    )
+    assert counts(d.go()) == (1, 1, 0, 0, 0, 3)
 
     amended = by_senator(
         "aaaa1111-0000-4000-8000-000000000002", amendment=1, original_report_date="2026-12-08"
@@ -1645,26 +2004,80 @@ def test_an_amendment_repeating_a_stored_row_is_a_duplicate_and_a_corrected_row_
             [
                 row("1", raw="Stock"),  # said again, unchanged
                 row("2", raw="Stock", ticker="BOLT", low=250_001.0, high=500_000.0),  # the amount corrected
-                row("3", raw="Stock", **BELOW),  # below the minimum: that rule comes first
+                row("3", raw="Stock", on="2026-12-02", owner=OWNER_SPOUSE),  # only the owner corrected
+                row("4", raw="Stock", **BELOW),  # below the minimum: that rule comes first
             ],
         )
     )
     stats = d.later()
 
     filing = d.filing(amended.report_id, SRC_SENATE)
-    assert (filing["form_type"], filing["disposition"], filing["payload"]["amendment"]) == ("PTR/A", KEPT, 1)
-    repeat, corrected, small = d.rows(amended.report_id, SRC_SENATE)
-    assert repeat["kill_reason"] == "ptr_amendment_duplicate"
+    assert (filing["form_type"], filing["payload"]["amendment"]) == ("PTR/A", 1)
+    assert (filing["disposition"], filing["kill_reason"]) == (KILLED, "ptr_amendment_duplicate")
+    repeat, corrected, owner, small = d.rows(amended.report_id, SRC_SENATE)
+    assert repeat["kill_reason"] == "ptr_amendment_duplicate" and "differs" not in repeat["details"]
     assert repeat["details"]["duplicate_of"] == f"senate_ptr:{original.report_id}"
     assert repeat["details"]["committee_match"]["level"] is None and repeat["details"]["sector"] == "defense"
-    assert corrected["kill_reason"] is None and small["kill_reason"] == "ptr_below_min_amount"
-    assert d.signal(amended.report_id, "1", SRC_SENATE) is None
-    fact = d.signal(amended.report_id, "2", SRC_SENATE)
-    assert fact is not None and (fact["amount_min"], fact["details"]["amendment"]) == (250_001.0, 1)
-    assert "amendment" not in (d.signal(original.report_id, "1", SRC_SENATE) or {})["details"]
+    # A corrected row tells of the same trade: it restates the kept row, never adds a second one.
+    assert corrected["kill_reason"] == "ptr_amendment_duplicate"
+    assert corrected["details"]["duplicate_of"] == f"senate_ptr:{original.report_id}"
+    assert corrected["details"]["differs"] == {
+        "amount_min": {"this_row": 250_001.0, "on_file": 100_001.0},
+        "amount_max": {"this_row": 500_000.0, "on_file": 250_000.0},
+    }
+    assert owner["kill_reason"] == "ptr_amendment_duplicate"
+    assert owner["details"]["differs"] == {"owner": {"this_row": OWNER_SPOUSE, "on_file": OWNER_SELF}}
+    assert small["kill_reason"] == "ptr_below_min_amount"
+    assert all(d.signal(amended.report_id, n, SRC_SENATE) is None for n in "1234")
+    assert counts(stats) == (1, 0, 1, 0, 0, 0)
+    # The member's trades on file are the original's three, counted once each.
+    assert len(store.kept_rows(source=[SRC_SENATE], ticker="BOLT")) == 1
+
+
+def test_an_amendment_whose_original_is_not_on_file_is_kept_as_history_and_never_alerted(
+    settings: Settings, store: Store
+) -> None:
+    """Most Senate amendments name a report older than the look-back window: nothing on file to
+    compare the rows with, so whether they are new trades cannot be told."""
+    d = desk(settings, store, senate=True)
+    amended = by_senator(
+        "aaaa1111-0000-4000-8000-000000000003", amendment=1, original_report_date="2025-11-03"
+    )
+    d.senate.add(report(amended, [row("1", raw="Stock", ticker="BOLT", on="2025-10-20", low=1_000_001.0, high=5_000_000.0)]))
+    stats = d.go()
+
+    filing = d.filing(amended.report_id, SRC_SENATE)
+    assert (filing["disposition"], filing["is_backfill"]) == (KEPT, 0)  # the report itself is new
+    (tx,) = d.rows(amended.report_id, SRC_SENATE)
+    assert tx["kill_reason"] is None and tx["details"]["history_why"] == (
+        "a row of an amendment that matches no kept row on file: whether it is a new trade cannot be "
+        "told, so it is kept as history and never alerted"
+    )
+    signal = d.signal(amended.report_id, "1", SRC_SENATE)
+    assert signal is not None and signal["is_backfill"] == 1
+    assert signal["details"]["amendment"] == 1 and signal["details"]["history_why"] == tx["details"]["history_why"]
     assert counts(stats) == (1, 1, 0, 0, 0, 1)
     d.score()
-    assert "in an amended report" in build_brief(d.signal(amended.report_id, "2", SRC_SENATE) or {})
+    scored = d.signal(amended.report_id, "1", SRC_SENATE) or {}
+    assert (scored["status"], scored["kill_reason"]) == (SIG_KILLED, "stale_at_first_sight")
+
+
+def test_a_corrected_row_whose_original_was_not_kept_is_kept_as_history(settings: Settings, store: Store) -> None:
+    d = desk(settings, store)
+    d.house.add(report(ref("20039001", filed="2026-12-08"), [row("1", **BELOW)]))
+    d.go()
+
+    marked = {"filing_status": "Amended"}
+    d.house.add(report(ref("20039002"), [row("1", details=marked)]))  # the amount raised above the minimum
+    d.later()
+
+    (tx,) = d.rows("20039002")
+    assert tx["kill_reason"] is None and tx["details"]["history_why"] == (
+        "a row of an amendment that matches no kept row on file (the row on file in house_ptr:20039001 was "
+        "not kept: ptr_below_min_amount): whether it is a new trade cannot be told, so it is kept as history "
+        "and never alerted"
+    )
+    assert (d.signal("20039002") or {})["is_backfill"] == 1
 
 
 def test_a_row_the_house_marks_amended_is_compared_the_same_way(settings: Settings, store: Store) -> None:
@@ -1678,7 +2091,7 @@ def test_a_row_the_house_marks_amended_is_compared_the_same_way(settings: Settin
             ref("20039002"),
             [
                 row("1", details=marked),  # the same trade again
-                row("2", ticker="BOLT", on="2026-12-04", details=marked),  # the date corrected
+                row("2", ticker="BOLT", on="2026-12-04", details=marked),  # the date corrected: nothing to compare
                 row(
                     "3", details={"filing_status": "New"}
                 ),  # not marked: a second trade, as far as anyone knows
@@ -1694,28 +2107,69 @@ def test_a_row_the_house_marks_amended_is_compared_the_same_way(settings: Settin
     corrected = d.signal("20039002", "2")
     assert corrected is not None and "amendment" not in corrected["details"]  # the listing gave no number
     assert corrected["details"]["filing_status"] == "Amended"  # what the report prints under the row
+    assert corrected["is_backfill"] == 1 and "history_why" in corrected["details"]  # never alerted
     unmarked = d.signal("20039002", "3")
-    assert unmarked is not None and "filing_status" not in unmarked["details"]
+    assert unmarked is not None and "filing_status" not in unmarked["details"] and unmarked["is_backfill"] == 0
     assert counts(stats) == (1, 1, 0, 0, 0, 2)
 
 
-def test_an_amendment_read_before_the_report_it_repeats_still_leaves_one_kept_row(
+def test_an_amendment_fetched_before_the_report_it_repeats_is_judged_after_it(
     settings: Settings, store: Store
 ) -> None:
+    """A first sync: the original was public for 20 days (history), its amendment is fresh. The
+    House numbers no amendment, so the amended copy is fetched first, newest first; it is judged
+    after the rest of the batch, so the old trade is not alerted as new."""
     d = desk(settings, store)
     d.house.add(
-        report(ref("20039001", filed="2026-12-08"), [row("1")]),
-        report(ref("20039002", filed="2026-12-09"), [row("1", details={"filing_status": "Amended"})]),
+        report(
+            ref("20039001", filed="2026-11-20"),
+            [row("1", on="2026-11-10", low=1_000_001.0, high=5_000_000.0)],
+            filed_at="2026-11-20T15:00:00Z",
+        ),
+        report(
+            ref("20039002", filed="2026-12-09"),
+            [row("1", on="2026-11-10", low=1_000_001.0, high=5_000_000.0, details={"filing_status": "Amended"})],
+        ),
     )
     stats = d.go()
 
-    # Newest first: the House marks amendments on the rows only, so the amended copy is read first.
     assert d.house.fetched == ["20039002", "20039001"]
-    assert d.rows("20039002")[0]["kill_reason"] is None
-    earlier = d.rows("20039001")[0]
-    assert earlier["kill_reason"] == "ptr_amendment_duplicate"
-    assert earlier["details"]["duplicate_of"] == "house_ptr:20039002"
-    assert [s["key"] for s in store.signals()] == ["house_ptr:20039002:1"] and stats.signals == 1
+    original = d.rows("20039001")[0]
+    assert original["kill_reason"] is None and d.filing("20039001")["is_backfill"] == 1
+    amendment = d.rows("20039002")[0]
+    assert amendment["kill_reason"] == "ptr_amendment_duplicate"
+    assert amendment["details"]["duplicate_of"] == "house_ptr:20039001"
+    assert [s["key"] for s in store.signals()] == ["house_ptr:20039001:1"] and stats.signals == 1
+    d.score()
+    assert (d.signal("20039001") or {})["status"] == SIG_KILLED  # history: never alerted
+
+
+def test_an_original_read_after_its_amendment_gives_way_to_it(settings: Settings, store: Store) -> None:
+    """Records on file are never rewritten, so the copy read second gives way, with what differs."""
+    d = desk(settings, store)
+    d.house.add(report(ref("20039002"), [row("1", details={"filing_status": "Amended"})]))
+    d.go()
+    d.house.add(report(ref("20039001", filed="2026-12-08"), [row("1", low=50_001.0, high=100_000.0)]))
+    d.later()
+
+    (late,) = d.rows("20039001")
+    assert late["kill_reason"] == "ptr_amendment_duplicate"
+    assert late["details"]["duplicate_of"] == "house_ptr:20039002"
+    assert late["details"]["differs"] == {
+        "amount_min": {"this_row": 50_001.0, "on_file": 100_001.0},
+        "amount_max": {"this_row": 100_000.0, "on_file": 250_000.0},
+    }
+    assert len(store.kept_rows(source=[SRC_HOUSE], ticker="ACME")) == 1
+
+
+def test_a_below_minimum_amendment_repeat_is_recorded_as_below_the_minimum(settings: Settings, store: Store) -> None:
+    d = desk(settings, store)
+    d.house.add(report(ref("20039001", filed="2026-12-08"), [row("1", **BELOW)]))
+    d.go()
+    d.house.add(report(ref("20039002"), [row("1", **BELOW, details={"filing_status": "Amended"})]))
+    d.later()
+
+    assert d.rows("20039002")[0]["kill_reason"] == "ptr_below_min_amount"  # rule 7 comes before rule 8
 
 
 def test_reports_the_listing_numbers_as_amendments_are_read_after_the_others(
@@ -1731,6 +2185,30 @@ def test_reports_the_listing_numbers_as_amendments_are_read_after_the_others(
     assert d.rows(original.report_id, SRC_SENATE)[0]["kill_reason"] is None
     assert d.rows(amended.report_id, SRC_SENATE)[0]["kill_reason"] == "ptr_amendment_duplicate"
     assert d.filing(amended.report_id, SRC_SENATE)["kill_reason"] == "ptr_amendment_duplicate"
+
+
+def test_a_spouses_trade_printed_beside_the_members_own_in_an_amendment_is_not_taken_for_a_correction(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store, senate=True)
+    original = by_senator("aaaa1111-0000-4000-8000-000000000001", filed="2026-12-08")
+    d.senate.add(report(original, [row("1", raw="Stock")]))
+    d.go()
+    amended = by_senator(
+        "aaaa1111-0000-4000-8000-000000000002", amendment=1, original_report_date="2026-12-08"
+    )
+    d.senate.add(report(amended, [row("1", raw="Stock"), row("2", raw="Stock", owner=OWNER_SPOUSE)]))
+    d.later()
+
+    own, spouse = d.rows(amended.report_id, SRC_SENATE)
+    assert own["kill_reason"] == "ptr_amendment_duplicate" and "differs" not in own["details"]
+    assert spouse["kill_reason"] is None and "duplicate_of" not in spouse["details"]
+    assert spouse["details"]["history_why"] == (
+        f"a row of an amendment that matches no kept row on file (the kept row in senate_ptr:{original.report_id} "
+        "with the same ticker, date and type is restated exactly by another row of this report): whether it "
+        "is a new trade cannot be told, so it is kept as history and never alerted"
+    )
+    assert len(store.kept_rows(source=[SRC_SENATE], ticker="ACME")) == 2  # the member's and the spouse's
 
 
 def test_identical_rows_of_two_ordinary_reports_are_both_kept(settings: Settings, store: Store) -> None:
@@ -1869,21 +2347,27 @@ def test_a_refusal_stops_that_chamber_for_the_pass_and_stores_no_placeholders(
     assert d.filing("20039002")["payload"]["visible_at"] is None  # no list had been remembered yet
 
 
-def test_a_refusal_is_the_failure_of_the_pass_when_no_other_chamber_was_polled(
+def test_a_refusal_after_part_of_the_pass_was_stored_returns_that_work_with_the_failure_counted(
     settings: Settings, store: Store
 ) -> None:
-    d = desk(settings, store)
+    d = desk(settings, store)  # the Senate is off: the House is the only chamber polled
+    refusal = HostBlocked(403, "https://disclosures-clerk.house.gov/x.pdf", 1800.0, "Access Denied")
     d.house.add(report(ref("20039002"), [row()]))
-    d.house.break_report(
-        ref("20039001", filed="2026-12-08"),
-        HostBlocked(403, "https://disclosures-clerk.house.gov/x.pdf", 1800.0, "Access Denied"),
-    )
-    with pytest.raises(HostBlocked):
-        d.go()
+    d.house.break_report(ref("20039001", filed="2026-12-08"), refusal)
+    stats = d.go()
 
     assert d.filing("20039002")["disposition"] == KEPT and d.signal("20039002") is not None
-    assert d.bot.ctx.wake.is_set()  # the signal emitted before the refusal still wakes CONVERGENCE
+    assert d.bot.ctx.wake.is_set()  # the signal emitted before the refusal wakes CONVERGENCE
     assert store.find_filing(SRC_HOUSE, "20039001") is None
+    assert counts(stats) == (1, 1, 0, 0, 1, 1)  # the stored work is counted; the refusal is the error
+    assert stats.note.startswith("House: failed (HostBlocked: HTTP 403 for ")
+    assert "after 1 new report, 1 kept; Senate: off (agreement not accepted)" in stats.note
+
+    # A refusal before anything was stored is the failure of the pass, as before.
+    d.house.break_report(ref("20039003"), refusal)
+    with pytest.raises(HostBlocked):
+        d.later()
+    assert d.house.fetched[-1] == "20039003" and store.find_filing(SRC_HOUSE, "20039003") is None
 
 
 def test_a_source_that_switches_itself_off_mid_pass_is_treated_as_refused(
@@ -1955,6 +2439,24 @@ def test_a_report_that_keeps_failing_is_asked_for_less_and_less_often(
     d.later(seconds=600)
     assert len(d.house.fetched) == 3
     assert store.scalar("SELECT COUNT(*) FROM filings") == 1
+
+
+def test_a_report_that_keeps_failing_is_read_again_at_least_every_six_hours(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store)
+    d.house.break_report(ref("20039001"), ValueError("unreadable"))
+    start, read_at = d.clock.now, []
+    for _ in range(140):  # one poll every ten minutes for 23 hours and 20 minutes
+        before = len(d.house.fetched)
+        d.go()
+        if len(d.house.fetched) > before:
+            read_at.append((d.clock.now - start).total_seconds())
+        d.clock.advance(seconds=600)
+
+    gaps = [later - earlier for earlier, later in zip(read_at, read_at[1:])]
+    assert gaps[:8] == [600, 1200, 2400, 4800, 9600, 19200, 21600, 21600]  # doubling, up to six hours
+    assert congress.RETRY_CEILING == timedelta(hours=6)
 
 
 def test_a_placeholder_keeps_the_moment_the_report_was_first_seen(settings: Settings, store: Store) -> None:
@@ -2093,23 +2595,16 @@ class LookupFailed(RuntimeError):
 
 
 @pytest.mark.parametrize(
-    "failure, stops_asking",
-    [
-        (LookupFailed("EDGAR has no such filer"), False),
-        (HTTPError(500, "https://data.example.test/submissions", "oops"), False),
-        (HostBlocked(403, "https://data.example.test/submissions", 600.0, "blocked"), True),
-        (ConfigurationError("no SEC contact declared"), True),
-        (None, True),  # the module itself cannot be imported
-    ],
-    ids=["EdgarError", "HTTPError", "HostBlocked", "ConfigurationError", "ImportError"],
+    "failure",
+    [ConfigurationError("no SEC contact declared"), None],  # None: the module itself cannot be imported
+    ids=["ConfigurationError", "ImportError"],
 )
-def test_reference_data_that_cannot_answer_means_unknown_for_now_and_never_a_failed_pass(
+def test_reference_data_that_cannot_answer_in_this_process_means_unknown_and_never_a_failed_pass(
     settings: Settings,
     store: Store,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     failure: Exception | None,
-    stops_asking: bool,
 ) -> None:
     asked: list[str] = []
 
@@ -2128,17 +2623,146 @@ def test_reference_data_that_cannot_answer_means_unknown_for_now_and_never_a_fai
         stats = d.go()
 
     kind = "ModuleNotFoundError" if failure is None else type(failure).__name__
-    assert counts(stats) == (1, 1, 0, 0, 0, 2)  # both rows are still kept
+    assert counts(stats) == (1, 1, 0, 0, 0, 2)  # both rows are kept: waiting would not bring the answer
     for row_id in ("1", "2"):
         signal = d.signal("20039001", row_id)
         assert signal is not None and signal["details"]["sector"] is None
         assert signal["details"]["committee_match"]["why"] == (
             f"the reference data could not answer during this run ({kind}): unknown for now"
         )
-    assert asked == ([] if failure is None else ["ACME"] if stops_asking else ["ACME", "BOLT"])
+    assert asked == ([] if failure is None else ["ACME"])  # not asked again in the pass
     assert f"reference data: 2 tickers unknown for now ({kind}: " in stats.note
     warnings = [r for r in caplog.records if "reference lookup failed" in r.getMessage()]
     assert len(warnings) == 1  # one warning per run, however many tickers are affected
+
+
+@pytest.mark.parametrize(
+    "failure, stops_asking",
+    [
+        (LookupFailed("the ticker file carries no ticker"), False),
+        (HTTPError(500, "https://data.example.test/submissions", "oops"), False),
+        (HostBlocked(403, "https://data.example.test/submissions", 600.0, "blocked"), True),
+    ],
+    ids=["EdgarError", "HTTPError", "HostBlocked"],
+)
+def test_a_live_report_waits_while_the_reference_data_fails_for_now_and_is_judged_when_it_answers(
+    settings: Settings,
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: Exception,
+    stops_asking: bool,
+) -> None:
+    broken = [True]
+    asked: list[str] = []
+
+    async def lookup_ticker(_http: Any, _store: Any, ticker: str) -> dict[str, Any] | None:
+        asked.append(ticker)
+        if broken[0]:
+            raise failure
+        return ISSUERS.get(ticker)
+
+    plant(monkeypatch, "edgar", module("edgar", lookup_ticker=lookup_ticker, EdgarError=LookupFailed))
+    d = desk(settings, store, own_resolver=False)
+    d.house.add(report(ref("20039001"), [row("1"), row("2", ticker="BOLT")]))
+    with caplog.at_level("WARNING", logger="insiderdesk.bots.congress"):
+        held = d.go()
+
+    kind = type(failure).__name__
+    placeholder = d.filing("20039001")
+    assert placeholder["disposition"] == ERROR and placeholder["payload"]["waiting_for"] == "reference"
+    assert placeholder["payload"]["error"] == (
+        "the reference data could not answer for a row that would be kept: "
+        f"ACME: the reference data could not answer during this run ({kind}): unknown for now; "
+        f"BOLT: the reference data could not answer during this run ({kind}): unknown for now. "
+        "The report is read again at the next poll, while it can still be alerted on."
+    )
+    assert d.rows("20039001") == [] and d.signal("20039001") is None
+    assert counts(held) == (0, 0, 0, 0, 1, 0)  # a report waiting, never a failed pass
+    assert "House: 1 waiting for reference data on a kept row (asked for again later)" in held.note
+    assert f"reference data: 2 tickers unknown for now ({kind}: " in held.note
+    assert asked == (["ACME"] if stops_asking else ["ACME", "BOLT"])
+    assert len([r for r in caplog.records if "reference lookup failed" in r.getMessage()]) == 1
+
+    broken[0] = False
+    answered = d.later()
+    kept = d.filing("20039001")
+    assert kept["disposition"] == KEPT and kept["is_backfill"] == 0
+    assert counts(answered) == (1, 1, 0, 0, 0, 2)
+    first, second = d.signal("20039001", "1"), d.signal("20039001", "2")
+    assert first is not None and second is not None
+    assert first["details"]["committee_match"] == ARMED_MATCH
+    assert second["details"]["sector"] == "financials"
+    assert "reference data" not in answered.note
+
+
+def test_one_failed_lookup_no_longer_costs_the_committee_match_of_a_live_trade(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store)
+    d.resolver.error = HTTPError(500, "https://data.example.test/submissions", "oops")
+    d.house.add(report(ref("20039001"), [row()]))
+    d.go()
+    assert d.signal("20039001") is None and d.filing("20039001")["disposition"] == ERROR
+
+    d.resolver.error = None
+    d.later()
+    d.score()
+    signal = d.signal("20039001")
+    assert signal is not None and signal["details"]["committee_match"] == ARMED_MATCH
+    assert signal["status"] == SIG_PASSED  # scored as if the lookup had never failed
+
+
+def test_a_report_waiting_for_reference_data_is_recorded_with_the_gap_named_once_too_old_to_alert(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store)
+    d.resolver.error = HTTPError(503, "https://data.example.test/submissions", "unavailable")
+    d.house.add(
+        report(ref("20039001"), [row()]),
+        report(ref("20038001", filed="2026-12-01"), [row(ticker="BOLT")], filed_at=OLD),
+    )
+    first = d.go()
+
+    history = d.filing("20038001")  # history is never alerted on: recorded at once, gap named
+    assert history["disposition"] == KEPT and history["is_backfill"] == 1
+    old = d.signal("20038001")
+    assert old is not None and old["details"]["sector"] is None
+    assert d.filing("20039001")["disposition"] == ERROR and counts(first) == (0, 0, 0, 0, 1, 1)
+
+    # Filed 2026-12-09T19:30Z: 30 hours on it is 49.5 hours old, past ALERT_MAX_AGE_HOURS (48).
+    late = d.later(hours=30)
+    kept = d.filing("20039001")
+    assert kept["disposition"] == KEPT and kept["is_backfill"] == 0  # fresh when first seen: counted
+    signal = d.signal("20039001")
+    assert signal is not None and signal["details"]["sector"] is None
+    assert signal["details"]["committee_match"]["why"] == (
+        "the reference data could not answer during this run (HTTPError): unknown for now"
+    )
+    assert counts(late) == (1, 1, 0, 0, 0, 1)
+
+
+def test_a_resolver_that_breaks_leaves_its_tickers_unknown_and_still_judges_every_row(
+    settings: Settings, store: Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    d = desk(settings, store)
+    d.resolver.error = ValueError("unexpected payload")
+    d.house.add(report(ref("20039001"), [row("1"), row("2", ticker="ODDX", **BELOW)]))
+    with caplog.at_level("WARNING", logger="insiderdesk.bots.congress"):
+        stats = d.go()
+
+    filing = d.filing("20039001")
+    assert filing["disposition"] == KEPT and "error" not in filing["payload"]
+    kept, small = d.rows("20039001")
+    assert kept["disposition"] == KEPT and small["kill_reason"] == "ptr_below_min_amount"
+    signal = d.signal("20039001")
+    assert signal is not None and signal["details"]["sector"] is None
+    assert signal["details"]["committee_match"]["why"] == (
+        "the reference data could not answer during this run (ValueError): unknown for now"
+    )
+    assert counts(stats) == (1, 1, 0, 0, 0, 1)
+    assert "reference data: 1 ticker unknown for now (ValueError: unexpected payload)" in stats.note
+    assert len([r for r in caplog.records if "reference lookup failed" in r.getMessage()]) == 1
 
 
 def test_an_injected_resolver_that_is_refused_is_not_asked_again_in_the_pass(
@@ -2149,11 +2773,13 @@ def test_an_injected_resolver_that_is_refused_is_not_asked_again_in_the_pass(
     d.house.add(report(ref("20039001"), [row("1"), row("2", ticker="BOLT")]))
     stats = d.go()
 
-    assert d.resolver.calls == ["ACME"] and counts(stats) == (1, 1, 0, 0, 0, 2)
+    assert d.resolver.calls == ["ACME"] and counts(stats) == (0, 0, 0, 0, 1, 0)
+    assert d.filing("20039001")["payload"]["waiting_for"] == "reference"
     d.resolver.error = None
     d.house.add(report(ref("20039002"), [row("1", ticker="BOLT")]))
-    d.later()
-    assert d.resolver.calls == ["ACME", "BOLT"]  # the next pass asks again
+    nxt = d.later()
+    assert sorted(d.resolver.calls[1:]) == ["ACME", "BOLT"]  # the next pass asks again, once a ticker
+    assert counts(nxt) == (2, 2, 0, 0, 0, 3)
     fresh = d.signal("20039002")
     assert fresh is not None and fresh["details"]["sector"] == "financials"
 
@@ -2170,15 +2796,19 @@ def test_at_most_forty_reference_lookups_per_pass_ten_of_them_reserved_for_live_
     d.house.add(report(ref("20039001"), many("L", 45)))
     live = d.go()
 
-    assert len(d.resolver.calls) == congress.RESOLVER_BUDGET == 40 and live.signals == 45
-    left_out = [
-        t for t in d.rows("20039001") if t["details"]["committee_match"]["why"].startswith("not looked up")
-    ]
-    assert [t["ticker"] for t in left_out] == ["L41", "L42", "L43", "L44", "L45"]
-    assert left_out[0]["details"]["committee_match"]["why"] == (
-        "not looked up: the limit of 40 reference lookups per run was reached"
+    # The live report waits for the five tickers left out, and gets them in the next pass: the
+    # forty answers already given are not asked for again.
+    assert len(d.resolver.calls) == congress.RESOLVER_BUDGET == 40 and live.signals == 0
+    waiting = d.filing("20039001")
+    assert waiting["disposition"] == ERROR and waiting["payload"]["waiting_for"] == "reference"
+    assert "L45: not looked up: the limit of 40 reference lookups per run was reached" in (
+        waiting["payload"]["error"]
     )
     assert "reference data: the limit of 40 lookups per run was reached, 5 tickers not looked up" in live.note
+    d.resolver.calls.clear()
+    rest = d.later()
+    assert d.resolver.calls == ["L41", "L42", "L43", "L44", "L45"] and rest.signals == 45
+    assert not [t for t in d.rows("20039001") if t["details"]["committee_match"]["why"].startswith("not looked")]
 
     # History may use what is left after the reserve: 30 of the 40. The poll comes after a gap
     # longer than ALERT_MAX_AGE_HOURS, so the report is not seen to appear: its old stamp decides.
@@ -2188,9 +2818,18 @@ def test_at_most_forty_reference_lookups_per_pass_ten_of_them_reserved_for_live_
     assert d.filing("20038001")["is_backfill"] == 1
     assert len(d.resolver.calls) == congress.RESOLVER_BUDGET - congress.LIVE_RESERVE == 30
     assert "5 tickers not looked up" in history.note
+    left_out = [
+        t for t in d.rows("20038001") if t["details"]["committee_match"]["why"].startswith("not looked up")
+    ]
+    assert [t["ticker"] for t in left_out] == ["H31", "H32", "H33", "H34", "H35"]
+    assert left_out[0]["details"]["committee_match"]["why"] == (
+        "not looked up: the limit of 40 reference lookups per run was reached"
+    )
 
     # Live rows are read first and may use the whole budget; history then stops at 30 in all.
-    # Again after a gap, so that each report's own stamp decides (now: 2026-12-14T17:00Z).
+    # Again after a gap, so that each report's own stamp decides (now: 2026-12-14T17:15Z); the
+    # roster has been confirmed since, so that it can speak for a report filed on 2026-12-14.
+    d.roster.as_of = "2026-12-14T12:00:00Z"
     d.resolver.calls.clear()
     d.house.add(
         report(ref("20039002", filed="2026-12-14"), many("M", 12), filed_at="2026-12-14T15:00:00Z"),
@@ -2414,26 +3053,43 @@ def test_the_bot_is_on_while_one_chamber_is_and_says_why_when_none_is(
     settings: Settings, store: Store
 ) -> None:
     d = desk(settings, store, senate=True)
-    assert d.bot.enabled() == (True, "") and d.bot.interval() == 600.0  # the shorter of 600 and 900
+    assert d.bot.enabled() == (True, "") and d.bot.interval() == 60.0  # both are due: soon as allowed
+    d.go()
+    assert d.bot.interval() == 600.0  # the House is due first
+    d.later(seconds=600)
+    assert d.bot.interval() == 300.0  # then the Senate, 900 s after its last poll
 
     d.house.on = (False, "paused for 25 minutes after a refusal")
-    assert d.bot.enabled() == (True, "") and d.bot.interval() == 900.0
+    assert d.bot.enabled() == (True, "") and d.bot.interval() == 300.0  # only the Senate counts
     d.senate.on = (False, SENATE_OFF)
+    assert d.bot.interval() == 600.0  # nothing is on: look again after the shortest interval
     assert d.bot.enabled() == (
         False,
         "House: paused for 25 minutes after a refusal; Senate: agreement not accepted",
     )
-    stats = d.go()  # nothing to poll is not a failure
+    asked = (len(d.house.asked_since), len(d.senate.asked_since))
+    stats = d.later()  # nothing to poll is not a failure
     assert counts(stats) == (0, 0, 0, 0, 0, 0)
     assert (
         stats.note
         == "House: off (paused for 25 minutes after a refusal); Senate: off (agreement not accepted)"
     )
-    assert d.house.asked_since == [] and d.senate.asked_since == []
+    assert (len(d.house.asked_since), len(d.senate.asked_since)) == asked == (2, 1)  # nothing asked
 
     d.house.on = (True, "")
     settings.house_poll_seconds = 5
     assert d.bot.interval() == 60.0  # never under a minute
+
+
+def test_run_at_the_interval_it_asks_for_the_bot_polls_each_chamber_at_its_own_pace(
+    settings: Settings, store: Store
+) -> None:
+    d = desk(settings, store, senate=True)  # House every 600 s, Senate every 900 s
+    end = d.clock.now + timedelta(hours=2)
+    while d.clock.now < end:  # what the engine does: run, then wait for interval()
+        d.go()
+        d.clock.advance(seconds=d.bot.interval())
+    assert (len(d.house.asked_since), len(d.senate.asked_since)) == (12, 8)  # not 12 and 6
 
 
 def test_each_chamber_is_polled_at_its_own_interval_and_a_new_process_polls_at_once(
@@ -2498,6 +3154,7 @@ def test_describe_gives_thresholds_each_source_and_the_roster(settings: Settings
         "with_committees": 2,
         "source": "invented for the tests",
     }
+    assert (about["roster_as_of"], about["roster_age_hours"]) == ("2026-12-10T12:00:00Z", 3.0)
 
 
 def test_doctor_reports_on_sources_roster_and_reference_data_without_asking_either_chamber(
@@ -2602,14 +3259,14 @@ def test_the_default_sources_are_the_two_chambers_clients_built_on_first_use(
     bot = CongressRadar(Context(settings=settings, store=store, http=http, now=clock))
 
     assert built == []  # nothing is imported or built at start-up
-    assert bot.enabled() == (True, "") and bot.interval() == 600.0
+    assert bot.enabled() == (True, "") and bot.interval() == 60.0  # the House is due at once
     assert built == [
         ("HouseClerk", (http, settings, store, clock)),
         ("SenateEFD", (http, settings, store, clock)),
     ]
     stats = run(bot.run_once())
     assert stats.note == "House: nothing new; Senate: off (Senate feed is off)"
-    assert len(built) == 2  # built once, kept
+    assert bot.interval() == 600.0 and len(built) == 2  # built once, kept
 
 
 def test_the_default_roster_loader_is_load_roster_with_the_desks_http_store_and_clock(

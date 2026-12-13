@@ -1013,6 +1013,76 @@ def test_a_custom_endpoint_address_never_reaches_an_error_or_a_log_line(
     assert result.verdict is None and "rpc.polygon-confirm.test" in result.reason
 
 
+# Review finding F3: custom endpoints whose key the HTTP layer does not remember (a key given as the
+# user name, or one shorter than 12 characters), and node answers that echo that key bare.
+UNREMEMBERED_KEYS = {
+    "key as the user name": ("https://{key}@rpc.user-key.test/", "rpc.user-key.test", "UserNameKey-4d2f8a6c"),
+    "short key in the path": ("https://rpc.short-path.test/{key}", "rpc.short-path.test", "k9Fa3e1b"),
+    "short key in the query": (
+        "https://rpc.short-query.test/?apikey={key}",
+        "rpc.short-query.test",
+        "q7Gb2d4c",
+    ),
+    "short password": ("https://user:{key}@rpc.short-pass.test/", "rpc.short-pass.test", "p5Hc1e3d"),
+}
+ECHOES: dict[str, Callable[[str], Any]] = {
+    "single error object": lambda key: {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": {"code": -32000, "message": f"unknown api key {key}"},
+    },
+    "error in a batch item": lambda key: [
+        {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": f"unknown api key {key}"}}
+    ],
+    "error code that is not a number": lambda key: {"jsonrpc": "2.0", "id": 1, "error": {"code": key}},
+    "item without a usable id": lambda key: [{"jsonrpc": "2.0", "id": key, "result": None}],
+}
+WITHHELD = "(the message of a custom endpoint is not shown)"
+SHOWN_INSTEAD = {
+    "single error object": (f"JSON-RPC error -32000 {WITHHELD}", -32000),
+    "error in a batch item": (f"JSON-RPC error -32000 {WITHHELD}", -32000),
+    "error code that is not a number": (f"JSON-RPC error without a numeric code {WITHHELD}", None),
+    "item without a usable id": ("the answer does not fit the request (an item without a usable id)", None),
+}
+
+
+@pytest.mark.parametrize("echo", list(ECHOES))
+@pytest.mark.parametrize("shape", list(UNREMEMBERED_KEYS))
+@respx.mock
+def test_the_node_text_of_a_custom_endpoint_is_never_quoted(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, shape: str, echo: str
+):
+    template, host, key = UNREMEMBERED_KEYS[shape]
+    url = template.format(key=key)
+    custom = Settings(
+        polygon_rpc_url=url, db_path=tmp_path / "x.db", user_agent="insiderdesk-test/0 (unit tests)"
+    )
+    respx.route(host=host).mock(side_effect=lambda request: httpx.Response(200, json=ECHOES[echo](key)))
+    with caplog.at_level(logging.DEBUG):
+        error = rpc_error(custom, [("eth_blockNumber", [])], url=url)
+        result = check_fills(custom, [expected_row(*TAKER_ROW)], retries=0)
+    shown = "\n".join(
+        [str(error), repr(error), result.reason, caplog.text, *(check.reason for check in result.fills)]
+    )
+    assert key not in shown
+    assert (str(error), error.code) == (
+        f"eth_blockNumber to {host}: {SHOWN_INSTEAD[echo][0]}",
+        SHOWN_INSTEAD[echo][1],
+    )
+    assert result.verdict is None and host in result.reason
+
+
+@respx.mock
+def test_the_keyless_default_endpoint_keeps_the_node_text(settings: Settings):
+    respx.post(DEFAULT_RPC_URL).mock(
+        return_value=httpx.Response(200, json=[{"jsonrpc": "2.0", "id": "x", "result": None}])
+    )
+    error = rpc_error(settings, [("eth_blockNumber", [])])
+    assert str(error) == f"eth_blockNumber to {HOST}: the answer does not fit the request (item " + (
+        "{'jsonrpc': '2.0', 'id': 'x', 'result': None})"
+    )
+
+
 # --- live: the keyless public node (skipped by default; run with -m live) -----------------------
 # Each live test opens its own client, so the spacing between their requests is kept here: one
 # request per test, at least half a second after the previous one. No retries: a refusal ends it.

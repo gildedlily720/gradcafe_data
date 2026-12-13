@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'; trusted-types 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <meta name="referrer" content="no-referrer">
@@ -15,7 +16,11 @@
 <script type="module" src="/static/js/main.js"></script>
 </head>
 <body>
-<a class="skip" href="#funnel">Skip to the funnel</a>
+<nav class="skips" aria-label="Skip links">
+  <a class="skip" href="#funnel">Skip to the funnel</a>
+  <a class="skip" href="#tape">Skip to the tape</a>
+  <a class="skip" href="#signals">Skip to the signals</a>
+</nav>
 
 <header class="masthead" id="desk-status">
   <div class="brand">
@@ -46,7 +51,7 @@
     </time>
   </div>
 
-  <div class="conn" id="conn" data-state="connecting">
+  <div class="conn" id="conn" data-state="connecting" data-mode="unknown">
     <span class="conn-glyph" aria-hidden="true"></span>
     <span class="conn-text">
       <span class="conn-label" id="conn-label">Connecting</span>
@@ -61,12 +66,12 @@
 </header>
 
 <div class="flags">
-  <div class="sample" id="sample-banner" hidden>
+  <section class="sample" id="sample-banner" aria-label="Sample data" hidden>
     <p><strong>Sample data</strong><span class="sample-sep" aria-hidden="true"></span>Every record on this terminal is fictional. No real company, person, wallet, market or filing appears, and nothing is sent anywhere.</p>
-  </div>
-  <div class="connbar" id="connbar" hidden>
+  </section>
+  <section class="connbar" id="connbar" aria-label="Connection to the desk" hidden>
     <p id="connbar-text"></p>
-  </div>
+  </section>
 </div>
 
 <main class="desk" id="main">
@@ -75,8 +80,9 @@
       <h2 id="funnel-h"><span class="ix" aria-hidden="true">01</span>The funnel</h2>
       <p class="ph-meta" id="funnel-meta">—</p>
     </header>
+    <p class="pnote" id="funnel-note">Waiting for the desk — nothing loaded yet.</p>
     <div class="pb">
-      <ol class="stages" id="stages">
+      <ol class="stages is-empty" id="stages">
         <li class="stage" data-stage="scanned">
           <span class="st-label">Scanned</span>
           <span class="st-num" id="st-scanned">—</span>
@@ -150,21 +156,25 @@
       <h2 id="bots-h"><span class="ix" aria-hidden="true">02</span>The five bots</h2>
       <p class="ph-meta" id="bots-meta">—</p>
     </header>
+    <p class="pnote" id="bots-note">Waiting for the desk — nothing loaded yet.</p>
     <div class="pb">
       <p class="bots-mode" id="bots-mode" hidden></p>
-      <ol class="botlist" id="botlist"></ol>
+      <div class="bots-scroll" tabindex="0" role="region" aria-label="Bot cards">
+        <ol class="botlist" id="botlist"></ol>
+      </div>
     </div>
   </section>
 
   <section class="panel p-tape" id="tape" aria-labelledby="tape-h">
     <header class="ph">
       <h2 id="tape-h"><span class="ix" aria-hidden="true">03</span>Tape</h2>
-      <p class="ph-meta" id="tape-meta">every record scanned, kept and killed, newest first</p>
+      <p class="ph-meta" id="tape-meta">every record scanned, newest first</p>
     </header>
+    <p class="pnote" id="tape-note">Waiting for the desk — nothing loaded yet.</p>
     <div class="filters" role="group" aria-label="Filter the tape">
       <label class="f-field">
         <span class="f-label">Source</span>
-        <select id="tape-source">
+        <select id="tape-source" disabled>
           <option value="">All sources</option>
           <option value="form4">SEC Form 4</option>
           <option value="house_ptr">House PTR</option>
@@ -175,15 +185,15 @@
       <fieldset class="f-verdict">
         <legend class="f-label">Verdict</legend>
         <div class="seg-control small">
-          <label><input type="radio" name="tape-verdict" value="" checked><span>All</span></label>
-          <label><input type="radio" name="tape-verdict" value="kept"><span>Kept</span></label>
-          <label><input type="radio" name="tape-verdict" value="killed"><span>Killed</span></label>
-          <label><input type="radio" name="tape-verdict" value="unreadable"><span>Unreadable</span></label>
+          <label><input type="radio" name="tape-verdict" value="" checked disabled><span>All</span></label>
+          <label><input type="radio" name="tape-verdict" value="kept" disabled><span>Kept</span></label>
+          <label><input type="radio" name="tape-verdict" value="killed" disabled><span>Killed</span></label>
+          <label><input type="radio" name="tape-verdict" value="unreadable" disabled><span>Unreadable</span></label>
         </div>
       </fieldset>
       <label class="f-field f-search">
         <span class="f-label">Filter</span>
-        <input type="search" id="tape-q" placeholder="name, ticker or reason" autocomplete="off" spellcheck="false">
+        <input type="search" id="tape-q" placeholder="name, ticker or reason" autocomplete="off" spellcheck="false" disabled>
       </label>
       <p class="f-count" id="tape-count"></p>
     </div>
@@ -204,6 +214,7 @@
         <tbody id="tape-body"></tbody>
       </table>
       <p class="empty" id="tape-empty" hidden></p>
+      <p class="more-row" hidden><button type="button" class="linkish more" id="tape-more" aria-controls="tape-body"></button></p>
     </div>
   </section>
 
@@ -212,10 +223,11 @@
       <h2 id="signals-h"><span class="ix" aria-hidden="true">04</span>Signals</h2>
       <p class="ph-meta" id="signals-meta">every candidate CONVERGENCE scored</p>
     </header>
+    <p class="pnote" id="signals-note">Waiting for the desk — nothing loaded yet.</p>
     <div class="filters" role="group" aria-label="Filter the signals">
       <label class="f-field">
         <span class="f-label">Kind</span>
-        <select id="sig-kind">
+        <select id="sig-kind" disabled>
           <option value="">All kinds</option>
           <option value="insider_buy">Insider buys</option>
           <option value="congress_trade">Congress trades</option>
@@ -224,7 +236,7 @@
       </label>
       <label class="f-field">
         <span class="f-label">Fate</span>
-        <select id="sig-fate">
+        <select id="sig-fate" disabled>
           <option value="">Every fate</option>
           <option value="briefed">Briefed</option>
           <option value="passed">Passed, waiting for BRIEF</option>
@@ -233,7 +245,7 @@
           <option value="new">Not yet scored</option>
         </select>
       </label>
-      <label class="f-check"><input type="checkbox" id="sig-history"><span>Include history</span></label>
+      <label class="f-check"><input type="checkbox" id="sig-history" disabled><span>Include history</span></label>
       <p class="f-count" id="sig-count"></p>
     </div>
     <p class="sig-key" id="sig-key"></p>
@@ -261,6 +273,7 @@
       <h2 id="briefs-h"><span class="ix" aria-hidden="true">05</span>Briefs</h2>
       <p class="ph-meta" id="briefs-meta">the five-line messages, exactly as sent</p>
     </header>
+    <p class="pnote" id="briefs-note">Waiting for the desk — nothing loaded yet.</p>
     <div class="scroller" id="briefs-scroll" tabindex="0" role="region" aria-label="Briefs, newest first">
       <ol class="brieflist" id="brieflist"></ol>
       <p class="empty" id="briefs-empty" hidden></p>
@@ -272,6 +285,7 @@
       <h2 id="kills-h"><span class="ix" aria-hidden="true">06</span>Why things die</h2>
       <p class="ph-meta" id="kills-meta">kill reasons across every source</p>
     </header>
+    <p class="pnote" id="kills-note">Waiting for the desk — nothing loaded yet.</p>
     <div class="pb">
       <table class="grid kill-table">
         <caption class="kill-cap" id="kills-cap"></caption>
@@ -292,8 +306,9 @@
   <section class="panel p-lag" id="lag" aria-labelledby="lag-h">
     <header class="ph">
       <h2 id="lag-h"><span class="ix" aria-hidden="true">07</span>Disclosure lag</h2>
-      <p class="ph-meta">how fresh is this? days from trade to publication</p>
+      <p class="ph-meta">how fresh is this? days from trade to publication, every stored trade</p>
     </header>
+    <p class="pnote" id="lag-note">Waiting for the desk — nothing loaded yet.</p>
     <div class="pb">
       <p class="lag-law">The law allows members of Congress up to 45 days to disclose a trade; insiders must file a Form 4 within 2 business days.</p>
       <ol class="laglist" id="laglist"></ol>
@@ -304,8 +319,9 @@
   <section class="panel p-paper" id="paper" aria-labelledby="paper-h">
     <header class="ph">
       <h2 id="paper-h"><span class="ix" aria-hidden="true">08</span>Paper ledger</h2>
-      <p class="ph-meta" id="paper-meta">what a fixed stake on every brief would have done</p>
+      <p class="ph-meta" id="paper-meta">a fixed stake on every brief · all positions, whatever the window</p>
     </header>
+    <p class="pnote" id="paper-note">Waiting for the desk — nothing loaded yet.</p>
     <div class="pb">
       <p class="paper-rules" id="paper-rules"></p>
       <div class="notice" id="paper-off" hidden></div>
@@ -338,6 +354,7 @@
       <h2 id="whales-h"><span class="ix" aria-hidden="true">09</span>Whale list</h2>
       <p class="ph-meta" id="whales-meta">the wallets WHALE TRACKER follows</p>
     </header>
+    <p class="pnote" id="whales-note">Waiting for the desk — nothing loaded yet.</p>
     <div class="pb">
       <p class="whale-rule" id="whale-rule"></p>
       <div class="scroller scroller-short" id="whale-scroll" tabindex="0" role="region" aria-label="Tracked wallets">
@@ -348,7 +365,7 @@
               <th scope="col" class="num c-rank">Rank</th>
               <th scope="col">Wallet</th>
               <th scope="col" class="num">Profit</th>
-              <th scope="col" class="num">Volume</th>
+              <th scope="col" class="num">Volume <span class="th-unit">(shares)</span></th>
             </tr>
           </thead>
           <tbody id="whale-body"></tbody>
@@ -367,6 +384,7 @@
       </summary>
       <div class="pb rubric-body" id="rubric-body"></div>
     </details>
+    <p class="pnote" id="rubric-note">Waiting for the desk — nothing loaded yet.</p>
   </section>
 </main>
 

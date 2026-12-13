@@ -19,6 +19,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from decimal import ROUND_HALF_UP, Decimal
 from functools import cache
 from typing import Any
 
@@ -28,7 +29,7 @@ import yaml
 from helpers import FIXTURES
 from insiderdesk.config import Settings
 from insiderdesk.form4_rules import Evaluation, Form4Context, evaluate
-from insiderdesk.models import DIR_BUY, KEPT, KILL_REASONS, KILLED
+from insiderdesk.models import DIR_BUY, DIR_OTHER, DIR_SELL, KEPT, KILL_REASONS, KILLED
 from insiderdesk.sources.edgar import EdgarError, Submission, parse_submission
 from insiderdesk.sources.form4_xml import (
     TABLE_DERIVATIVE,
@@ -58,11 +59,13 @@ EXERCISE = "f4_option_exercise"  # codes M, X, C, O: exercises and conversions
 GIFT = "f4_gift"
 DERIVATIVE = "f4_derivative"
 PLAN = "f4_plan_10b5_1"
+NOT_OPEN_MARKET = "f4_not_open_market"
 BELOW = "f4_below_threshold"
 NO_TRANSACTIONS = "f4_no_transactions"
 
-# The default threshold. Every verdict below holds for any threshold between the largest valid
-# purchase that is killed (16,793.80 dollars) and the smallest one that is kept (15,000,000 dollars).
+# The default threshold. Every verdict below holds for any threshold above 16,793.80 dollars, the
+# total of the one filing here with valid purchases: no open-market purchase in these documents is
+# large enough to be kept.
 DEFAULT_MIN_USD = Settings.load(environ={}, use_files=False).form4_min_usd
 
 
@@ -151,6 +154,7 @@ class Doc:
     not_subject_to_section16: bool = False
     best: int = 0
     accession: str | None = None  # when the file or its repository names it
+    signatures: tuple[tuple[str, str], ...] = ()  # (signature name, signature date) as filed
 
 
 # --- reading the files ------------------------------------------------------------------------------
@@ -211,9 +215,12 @@ DOCS: tuple[Doc, ...] = (
                 "months, subject to the Reporting Person's continuous service through each vesting date."
             ),
         },
+        signatures=(("/s/ Rajesh Melkote", "2025-05-02"),),
     ),
     # Schema X0306 (2022, before the 10b5-1 box): an option exercise with its derivative line, the
-    # sales that follow at weighted-average prices, and eight indirect holding lines.
+    # sales that follow at weighted-average prices, and eight indirect holding lines. Not EDGAR's
+    # bytes: no XML declaration, footnotes wrapped and indented as an editor leaves them; the figures
+    # agree with each other (the five sales add up to the 200,000 shares exercised).
     Doc(
         "edgartools/form4.snow.xml",
         doc_type="4", schema="X0306", period="2022-12-13",
@@ -260,6 +267,7 @@ DOCS: tuple[Doc, ...] = (
                 "multiple transactions ranging from $151.300 to $152.295, inclusive."
             ),
         },
+        signatures=(("/s/ Travis Shrout, Attorney-in-Fact", "2022-12-14"),),
     ),
     # A director's gift, a holding line held by his spouse, and an automatic RSU grant (Table II).
     Doc(
@@ -283,6 +291,7 @@ DOCS: tuple[Doc, ...] = (
             ),
         },
         accession="0001214128-26-000004",
+        signatures=(("/s/ Sam Whittington, Attorney-in-Fact for Arthur D. Levinson", "2026-02-26"),),
     ),
     # A single sale at a weighted-average price; complete submission text file with an EX-24.
     Doc(
@@ -308,9 +317,12 @@ DOCS: tuple[Doc, ...] = (
             ),
         },
         accession="0001127602-25-001055",
+        signatures=(("/s/ Katherine Kwiat, power of attorney", "2025-01-10"),),
     ),
-    # EDGAR's dissemination format (<SUBMISSION>, lines ended by a bare carriage return): a grant in
-    # both tables, flags written true/false, amounts with two decimals, the title in the remarks.
+    # EDGAR's dissemination format (<SUBMISSION>, no <SEC-HEADER>; the lines after the first end in a
+    # bare carriage return, which may come from the repository that kept it rather than from EDGAR):
+    # a grant in both tables, flags written true/false, amounts with two decimals, the title in the
+    # remarks.
     Doc(
         "edgartools/0001562180-25-000280.nc",
         doc_type="4", schema="X0508", period="2025-01-06",
@@ -338,6 +350,7 @@ DOCS: tuple[Doc, ...] = (
         },
         remarks="Title: Senior Vice President of Quality and Enabling Functions",
         accession="0001562180-25-000280",
+        signatures=(("/s/ Iya Kessler, Attorney-in-Fact", "2025-01-08"),),
     ),
     # Recorded by another project's test suite: schema X0306 (2022), seven sales under a Rule 10b5-1
     # plan that only a footnote states (the form had no box for it yet).
@@ -376,6 +389,7 @@ DOCS: tuple[Doc, ...] = (
             ),
         },
         accession="0000320193-22-000061",
+        signatures=(("/s/ Sam Whittington, Attorney-in-Fact for Katherine L. Adams", "2022-05-06"),),
     ),
     # Restricted stock units vest (M) into common stock. The price of the common-stock line and the
     # conversion price of the unit line hold only a footnote reference instead of a value.
@@ -393,6 +407,7 @@ DOCS: tuple[Doc, ...] = (
         footnotes=2,
         notes={"F1": "Each restricted stock unit converts into one share of DHI common stock."},
         accession="0000882184-26-000174",
+        signatures=(("/s/ Thomas B. Montano, Attorney-in-Fact", "2026-11-24"),),
     ),
     # An amendment (4/A) with the date of the original filing: a director's deferred-stock grant,
     # reported in Table II only.
@@ -421,6 +436,7 @@ DOCS: tuple[Doc, ...] = (
         ),
         original="2026-11-20",
         accession="0001128928-26-000125",
+        signatures=(("/s/ Stephanie B. Tillman, Agent", "2026-11-24"),),
     ),
     # A director and 10% owner buys on three days at weighted-average prices with the Rule 10b5-1 box
     # ticked: plan purchases, killed whatever their size (149,627.60 dollars in all). The price
@@ -455,6 +471,15 @@ DOCS: tuple[Doc, ...] = (
             ),
         },
         accession="0001183010-26-000071",
+        # A second signature, for a trust that is not a reporting owner of this filing.
+        signatures=(
+            ("/s/Timothy B. Gulbranson, Limited POA, Attorney-in-Fact", "2026-11-24"),
+            (
+                "/s/ Patricia Garinger-Strickland, Limited POA, Attorney-in-Fact for The Jerrilyn M. Hoffmann "
+                "Revocable Trust dated May 30, 2001",
+                "2026-11-24",
+            ),
+        ),
     ),
     # A fund manager (a company) files an "exit" Form 4 with no transaction at all: the box "no longer
     # subject to Section 16" is ticked and the remarks explain it.
@@ -486,12 +511,20 @@ DOCS: tuple[Doc, ...] = (
             "the Reporting Person is no longer subject to Section 16."
         ),
         accession="0001193125-26-475944",
+        signatures=(
+            (
+                "/s/ Stephanie J. Brown, Duly authorized under Powers of Attorney, by and on behalf of FMR LLC "
+                "and its direct and indirect subsidiaries, and Abigail P. Johnson",
+                "2026-11-24",
+            ),
+        ),
     ),
-    # Five fund entities, all 10% owners, report one purchase of 15,000,000 dollars of a trust that
-    # has no trading symbol (filed as "NONE"), held indirectly, fractional share counts. The document
-    # does not say where the shares were bought; the rules kill a purchase only when a footnote or
-    # the remarks say it was not on the open market, so they keep it. (No symbol and a round amount
-    # rather suggest a subscription than a market trade; no rule reads that.)
+    # Five fund entities, all 10% owners, report one purchase, held indirectly, of shares of a trust
+    # that has no trading symbol (filed as "NONE", "[NONE]" in the EX-99.1; the header's file number
+    # 000-56723 is of the 12(g) kind, not an exchange listing): 585,480.0937 shares at 25.62 dollars,
+    # 15,000,000.00 dollars to the cent. Four-decimal fractions of a share at a set price adding up to
+    # a round sum are a subscription, not a trade on a market, so a reader expects the purchase to be
+    # killed as not open-market. No footnote says so; the missing trading symbol is what kills it.
     Doc(
         "form4lens/0001193125-26-476417.txt",
         doc_type="4", schema="X0609", period="2026-11-20",
@@ -512,7 +545,7 @@ DOCS: tuple[Doc, ...] = (
         ),
         rows=(
             Row(ND, "Common shares of beneficial interest", "2026-11-20", "P", 585480.0937, 25.62, "A",
-                28654591.473, "I", ("F1", "F2"), KEPT, tx_notes=(), nature="See Footnotes"),
+                28654591.473, "I", ("F1", "F2"), NOT_OPEN_MARKET, tx_notes=(), nature="See Footnotes"),
         ),
         footnotes=2,
         notes={
@@ -539,6 +572,7 @@ DOCS: tuple[Doc, ...] = (
         },
         remarks="Exhibit List: Exhibit 99.1 Signatures",
         accession="0001193125-26-476417",
+        signatures=(("/s/ See signatures attached as Exhibit 99.1", "2026-11-24"),),
     ),
     # The chief executive's units vest (M, price left to a footnote) and shares are sold to cover the
     # tax, under a 10b5-1 plan (coded S, not F); an indirect holding line through a family trust.
@@ -572,6 +606,7 @@ DOCS: tuple[Doc, ...] = (
             ),
         },
         accession="0001213900-26-110428",
+        signatures=(("/s/ Jonathan Wolens, as attorney-in-fact", "2026-10-16"),),
     ),
     # The chief executive buys American depositary shares through his company on two days, with the
     # Rule 10b5-1 box ticked: plan purchases.
@@ -595,6 +630,7 @@ DOCS: tuple[Doc, ...] = (
         footnotes=1,
         notes={"F1": "Each American depositary shares represents 300 Class A ordinary shares of the issuer."},
         accession="0001493152-26-046736",
+        signatures=(("/s/ Dai Kun", "2026-10-13"),),
     ),
     # Two option exercises with their Table II lines, then a sale of the shares, all under a 10b5-1
     # plan (box ticked, and footnotes saying so).
@@ -632,6 +668,7 @@ DOCS: tuple[Doc, ...] = (
             ),
         },
         accession="0001520262-26-000135",
+        signatures=(("/s/ Shantale Greenson, attorney-in-fact for Samuel Joseph Parisi", "2026-11-24"),),
     ),
     # A fund, its manager and the couple behind them (two companies, two people), all 10% owners,
     # report four small open-market purchases (16,793.80 dollars in all), held indirectly. The
@@ -679,6 +716,12 @@ DOCS: tuple[Doc, ...] = (
             "person's pecuniary interest therein."
         ),
         accession="0001536588-26-000050",
+        signatures=(
+            ("/s/Adam Bradley, Manager of AJB Investment Fund II", "2026-11-24"),
+            ("/s/Adam Bradley, Manager of AJB Capital", "2026-11-24"),
+            ("/s/Adam Bradley", "2026-11-24"),
+            ("/s/Melinda Bradley", "2026-11-24"),
+        ),
     ),
     # A director's sales under a 10b5-1 plan (box ticked and a footnote), two at weighted averages.
     Doc(
@@ -710,6 +753,7 @@ DOCS: tuple[Doc, ...] = (
             ),
         },
         accession="0001610717-26-000466",
+        signatures=(("/s/ Randy Wu, as Attorney-in-Fact for Sarah A. Teichmann", "2026-11-24"),),
     ),
     # The chief executive, title in the remarks: units vest (M) into Class B stock, Class B is
     # converted (C) into Class A, which is sold to cover the tax under a 10b5-1 plan or given to
@@ -842,6 +886,7 @@ DOCS: tuple[Doc, ...] = (
             "November 24, 2026."
         ),
         accession="0001823951-26-000011",
+        signatures=(("/s/ Devon Klein, under power of attorney", "2026-11-24"),),
     ),
     # The chief financial officer's sales: one to cover the tax on vested units (coded S), one under a
     # 10b5-1 plan that only a footnote states (the box is not ticked). The footnote on the amount
@@ -876,6 +921,7 @@ DOCS: tuple[Doc, ...] = (
             ),
         },
         accession="0001920996-26-000008",
+        signatures=(("/s/ Ricardo C. Rodriguez", "2026-11-24"),),
     ),
 )
 # fmt: on
@@ -1011,7 +1057,11 @@ def mismatches(doc: Doc, got: Form4Doc) -> list[str]:
     check("number of footnotes", len(got.footnotes), doc.footnotes)
     for note_id, text in doc.notes.items():
         check(f"footnote {note_id}", got.footnotes.get(note_id), text)
+    # In each of these documents the lines refer to every footnote, and to no other.
+    referenced = {i for line in (*got.rows, *got.holdings) for i in line.footnote_ids}
+    check("footnotes the lines refer to", sorted(referenced), sorted(got.footnotes))
     check("remarks", got.remarks, doc.remarks)
+    check("signatures", [(s["name"], s["date"]) for s in got.signatures], list(doc.signatures))
     return problems
 
 
@@ -1132,9 +1182,11 @@ HEADER_IDS = [file.split("/")[-1] for file in HEADERS]
 
 
 # --- the kill rules, through the public entry point -------------------------------------------------
-# What the filing as a whole is killed for (None: kept). With no line kept, the filing takes the
-# reason of its purchase when it has one, else the most common reason of its lines, the earliest
-# line deciding a tie (docs/ARCHITECTURE.md); an empty document has no transactions.
+# What the filing as a whole is killed for (None: kept). docs/ARCHITECTURE.md gives the reason its
+# lines share, or the most common one, and leaves ties open: six of these documents tie, and their
+# expectation takes the earliest line's reason, the choice form4_rules.py makes. (On a tie
+# form4_rules.py first prefers a reason that explains a purchase, which changes none of these.) An
+# empty document has no transactions.
 FILING_VERDICT: dict[str, str | None] = {
     "edgartools/374WaterForm4.xml": GRANT,
     "edgartools/form4.snow.xml": SALE,
@@ -1146,7 +1198,7 @@ FILING_VERDICT: dict[str, str | None] = {
     "form4lens/0001128928-26-000125.txt": DERIVATIVE,
     "form4lens/0001183010-26-000071.txt": PLAN,
     "form4lens/0001193125-26-475944.txt": NO_TRANSACTIONS,
-    "form4lens/0001193125-26-476417.txt": None,
+    "form4lens/0001193125-26-476417.txt": NOT_OPEN_MARKET,
     "form4lens/0001213900-26-110428.txt": EXERCISE,
     "form4lens/0001493152-26-046736.txt": PLAN,
     "form4lens/0001520262-26-000135.txt": EXERCISE,
@@ -1155,8 +1207,23 @@ FILING_VERDICT: dict[str, str | None] = {
     "form4lens/0001823951-26-000011.txt": SALE,
     "form4lens/0001920996-26-000008.txt": SALE,
 }
-APOLLO = "form4lens/0001193125-26-476417.txt"
 JCTC = "form4lens/0001536588-26-000050.txt"
+
+# Where the code disagrees with a document, the reason in one sentence. The verdict tests of these
+# documents are marked xfail(strict=True): the day the code agrees, the mark has to go. None is open:
+# the Apollo trust's purchase (form4lens/0001193125-26-476417.txt) is killed since rule e reads the
+# missing trading symbol.
+CODE_DISAGREES: dict[str, str] = {}
+VERDICT_CASES = [
+    pytest.param(
+        doc,
+        id=doc_id,
+        marks=[pytest.mark.xfail(strict=True, raises=AssertionError, reason=CODE_DISAGREES[doc.file])]
+        if doc.file in CODE_DISAGREES
+        else [],
+    )
+    for doc, doc_id in zip(DOCS, DOC_IDS, strict=True)
+]
 
 
 def index_url(doc: Doc) -> str:
@@ -1191,7 +1258,7 @@ def test_every_expected_verdict_is_a_known_kill_reason() -> None:
     assert set(FILING_VERDICT) == set(BY_FILE)
 
 
-@pytest.mark.parametrize("doc", DOCS, ids=DOC_IDS)
+@pytest.mark.parametrize("doc", VERDICT_CASES)
 def test_every_line_gets_the_verdict_a_reader_expects(doc: Doc) -> None:
     result = evaluated(doc)
     got = [(tx.seq, tx.tx_code, tx.disposition, tx.kill_reason) for tx in result.filing.transactions]
@@ -1202,7 +1269,7 @@ def test_every_line_gets_the_verdict_a_reader_expects(doc: Doc) -> None:
     assert got == want, f"{doc.file}: line verdicts (seq, code, disposition, reason)"
 
 
-@pytest.mark.parametrize("doc", DOCS, ids=DOC_IDS)
+@pytest.mark.parametrize("doc", VERDICT_CASES)
 def test_the_filing_verdict_follows_from_its_lines(doc: Doc) -> None:
     result = evaluated(doc)
     reason = FILING_VERDICT[doc.file]
@@ -1214,73 +1281,76 @@ def test_the_filing_verdict_follows_from_its_lines(doc: Doc) -> None:
     assert result.has_valid_purchase is valid, f"{doc.file}: has_valid_purchase"
 
 
-def test_the_one_kept_purchase_carries_the_document_figures() -> None:
-    """Default settings: 585,480.0937 shares at 25.62 dollars, 15,000,000.00 dollars, bought by the
-    first of five fund entities (all 10% owners), filed on the second business day."""
-    doc = BY_FILE[APOLLO]
+def cents(shares: float | None, price: float | None) -> float | None:
+    """Shares x price to the cent, worked out in decimal on the figures as written; None without both."""
+    if shares is None or price is None:
+        return None
+    return float((Decimal(repr(shares)) * Decimal(repr(price))).quantize(Decimal("0.01"), ROUND_HALF_UP))
+
+
+def direction(row: Row) -> str:
+    """docs/ARCHITECTURE.md: ``buy`` for an acquisition with code P, ``sell`` for code S, else ``other``."""
+    if row.code == "P" and row.ad != "D":
+        return DIR_BUY
+    return DIR_SELL if row.code == "S" else DIR_OTHER
+
+
+@pytest.mark.parametrize("doc", DOCS, ids=DOC_IDS)
+def test_every_line_carries_the_document_figures(doc: Doc) -> None:
+    """Whatever its verdict, each stored line keeps the document's date, shares, price and form of
+    ownership, with its value (585,480.0937 x 25.62 = 15,000,000.00 dollars for the trust), its
+    direction, the owner a reader leads with and the cleaned symbol; the filing keeps the issuer and
+    every owner."""
     result = evaluated(doc)
-    [purchase] = result.filing.transactions
-    assert (purchase.direction, purchase.shares, purchase.price, purchase.value) == (
-        DIR_BUY,
-        585480.0937,
-        25.62,
-        15000000.0,
-    )
-    signal = result.signal
-    assert signal is not None
-    expected = {
-        "subject": "CIK0002052153",
-        "subject_name": "Apollo Origination II (UL) Capital Trust",
-        "actor": "Apollo Principal Holdings B GP, LLC and 4 others",
-        "actor_role": "10% Owner",
-        "direction": DIR_BUY,
-        "amount_usd": 15000000.0,
-        "quantity": 585480.0937,
-        "entry_price": 25.62,
-        "event_time": "2026-11-20",
-        "published_at": "2026-11-24T23:43:14Z",
-    }
-    assert {key: getattr(signal, key) for key in expected} == expected
-    details = {
-        "issuer_cik": "0002052153",
-        "accession": "0001193125-26-476417",
-        "form_type": "4",
-        "role_class": "ten_percent_owner",
-        "is_entity": True,
-        "rows": 1,
-        "first_tx_date": "2026-11-20",
-        "last_tx_date": "2026-11-20",
-        "shares_after": 28654591.473,
-        "new_position": False,
-        "business_days_to_file": 2,
-        "late": False,
-        "footnote_flags": ["indirect"],
-    }
-    assert {key: signal.details[key] for key in details} == details
-    assert [owner["cik"] for owner in signal.details["owners"]] == [owner.cik for owner in doc.owners]
-    # 585,480.0937 bought on top of 28,069,111.3793 held before.
-    assert signal.details["holding_increase_pct"] == pytest.approx(2.0858519024, rel=1e-9)
+    lead = doc.owners[doc.best]
+    got = [
+        (tx.seq, tx.direction, tx.tx_date, tx.shares, tx.price, tx.value, tx.owner)
+        + (tx.actor_id, tx.actor_role, tx.ticker, tx.asset_name)
+        for tx in result.filing.transactions
+    ]
+    want = [
+        (seq, direction(row), row.date, row.shares, row.price, cents(row.shares, row.price), row.own)
+        + (lead.cik, lead.shown, doc.clean, row.title)
+        for seq, row in enumerate(doc.rows, start=1)
+    ]
+    assert got == want, f"{doc.file}: (seq, direction, date, shares, price, value, ownership, lead, ...)"
+    filing = result.filing
+    assert (filing.subject, filing.subject_name, filing.actor, filing.actor_id, filing.form_type) == (
+        doc.clean,
+        doc.issuer_name,
+        "; ".join(owner.name for owner in doc.owners),
+        doc.owners[0].cik,
+        doc.doc_type,
+    ), doc.file
 
 
 def test_a_small_open_market_purchase_is_kept_once_the_threshold_is_below_it() -> None:
     """The four purchases of 2026-11-20 to 2026-11-24 come to 16,793.80 dollars (the remarks call
     them open market purchases): killed as too small by default, kept with the document's figures
-    by a threshold under that amount."""
-    result = evaluated(BY_FILE[JCTC], min_usd=10_000.0)
+    by a threshold under that amount. The only real open-market purchases here, so the place to
+    check the signal a kept purchase makes."""
+    doc = BY_FILE[JCTC]
+    result = evaluated(doc, min_usd=10_000.0)
     assert [tx.value for tx in result.filing.transactions] == [1425.0, 1368.8, 5600.0, 8400.0]
     signal = result.signal
     assert signal is not None and result.filing.disposition == KEPT
     expected = {
         "subject": "JCTC",
+        "subject_name": "JEWETT CAMERON TRADING CO LTD",
         "actor": "AJB Investment Fund II, LP and 3 others",
         "actor_role": "10% Owner",
+        "direction": DIR_BUY,
         "amount_usd": 16793.8,
         "quantity": 6007.0,
         "entry_price": 2.7957,
         "event_time": "2026-11-24",
+        "published_at": "2026-11-25T02:24:26Z",
     }
     assert {key: getattr(signal, key) for key in expected} == expected
     details = {
+        "issuer_cik": "0000885307",
+        "accession": "0001536588-26-000050",
+        "form_type": "4",
         "role_class": "ten_percent_owner",
         "is_entity": False,
         "rows": 4,
@@ -1291,10 +1361,21 @@ def test_a_small_open_market_purchase_is_kept_once_the_threshold_is_below_it() -
         "business_days_to_file": 0,
         "late": False,
         "footnote_flags": ["indirect"],
+        "sic": "5211",
+        "sector": "consumer",
     }
     assert {key: signal.details[key] for key in details} == details
+    # The fund leads, and the other owners follow in the order the document lists them.
+    assert [owner["cik"] for owner in signal.details["owners"]] == [owner.cik for owner in doc.owners]
     # The amounts owned afterwards climb line by line: 6,007 bought on top of 576,821 held before.
     assert signal.details["holding_increase_pct"] == pytest.approx(1.0413975913, rel=1e-9)
+    # What an amendment of this filing is checked against: lead owner, date, whole shares, price.
+    assert result.purchase_signatures == [
+        ("0001536588", "2026-11-20", 500, 2.85),
+        ("0001536588", "2026-11-23", 507, 2.6998),
+        ("0001536588", "2026-11-24", 2000, 2.8),
+        ("0001536588", "2026-11-24", 3000, 2.8),
+    ]
 
 
 # --- complete submission text files -----------------------------------------------------------------
@@ -1367,8 +1448,9 @@ def test_the_acceptance_time_agrees_with_the_submissions_api_recorded_alongside(
 
 def test_the_dissemination_format_is_refused_by_parse_submission_but_its_xml_parses() -> None:
     """EDGAR's feed-archive format: ``<SUBMISSION>`` with ``<ACCESSION-NUMBER>`` and the like, no
-    ``<SEC-HEADER>``, lines after the first ended by a bare carriage return. parse_submission says it
-    reads another format; the ownership XML inside still parses (checked with the documents above)."""
+    ``<SEC-HEADER>``. As the file is kept, the lines after the first end in a bare carriage return
+    (whether EDGAR writes them so is not known). parse_submission says it reads another format; the
+    ownership XML inside still parses (checked with the documents above)."""
     data = raw(NC)
     assert data.startswith(b"<SUBMISSION>\n<ACCESSION-NUMBER>0001562180-25-000280\r")
     assert b"<SEC-HEADER>" not in data and data.count(b"\n") == 1

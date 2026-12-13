@@ -30,9 +30,12 @@ What is copied and what is a judgement
   decide, the answer is ``unknown`` or ``ambiguous``, never the likeliest candidate.
 * Which committee oversees which industry is a judgement, made once, in the YAML file, with the
   official text it rests on. This module only looks the answer up.
-* Three thresholds are judgements of this module and are named constants:
-  :data:`STALE_SEAT_SHARE`, :data:`MIN_PLAUSIBLE_LEGISLATORS` and the previous-Congress cut-off
-  used by :func:`departed_cutoff`.
+* A legislator record that cannot be read (a part missing or out of shape) is left out of the
+  roster and reported (:attr:`Roster.skipped`, :meth:`Roster.describe`, and the ``how`` of an
+  ``unknown`` match); a file is refused as a whole only when too few of its records can be read.
+* Four thresholds are judgements of this module and are named constants:
+  :data:`STALE_SEAT_SHARE`, :data:`MIN_PLAUSIBLE_LEGISLATORS`, :data:`MAX_UNREADABLE_SHARE` and
+  the previous-Congress cut-off used by :func:`departed_cutoff`.
 """
 
 from __future__ import annotations
@@ -43,7 +46,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -110,6 +113,11 @@ COMMITTEE_MAP_PATH = DATA_DIR / "committee_sectors.yaml"
 # seats (435 Representatives, 6 non-voting House members, 100 Senators) and the file of
 # 2026-12-13 listed 539; the threshold is a judgement, far below any count vacancies explain.
 MIN_PLAUSIBLE_LEGISLATORS = 400
+# A legislator file in which more than this share of the records cannot be read is refused as a
+# whole (the stored snapshot stays in use): a few such records are slips in a data set kept by
+# hand, and are left out with a note, while many mean the layout has changed. The files of
+# 2026-12-13 had none. The share is a judgement: 2 percent is ten records of the current file.
+MAX_UNREADABLE_SHARE = 0.02
 # The committee file is taken to describe the previous Congress when more than this share of
 # the people it seats in a chamber do not hold a seat in that chamber. On 2026-12-13 the share
 # was 1 of 432 in the House and 0 of 99 in the Senate. The threshold is a judgement: well above
@@ -559,32 +567,52 @@ def _district_text(district: int | None) -> str:
 
 
 # --- reading the data set's records ----------------------------------------------------------
-def slim_legislator(record: Mapping[str, Any]) -> dict[str, Any]:
+def slim_legislator(record: Any) -> Any:
     """One legislator of the data set reduced to the fields this module reads, in the data
     set's own layout: ``id.bioguide``, the name parts, ``other_names``, each term's type, dates,
     state, district and party, and the leadership roles. Used for the stored snapshot and for
-    the test fixtures (a slimmed file is still a valid input)."""
-    name = record.get("name") or {}
+    the test fixtures (a slimmed file is still a valid input).
+
+    A record, or a part of one, that is not laid out that way (not an object, a list that is not a
+    list) is kept as it is: the roster then leaves that record out and says why
+    (:attr:`Roster.skipped`) instead of the whole file failing."""
+    if not isinstance(record, Mapping):
+        return record
+    ident, name = record.get("id"), record.get("name")
     slim: dict[str, Any] = {
-        "id": {"bioguide": (record.get("id") or {}).get("bioguide")},
-        "name": {key: name[key] for key in _NAME_KEYS if name.get(key)},
-        "terms": [
-            {key: term[key] for key in _TERM_KEYS if key in term} for term in record.get("terms") or []
-        ],
+        "id": {"bioguide": ident.get("bioguide")} if isinstance(ident, Mapping) else ident,
+        "name": {key: name[key] for key in _NAME_KEYS if name.get(key)} if isinstance(name, Mapping) else name,
+        "terms": _slim_parts(record.get("terms"), _TERM_KEYS, keep_falsy=True),
     }
-    others = [
-        {key: other[key] for key in ("first", "middle", "last") if other.get(key)}
-        for other in record.get("other_names") or []
-    ]
-    if any(others):
-        slim["other_names"] = [other for other in others if other]
-    roles = [
-        {key: role[key] for key in _ROLE_KEYS if role.get(key)}
-        for role in record.get("leadership_roles") or []
-    ]
+    others = _slim_parts(record.get("other_names"), ("first", "middle", "last"), drop_empty=True)
+    if others:
+        slim["other_names"] = others
+    roles = _slim_parts(record.get("leadership_roles"), _ROLE_KEYS)
     if roles:
         slim["leadership_roles"] = roles
     return slim
+
+
+def _slim_parts(
+    parts: Any, keys: tuple[str, ...], *, keep_falsy: bool = False, drop_empty: bool = False
+) -> Any:
+    """Each object of a list of a legislator record reduced to ``keys``: only the values that are
+    set, or with ``keep_falsy`` every key present (a term's district 0 is an at-large seat), and
+    with ``drop_empty`` without the objects left empty. Anything that is not an object, and a
+    value that is not a list, is kept as it is (see :func:`slim_legislator`)."""
+    if not parts:
+        return []
+    if not isinstance(parts, list):
+        return parts
+    slimmed: list[Any] = []
+    for part in parts:
+        if not isinstance(part, Mapping):
+            slimmed.append(part)
+            continue
+        kept = {key: part[key] for key in keys if (key in part if keep_falsy else part.get(key))}
+        if kept or not drop_empty:
+            slimmed.append(kept)
+    return slimmed
 
 
 def _slim_committee(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -610,18 +638,41 @@ def _day(value: Any, what: str) -> date:
     return parsed
 
 
+def _bioguide_of(record: Any) -> Any:
+    """The ``id.bioguide`` of a legislator record, or None when it cannot be read."""
+    ident = record.get("id") if isinstance(record, Mapping) else None
+    return ident.get("bioguide") if isinstance(ident, Mapping) else None
+
+
+def _objects(record: Mapping[str, Any], key: str, what: str) -> list[Mapping[str, Any]]:
+    """A list of objects of a legislator record (absent: empty), or LegislatorsError."""
+    value = record.get(key) or []
+    if not isinstance(value, list) or not all(isinstance(part, Mapping) for part in value):
+        raise LegislatorsError(f"{what}: {key} is not a list of objects")
+    return value
+
+
+def _words(value: Any) -> str | None:
+    """A name part as text; anything that is not text counts as absent."""
+    return value if isinstance(value, str) else None
+
+
 def _person(record: Any, *, listed: bool, what: str) -> _Person:
-    """One record of ``legislators-current`` / ``-historical``. Anything missing is refused."""
+    """One record of ``legislators-current`` / ``-historical``. A record with a part missing or out
+    of shape is refused with :class:`LegislatorsError`, whose message names the file, the record
+    and the part; :meth:`Roster.from_upstream` leaves such a record out and reports it."""
     if not isinstance(record, Mapping):
         raise LegislatorsError(f"{what}: a legislator is not an object")
-    bioguide = (record.get("id") or {}).get("bioguide")
-    name = record.get("name") or {}
-    first, last = name.get("first"), name.get("last")
-    if not (isinstance(bioguide, str) and bioguide and isinstance(first, str) and isinstance(last, str)):
-        raise LegislatorsError(f"{what}: a legislator has no id.bioguide, name.first or name.last")
+    bioguide = _bioguide_of(record)
+    if not (isinstance(bioguide, str) and bioguide):
+        raise LegislatorsError(f"{what}: a legislator has no id.bioguide")
     what = f"{what} {bioguide}"
+    name = record.get("name") if isinstance(record.get("name"), Mapping) else {}
+    first, last = name.get("first"), name.get("last")
+    if not (isinstance(first, str) and isinstance(last, str)):
+        raise LegislatorsError(f"{what}: no name.first or name.last")
     terms = []
-    for raw in record.get("terms") or []:
+    for raw in _objects(record, "terms", what):
         chamber = _TERM_CHAMBER.get(raw.get("type"))
         state = raw.get("state")
         if chamber is None or not isinstance(state, str):
@@ -648,9 +699,10 @@ def _person(record: Any, *, listed: bool, what: str) -> _Person:
             start=_day(raw.get("start"), what),
             end=_day(raw["end"], what) if raw.get("end") else None,
         )
-        for raw in record.get("leadership_roles") or []
+        for raw in _objects(record, "leadership_roles", what)
     )
-    full = name.get("official_full") if isinstance(name.get("official_full"), str) else None
+    others = _objects(record, "other_names", what)
+    full = _words(name.get("official_full"))
     surname = _name_tokens(last)
     alternates: list[tuple[str, ...]] = []
     full_tokens = _name_tokens(full)
@@ -658,20 +710,20 @@ def _person(record: Any, *, listed: bool, what: str) -> _Person:
         # "Darline Graham" is published with the surname "Graham Nordone": the official full
         # name ends differently, so its last word is a surname the sources may print.
         alternates.append(full_tokens[-1:])
-    for other in record.get("other_names") or []:
-        form = _name_tokens(other.get("last"))
+    for other in others:
+        form = _name_tokens(_words(other.get("last")))
         if form and form != surname and form not in alternates:
             alternates.append(form)
     surname_words = set(surname).union(*alternates) if alternates else set(surname)
     given = (
         set(_name_tokens(first))
-        | set(_name_tokens(name.get("middle")))
-        | set(_name_tokens(name.get("nickname")))
+        | set(_name_tokens(_words(name.get("middle"))))
+        | set(_name_tokens(_words(name.get("nickname"))))
     )
     given |= {tok for tok in full_tokens if tok not in surname_words}
-    for other in record.get("other_names") or []:
-        given |= set(_name_tokens(other.get("first")))
-    display = full or " ".join(part for part in (first, last, name.get("suffix")) if part)
+    for other in others:
+        given |= set(_name_tokens(_words(other.get("first"))))
+    display = full or " ".join(part for part in (first, last, _words(name.get("suffix"))) if part)
     return _Person(
         bioguide=bioguide,
         first=first,
@@ -980,12 +1032,15 @@ class Roster:
         fetched_at: str | None = None,
         committees_published: bool | None = None,
         committees_seen: str | None = None,
+        skipped: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
         """Internal: use :meth:`from_upstream`, :meth:`from_members` or :func:`load_roster`.
         ``Roster()`` is an empty roster in which nobody matches. ``committees_published``
         overrides the checks on the committee file (records given by the caller);
         ``committees_seen`` is when the committee file's current content was first seen (UTC ISO),
-        which tells a file left over from the previous Congress."""
+        which tells a file left over from the previous Congress; ``skipped``: see
+        :attr:`skipped`."""
+        self._skipped = {name: tuple(found) for name, found in (skipped or {}).items() if found}
         self._people: dict[str, _Person] = {}
         for person in people:
             self._people.setdefault(person.bioguide, person)
@@ -1018,6 +1073,13 @@ class Roster:
             return self._congress
         status = self._status()
         return status.data_congress if status.data_congress is not None else status.calendar
+
+    @property
+    def skipped(self) -> dict[str, tuple[str, ...]]:
+        """The legislator records of the data set that could not be read and are left out of the
+        roster, by file name: one sentence each, naming the record and the part that is missing
+        or out of shape. Empty when every record was read."""
+        return dict(self._skipped)
 
     @property
     def has_committees(self) -> bool:
@@ -1068,14 +1130,17 @@ class Roster:
         """A roster from records laid out like the four files of the data set (whole or slimmed
         with :func:`slim_legislator`). ``historical`` is taken as given: :func:`load_roster`
         passes only the legislators who left after :func:`departed_cutoff`. ``committees_seen``:
-        see :class:`Roster`."""
-        people = [
-            _person(record, listed=True, what=FILE_CURRENT) for record in _as_list(current, FILE_CURRENT)
-        ]
-        people += [
-            _person(record, listed=False, what=FILE_HISTORICAL)
-            for record in _as_list(historical, FILE_HISTORICAL)
-        ]
+        see :class:`Roster`. A legislator record that cannot be read is left out and listed in
+        :attr:`skipped`; a file that is not a list, and the committee files, are refused whole
+        with :class:`LegislatorsError`."""
+        people: list[_Person] = []
+        skipped: dict[str, list[str]] = {}
+        for records, listed, what in ((current, True, FILE_CURRENT), (historical, False, FILE_HISTORICAL)):
+            for record in _as_list(records, what):
+                try:
+                    people.append(_person(record, listed=listed, what=what))
+                except LegislatorsError as exc:
+                    skipped.setdefault(what, []).append(str(exc))
         known = _committees(committees)
         return cls(
             people,
@@ -1087,6 +1152,7 @@ class Roster:
             source=source,
             fetched_at=fetched_at,
             committees_seen=committees_seen,
+            skipped=skipped,
         )
 
     @classmethod
@@ -1192,15 +1258,34 @@ class Roster:
         column and, when given, the report itself); then everybody who ever sat in the Senate.
         House members are not searched: without a state a namesake could not be told apart.
 
-        ``sitting`` and ``former`` are decided by the published terms on the filing date.
+        ``sitting`` and ``former`` are decided by the published terms on the filing date. An
+        ``unknown`` answer also names the records left out as unreadable (:attr:`skipped`), as the
+        filer may be one of them.
         """
         day = parse_date(ref.filing_date) or to_eastern(self._clock()).date()
         if ref.source == SRC_HOUSE:
-            return self._match_house(_house_filer(ref, report), _parse_seat(ref.state_district), ref, day)
-        if ref.source == SRC_SENATE:
-            return self._match_senate(_senate_filer(ref, report), day)
-        return MemberMatch(
-            MATCH_UNKNOWN, None, f"reports from source '{ref.source}' are not matched to legislators"
+            found = self._match_house(_house_filer(ref, report), _parse_seat(ref.state_district), ref, day)
+        elif ref.source == SRC_SENATE:
+            found = self._match_senate(_senate_filer(ref, report), day)
+        else:
+            return MemberMatch(
+                MATCH_UNKNOWN, None, f"reports from source '{ref.source}' are not matched to legislators"
+            )
+        left_out = self._left_out()
+        if found.status == MATCH_UNKNOWN and left_out:
+            found = replace(found, how=f"{found.how} {left_out}: the filer may be among them.")
+        return found
+
+    def _left_out(self) -> str:
+        """One sentence on the records left out as unreadable, or "" when there are none."""
+        records = [message for found in self._skipped.values() for message in found]
+        if not records:
+            return ""
+        shown = "; ".join(records[:3]) + ("; ..." if len(records) > 3 else "")
+        many = len(records) != 1
+        return (
+            f"The data set has {len(records)} legislator record{'s' if many else ''} that cannot be read "
+            f"and {'are' if many else 'is'} left out of the roster ({shown})"
         )
 
     def _match_house(
@@ -1627,6 +1712,9 @@ class Roster:
         stamp = parse_iso(self.as_of)
         age = None if stamp is None else round((self._clock() - stamp).total_seconds() / 3600.0, 2)
         notes = sorted(set(status.gaps.values()))
+        left_out = self._left_out()
+        if left_out:
+            notes.append(f"{left_out}.")
         if status.stale:
             notes.append(
                 f"The data set's terms stop in the {_ordinal(status.data_congress or 0)} Congress; the "
@@ -1648,6 +1736,7 @@ class Roster:
             "with_committees": sum(1 for member in members if member.seats),
             "has_committees": self.has_committees,
             "source": self._source,
+            "skipped": [message for found in self._skipped.values() for message in found],
             "notes": notes,
         }
 
@@ -1739,8 +1828,33 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _last_end(record: Mapping[str, Any]) -> str:
-    return max((str(term.get("end") or "") for term in record.get("terms") or []), default="")
+def _last_end(record: Any) -> str:
+    """The latest term end printed in a legislator record, as text; "" when none can be read."""
+    terms = record.get("terms") if isinstance(record, Mapping) else None
+    if not isinstance(terms, list):
+        return ""
+    return max((str(term.get("end") or "") for term in terms if isinstance(term, Mapping)), default="")
+
+
+def _check_readable(roster: Roster, current: Sequence[Any], departed: Sequence[Any]) -> None:
+    """Refuse a refresh whose legislator files are implausible: fewer than
+    :data:`MIN_PLAUSIBLE_LEGISLATORS` legislators in office can be read, or more than
+    :data:`MAX_UNREADABLE_SHARE` of the records of either list cannot."""
+    serving = len(roster.members())
+    unreadable = roster.skipped
+    if serving < MIN_PLAUSIBLE_LEGISLATORS:
+        more = len(unreadable.get(FILE_CURRENT, ()))
+        raise LegislatorsError(
+            f"{FILE_CURRENT} lists {serving} legislators; fewer than {MIN_PLAUSIBLE_LEGISLATORS} is refused"
+            + (f" ({more} more records cannot be read)" if more else "")
+        )
+    for name, records in ((FILE_CURRENT, current), (FILE_HISTORICAL, departed)):
+        found = unreadable.get(name, ())
+        if len(found) > MAX_UNREADABLE_SHARE * len(records):
+            raise LegislatorsError(
+                f"{len(found)} of the {len(records)} legislator records of {name} cannot be read; more than "
+                f"{MAX_UNREADABLE_SHARE:.0%} is refused (the first: {found[0]})"
+            )
 
 
 def _roster_from_snapshot(
@@ -1789,6 +1903,16 @@ async def _get(http: Http, url: str, *, conditional: bool) -> Any:
     raise LegislatorsError(f"{url} redirects more than {MAX_REDIRECTS} times")
 
 
+def _same_validators(cached: Mapping[str, Any] | None, kept: Mapping[str, Any] | None) -> bool:
+    """Whether the validators Http keeps for a file (``store.cache_validators``) are the ones the
+    stored snapshot recorded with that file's content: the same ETag and the same Last-Modified.
+    A file that was sent with neither has nothing to compare, and so never matches."""
+    if not cached or not kept:
+        return False
+    pair = (cached.get("etag"), cached.get("last_modified"))
+    return any(pair) and pair == (kept.get("etag"), kept.get("last_modified"))
+
+
 async def _refresh(
     http: Http,
     store: Store,
@@ -1798,27 +1922,35 @@ async def _refresh(
 ) -> Roster:
     """Fetch the four files, build the new snapshot and store it. Nothing is written before all
     four files are in hand and the roster they describe has been built; any failure, including
-    files that cannot be read, raises :class:`LegislatorsError` or :class:`HTTPError`."""
+    files that cannot be read, raises :class:`LegislatorsError` or :class:`HTTPError`.
+
+    A 304 is trusted only for a file whose validators, as Http keeps them, are the ones the stored
+    snapshot recorded with its content (:func:`_same_validators`). Http records the validators of a
+    file as soon as it comes back in full, before the snapshot is written, so a refresh that stopped
+    in between (an error, a task cancelled at shutdown, a killed process) leaves validators that the
+    stored snapshot does not have. Such a file is asked for again without them, and a 304 can never
+    pair the stored copy of one file with new copies of the others."""
     old = stored[0] if stored else None
     old_files = (old or {}).get("files") or {}
     parts: dict[str, Any] = {}
     files: dict[str, dict[str, Any]] = {}
-    downloaded: list[str] = []
     today = to_eastern(stamp).date()
     try:
         for name in SOURCE_FILES:
             url = BASE_URL + name
-            if old is None:
-                # Validators kept from a snapshot that is gone would turn this download into a 304
-                # for content that is not stored; asking without them still records the new ones.
+            kept = old_files.get(name) if old is not None else None
+            if not _same_validators(store.cache_validators(url), kept):
+                # Asking without validators still records the new ones with the download.
                 store.cache_forget(url)
+                kept = None
             response = await _get(http, url, conditional=True)
             if response.not_modified:
-                if old is None:
-                    raise LegislatorsError(f"{url} answered 304 Not Modified although no copy is stored")
-                files[name] = dict(old_files.get(name) or {})
+                if kept is None:
+                    raise LegislatorsError(
+                        f"{url} answered 304 Not Modified although no copy is stored with the validators sent"
+                    )
+                files[name] = dict(kept)
                 continue
-            downloaded.append(url)
             try:
                 parts[name] = json.loads(response.content)
             except ValueError as exc:
@@ -1843,14 +1975,14 @@ async def _refresh(
             ]
         else:
             departed = [record for record in old["departed"] if _last_end(record) >= cutoff]
-        listed = {(record.get("id") or {}).get("bioguide") for record in current + departed}
+        listed = {_bioguide_of(record) for record in current + departed}
         if old is not None:
             # Nobody vanishes: a legislator the new files no longer carry (the two lists are
             # published separately) stays as departed with the stored record.
             departed += [
                 record
                 for record in old["current"] + old["departed"]
-                if (record.get("id") or {}).get("bioguide") not in listed and _last_end(record) >= cutoff
+                if _bioguide_of(record) not in listed and _last_end(record) >= cutoff
             ]
         if FILE_COMMITTEES in parts:
             committees = [
@@ -1864,10 +1996,6 @@ async def _refresh(
             membership = _slim_membership(parts[FILE_MEMBERSHIP])
         else:
             membership = old["membership"]
-        if len(current) < MIN_PLAUSIBLE_LEGISLATORS:
-            raise LegislatorsError(
-                f"{FILE_CURRENT} lists {len(current)} legislators; fewer than {MIN_PLAUSIBLE_LEGISLATORS} is refused"
-            )
         content = {
             "current": current,
             "departed": departed,
@@ -1890,19 +2018,17 @@ async def _refresh(
             **content,
         }
         roster = _roster_from_snapshot(snapshot, as_of=as_of, fetched_at=fetched_at, clock=clock)
+        _check_readable(roster, current, departed)
         facts = roster.describe()
-    except (HTTPError, LegislatorsError, KeyError, TypeError, AttributeError, ValueError) as exc:
-        # Http has already stored the validators of every file that came back in full. Without
-        # the new snapshot they would turn the next refresh into a 304 for content never kept.
-        for url in downloaded:
-            store.cache_forget(url)
-        if isinstance(exc, (HTTPError, LegislatorsError)):
-            raise
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise LegislatorsError(
             f"the files of {BASE_URL} could not be read: {type(exc).__name__}: {exc}"
         ) from exc
 
-    if changed:
+    if changed or files != old_files:
+        # A file can come back in full with content that slims to the stored records (a field this
+        # module does not keep changed): its new validators are stored with the snapshot, or the
+        # next refresh could not trust a 304 for it and would download it again.
         store.kv_set(KV_SNAPSHOT, snapshot)
     if changed or (stored is not None and stored[1].get("published") != identity):
         store.replace_members([_member_row(member) for member in roster.members()])
@@ -1921,8 +2047,16 @@ async def _refresh(
             "counts": {
                 key: facts[key] for key in ("members", "house", "senate", "departed", "with_committees")
             },
+            "skipped": facts["skipped"],
         },
     )
+    if facts["skipped"]:
+        log.warning(
+            "%d legislator records of %s cannot be read and are left out of the roster: %s",
+            len(facts["skipped"]),
+            BASE_URL,
+            "; ".join(facts["skipped"]),
+        )
     return roster
 
 
@@ -1970,6 +2104,10 @@ async def load_roster(
     logs one warning and returns that snapshot. With nothing stored, a failure raises
     :class:`LegislatorsError`. ``Roster.as_of`` is the last time the source confirmed the
     content (a download or a 304), so an old ``as_of`` means refreshes are failing.
+
+    A legislator record that cannot be read does not fail the refresh: it is left out of the
+    roster, named in ``Roster.skipped`` and ``describe()``, and logged as a warning; the files are
+    refused only when they are implausible as a whole (:func:`_check_readable`).
     """
     stamp = now()
     stored = _stored(store)

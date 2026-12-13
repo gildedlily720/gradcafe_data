@@ -28,7 +28,17 @@ Eastern time.
 Every request goes through :class:`insiderdesk.http.Http`, which sets the User-Agent, paces sec.gov
 hosts at 4 requests a second, retries, and raises ``ConfigurationError`` when no contact is declared;
 that error is left to propagate. Functions here raise :class:`EdgarError` for an unknown filing or
-CIK and for a body they cannot read; transport and refusal errors stay ``HTTPError`` / ``HostBlocked``.
+CIK, for a body they cannot read and for a redirect; transport and refusal errors stay ``HTTPError`` /
+``HostBlocked``.
+
+Three rules keep what EDGAR sends from steering the desk; they follow from the format, not from a
+live observation. Redirects are never followed: the request carries the operator's contact address,
+and a 3xx is refused as :class:`EdgarError` instead of being sent on to wherever ``Location`` points.
+A link the feed gives is kept only when it is an ``https://www.sec.gov`` address inside the archive
+folder of the same accession (:func:`checked_link`); any other link is replaced by the published
+layout. Identifiers are read from ASCII digits only, and a feed time without a zone or offset leaves
+the acceptance time unknown rather than being read as UTC. :func:`redact_contact` takes the contact
+address and any other e-mail address out of text a server echoed back.
 """
 
 from __future__ import annotations
@@ -38,6 +48,7 @@ import re
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
+from urllib.parse import quote, quote_plus
 from xml.etree.ElementTree import Element, ParseError
 
 from defusedxml import ElementTree as SafeET
@@ -53,6 +64,7 @@ __all__ = [
     "Issuer",
     "Submission",
     "accession_nodash",
+    "checked_link",
     "cik10",
     "current_feed",
     "fetch_issuer",
@@ -66,6 +78,7 @@ __all__ = [
     "parse_issuer",
     "parse_submission",
     "recent_form4s",
+    "redact_contact",
     "search_form4",
     "submission_url",
 ]
@@ -85,7 +98,17 @@ EFTS_MAX_WINDOW = 10_000  # verified: offset + page size above this answers an e
 ISSUER_KEY = "sec:issuer:{cik}"
 TICKERS_LOADED_KEY = "sec:tickers:loaded_at"
 
-_ACCESSION = re.compile(r"(?<!\d)\d{10}-\d{2}-\d{6}(?!\d)")
+# Identifiers are ASCII digits: ``\d`` would also take Arabic-Indic or full-width digits, which
+# ``int()`` accepts and EDGAR never uses.
+_ACCESSION = re.compile(r"(?<![0-9])[0-9]{10}-[0-9]{2}-[0-9]{6}(?![0-9])")
+_ARCHIVE_LINK = re.compile(
+    r"https://www\.sec\.gov/Archives/edgar/data/[0-9]{1,10}/(?P<folder>[0-9]{18})"
+    r"(?:/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*)?)?"
+)
+_ADDRESS = re.compile(r"[\w.+-]+(?:@|%40)[\w-]+(?:\.[\w-]+)+", re.I)
+# A zone or offset written right after a clock time; a bare date such as 2026-12-10 has neither.
+_ZONE = re.compile(r"[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]+)?)?(?:Z|[+-][0-9]{2}(?::?[0-9]{2})?)$", re.I)
+_MIN_CONTACT_PIECE = 4  # a shorter name part would blank ordinary words of an error message
 
 
 class EdgarError(RuntimeError):
@@ -148,6 +171,58 @@ def submission_url(cik: str | int, accession: str) -> str:
     return f"{_folder(cik, accession)}/{_accession(accession)}.txt"
 
 
+def checked_link(link: str | None, accession: str) -> str | None:
+    """``link`` without surrounding spaces when it points into the archive folder of ``accession``.
+
+    Only ``https://www.sec.gov/Archives/edgar/data/<cik>/<accession without dashes>/`` and one file
+    name below it pass, which is the shape the feed is documented to carry; another host, plain http,
+    another filing's folder, a query, a fragment or a ``..`` segment gives None, and the caller builds
+    the address with :func:`index_url` instead. Raises :class:`EdgarError` for an accession that
+    cannot be named.
+    """
+    text = (link or "").strip()
+    found = _ARCHIVE_LINK.fullmatch(text)
+    if found is None or found["folder"] != accession_nodash(accession):
+        return None
+    return text
+
+
+def redact_contact(text: str, contact: str = "") -> str:
+    """``text`` with the declared contact and every e-mail address taken out.
+
+    A server may echo the User-Agent back in an error body, and that header carries the operator's
+    name and address. The whole ``contact``, its name part (what is left once the address is
+    removed) and their URL-encoded spellings become ``[contact]``, matched without regard to case;
+    pieces shorter than four characters are left alone. Any remaining e-mail address, also with its
+    ``@`` written ``%40``, becomes ``[address]``.
+    """
+    contact = contact.strip()
+    pieces: set[str] = set()
+    for piece in (contact, " ".join(_ADDRESS.sub(" ", contact).split())):
+        if len(piece) >= _MIN_CONTACT_PIECE:
+            pieces.update((piece, quote(piece), quote_plus(piece)))
+    for piece in sorted(pieces, key=len, reverse=True):
+        text = re.sub(re.escape(piece), "[contact]", text, flags=re.I)
+    return _ADDRESS.sub("[address]", text)
+
+
+async def _get(http: Http, url: str, **kw: Any) -> Response:
+    """One GET to EDGAR that does not follow redirects; a 3xx answer is :class:`EdgarError`.
+
+    The request carries the operator's contact address in its User-Agent, so it is never sent on to
+    the address a ``Location`` header names. The target is left out of the error, since the server
+    chose it.
+    """
+    resp = await http.get(url, follow_redirects=False, **kw)
+    if 300 <= resp.status < 400:
+        raise EdgarError(
+            f"HTTP {resp.status} redirect for {resp.url}; redirects are not followed",
+            url=resp.url,
+            status=resp.status,
+        )
+    return resp
+
+
 # --- what the list endpoints announce -----------------------------------------------------------------
 @dataclass(frozen=True)
 class FeedEntry:
@@ -157,8 +232,8 @@ class FeedEntry:
     submissions list do, EFTS does not). ``ciks`` holds every filer the endpoint names for the
     submission, reporting owners and issuer alike, with no role attached: only the submission itself
     says which one is the issuer. ``names[i]`` belongs to ``ciks[i]`` whenever the two have the same
-    length. ``index_url`` is the link the feed gave, or one built with :func:`index_url` for EFTS and
-    submissions rows. ``xml_name`` is the file name of the ownership XML when the endpoint knows it.
+    length. ``index_url`` is the link the feed gave when :func:`checked_link` accepts it (the built
+    address when it does not), or one built with :func:`index_url` for EFTS and submissions rows. ``xml_name`` is the file name of the ownership XML when the endpoint knows it.
     """
 
     accession: str
@@ -171,9 +246,19 @@ class FeedEntry:
     xml_name: str | None
 
 
+def _has_zone(value: str) -> bool:
+    return bool(_ZONE.search(value.strip()))
+
+
 def _utc_stamp(value: object) -> str | None:
-    """An ISO-8601 timestamp with a zone or offset -> ``YYYY-MM-DDTHH:MM:SSZ``; None when unreadable."""
-    parsed = parse_iso(value) if isinstance(value, str) else None
+    """An ISO-8601 timestamp with a zone or offset -> ``YYYY-MM-DDTHH:MM:SSZ``; None when unreadable.
+
+    A timestamp without a zone is None as well: reading it as UTC, as a plain ISO parser does, would
+    put an Eastern clock time five hours off.
+    """
+    if not isinstance(value, str) or not _has_zone(value):
+        return None
+    parsed = parse_iso(value)
     return iso(parsed) if parsed is not None else None
 
 
@@ -197,10 +282,10 @@ def _warn_or_raise(what: str, seen: int, unreadable: int) -> None:
 
 # --- A. the "latest filings" Atom feed (www.sec.gov; published format, not verified) ----------------------
 _TAG = re.compile(r"<[^>]+>")
-_FILED = re.compile(r"Filed:\s*(\d{4}-\d{2}-\d{2})")
-_TITLE_FILER = re.compile(r"^(?P<name>.*)\((?P<cik>\d{1,10})\)\s*(?:\([^()]*\))?\s*$", re.S)
-_LINK_CIK = re.compile(r"/Archives/edgar/data/(\d{1,10})/")
-_LINK_FOLDER = re.compile(r"/(\d{10})(\d{2})(\d{6})(?:/|$)")
+_FILED = re.compile(r"Filed:\s*([0-9]{4}-[0-9]{2}-[0-9]{2})")
+_TITLE_FILER = re.compile(r"^(?P<name>.*)\((?P<cik>[0-9]{1,10})\)\s*(?:\([^()]*\))?\s*$", re.S)
+_LINK_CIK = re.compile(r"/Archives/edgar/data/([0-9]{1,10})/")
+_LINK_FOLDER = re.compile(r"/([0-9]{10})([0-9]{2})([0-9]{6})(?:/|$)")
 
 
 def _local(tag: str) -> str:
@@ -241,6 +326,11 @@ def _feed_filer(title: str, link: str) -> tuple[str, str] | None:
     return (cik10(folder.group(1)), rest.strip()) if folder else None
 
 
+def _built_link(refused: bool, filers: dict[str, str], accession: str) -> str | None:
+    """The published-layout address that stands in for a feed link :func:`checked_link` refused."""
+    return index_url(next(iter(filers)), accession) if refused and filers else None
+
+
 def parse_current_feed(atom: bytes | str) -> list[FeedEntry]:
     """Read the "latest filings" Atom feed into one :class:`FeedEntry` per Form 4 or 4/A.
 
@@ -248,8 +338,11 @@ def parse_current_feed(atom: bytes | str) -> list[FeedEntry]:
     per filer (reporting owners and issuer), so entries are merged by accession; the result keeps the
     order of first appearance, which is the feed's own order, newest first. The form is taken from
     ``<category term>`` and falls back to the title prefix; the accession from ``<id>``, then the
-    link, then the summary; ``accepted_at`` from ``<updated>``, which carries its own UTC offset.
-    Element names are matched without their namespace.
+    link, then the summary; ``accepted_at`` from ``<updated>``, which carries its own UTC offset. An
+    ``<updated>`` time without a zone leaves ``accepted_at`` None and is logged once per page.
+    ``index_url`` is the first link that :func:`checked_link` accepts. A link that fails the check is
+    replaced by the address :func:`index_url` builds on the first filer named; an entry that gives no
+    link at all keeps None. Element names are matched without their namespace.
 
     Forms other than 4 and 4/A are dropped. A Form 4 entry without a readable accession is skipped
     and logged. Raises :class:`EdgarError` when the document is not an Atom feed, or when it has
@@ -263,7 +356,7 @@ def parse_current_feed(atom: bytes | str) -> list[FeedEntry]:
         raise EdgarError(f"not an Atom feed: the root element is <{_local(root.tag)}>")
 
     merged: dict[str, dict[str, Any]] = {}
-    seen = unreadable = 0
+    seen = unreadable = zoneless = 0
     for node in root:
         if _local(node.tag) != "entry":
             continue
@@ -283,17 +376,34 @@ def parse_current_feed(atom: bytes | str) -> list[FeedEntry]:
             unreadable += 1
             continue
         filed = _FILED.search(summary)
+        updated = _child_text(node, "updated")
+        if updated and not _has_zone(updated):
+            zoneless += 1
         entry = merged.setdefault(
             accession,
-            {"form": form, "accepted_at": None, "filed_date": None, "filers": {}, "index_url": None},
+            {
+                "form": form,
+                "accepted_at": None,
+                "filed_date": None,
+                "filers": {},
+                "index_url": None,
+                "refused": False,
+            },
         )
-        entry["accepted_at"] = entry["accepted_at"] or _utc_stamp(_child_text(node, "updated"))
+        entry["accepted_at"] = entry["accepted_at"] or _utc_stamp(updated)
         entry["filed_date"] = entry["filed_date"] or (_day(filed.group(1)) if filed else None)
-        entry["index_url"] = entry["index_url"] or link or None
+        entry["index_url"] = entry["index_url"] or checked_link(link, accession)
+        entry["refused"] = entry["refused"] or bool(link and checked_link(link, accession) is None)
         filer = _feed_filer(title, link)
         if filer is not None:
             entry["filers"].setdefault(filer[0], filer[1])
     _warn_or_raise("EDGAR latest-filings feed", seen, unreadable)
+    if zoneless:
+        log.warning(
+            "EDGAR latest-filings feed: %d entries give an <updated> time without a zone; "
+            "their acceptance time is left unknown",
+            zoneless,
+        )
     return [
         FeedEntry(
             accession=accession,
@@ -302,7 +412,7 @@ def parse_current_feed(atom: bytes | str) -> list[FeedEntry]:
             filed_date=entry["filed_date"],
             ciks=tuple(entry["filers"]),
             names=tuple(entry["filers"].values()),
-            index_url=entry["index_url"],
+            index_url=entry["index_url"] or _built_link(entry["refused"], entry["filers"], accession),
             xml_name=None,
         )
         for accession, entry in merged.items()
@@ -327,7 +437,7 @@ async def current_feed(http: Http, *, start: int = 0, count: int = 100) -> list[
         "count": str(count),
         "output": "atom",
     }
-    resp = await http.get(CURRENT_FEED_URL, params=params)
+    resp = await _get(http, CURRENT_FEED_URL, params=params)
     try:
         return parse_current_feed(resp.content)
     except EdgarError as exc:
@@ -336,7 +446,7 @@ async def current_feed(http: Http, *, start: int = 0, count: int = 100) -> list[
 
 # --- EFTS full-text search as a dated list (efts.sec.gov; verified live) ---------------------------------
 _EFTS_NAME = re.compile(
-    r"^(?P<name>.*?)(?:\s{2,}\([A-Z0-9][A-Z0-9.\-]*(?:,\s*[A-Z0-9][A-Z0-9.\-]*)*\))?\s+\(CIK \d{1,10}\)\s*$"
+    r"^(?P<name>.*?)(?:\s{2,}\([A-Z0-9][A-Z0-9.\-]*(?:,\s*[A-Z0-9][A-Z0-9.\-]*)*\))?\s+\(CIK [0-9]{1,10}\)\s*$"
 )
 
 
@@ -385,7 +495,8 @@ def parse_efts(payload: dict[str, Any]) -> tuple[list[FeedEntry], int]:
     a capped 10,000 in the capture). Without that aggregation the capped value is returned.
 
     Raises :class:`EdgarError` when the body has no result list. EFTS answers HTTP 200 with
-    ``errorType`` / ``errorMessage`` instead of results when asked to page past its 10,000 window.
+    ``errorType`` / ``errorMessage`` instead of results when asked to page past its 10,000 window;
+    that message is quoted in the error with any e-mail address taken out (:func:`redact_contact`).
     """
     hits = payload.get("hits") if isinstance(payload, dict) else None
     rows = hits.get("hits") if isinstance(hits, dict) else None
@@ -394,7 +505,8 @@ def parse_efts(payload: dict[str, Any]) -> tuple[list[FeedEntry], int]:
         reason = (
             payload.get("errorMessage") or payload.get("errorType") if isinstance(payload, dict) else None
         )
-        raise EdgarError(f"EFTS did not return search results: {str(reason or 'no hits object')[:300]}")
+        echoed = redact_contact(str(reason or "no hits object"))[:300]
+        raise EdgarError(f"EFTS did not return search results: {echoed}")
 
     entries: dict[str, FeedEntry] = {}
     unreadable = 0
@@ -445,7 +557,7 @@ async def search_form4(http: Http, start: date, end: date, *, offset: int = 0) -
     }
     if offset:
         params["from"] = str(offset)
-    resp = await http.get(EFTS_URL, params=params)
+    resp = await _get(http, EFTS_URL, params=params)
     try:
         return parse_efts(_json(resp))
     except EdgarError as exc:
@@ -461,11 +573,11 @@ def _json(resp: Response) -> Any:
 
 
 # --- B. the complete submission text file (www.sec.gov; published format, not verified) -------------------
-_SEC_DOCUMENT = re.compile(r"<SEC-DOCUMENT>\s*(\d{10}-\d{2}-\d{6})")
-_HEADER_STAMP = re.compile(r"<ACCEPTANCE-DATETIME>\s*(\d{14})")
+_SEC_DOCUMENT = re.compile(r"<SEC-DOCUMENT>\s*([0-9]{10}-[0-9]{2}-[0-9]{6})")
+_HEADER_STAMP = re.compile(r"<ACCEPTANCE-DATETIME>\s*([0-9]{14})")
 _DOCUMENT = re.compile(r"<DOCUMENT>(.*?)(?=</DOCUMENT>|<DOCUMENT>|\Z)", re.S)
 _XML_BLOCK = re.compile(r"<XML>(.*?)</XML>", re.S)
-_SIC = re.compile(r"\[(\d{3,4})\]")
+_SIC = re.compile(r"\[([0-9]{3,4})\]")
 _TOP_KEYS = (
     "ACCESSION NUMBER",
     "CONFORMED SUBMISSION TYPE",
@@ -504,7 +616,7 @@ class Submission:
 
 def _compact_date(value: str | None) -> str | None:
     """``20261209`` -> ``2026-12-09``; None when the value is not a calendar date in that form."""
-    if not value or not re.fullmatch(r"\d{8}", value.strip()):
+    if not value or not re.fullmatch(r"[0-9]{8}", value.strip()):
         return None
     text = value.strip()
     return _day(f"{text[:4]}-{text[4:6]}-{text[6:]}")
@@ -646,7 +758,7 @@ async def fetch_submission(http: Http, cik: str | int, accession: str) -> Submis
     """
     wanted = _accession(accession)
     url = submission_url(cik, wanted)
-    resp = await http.get(url, ok_statuses=(404,))
+    resp = await _get(http, url, ok_statuses=(404,))
     if resp.status == 404:
         raise EdgarError(f"EDGAR has no such submission: HTTP 404 for {url}", url=url, status=404)
     try:
@@ -790,7 +902,7 @@ async def fetch_issuer(http: Http, store: Store, cik: str | int) -> tuple[Issuer
     """
     padded = cik10(cik)
     url = SUBMISSIONS_URL.format(cik=padded)
-    resp = await http.get(url, ok_statuses=(404,))
+    resp = await _get(http, url, ok_statuses=(404,))
     if resp.status == 404:
         raise EdgarError(f"EDGAR has no filer with CIK {padded}: HTTP 404 for {url}", url=url, status=404)
     try:
@@ -892,7 +1004,7 @@ async def load_ticker_map(http: Http, store: Store, *, max_age_hours: float = 24
     loaded_at = parse_iso(loaded) if isinstance(loaded, str) else None
     if loaded_at is not None and utcnow() - loaded_at < timedelta(hours=max_age_hours):
         return 0
-    resp = await http.get(TICKERS_URL)
+    resp = await _get(http, TICKERS_URL)
     try:
         rows = _ticker_rows(_json(resp))
     except EdgarError as exc:

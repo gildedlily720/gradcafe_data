@@ -1,9 +1,11 @@
-// 03 Tape: every record the bots scanned, newest first, kept and killed, with the verdict and the
-// kill reason in words. Source is filtered by the API (so history rows come along); verdict and
-// text are filtered here. Rows that arrive while the page is open are marked for a few seconds.
+// 03 Tape: every record the bots scanned in the chosen window, newest first, kept and killed, with
+// the verdict and the kill reason in words. Source is filtered by the API (so history rows come
+// along); the window, verdict and text are filtered here. Fifty rows at a time, so the keyboard
+// does not have to walk through hundreds of record links. Rows that arrive while the page is open
+// are marked for a few seconds.
 
 import { byId, fill, h, markNew, reconcile, recordLink, safeHref, setAttr, setText } from "../dom.js";
-import { DASH, etCell, etStamp, int, isNum, isText, outcomePrice, shortAddress, usd } from "../format.js";
+import { DASH, etCell, etStamp, int, isNum, isText, outcomePrice, parseTs, shortAddress, usd } from "../format.js";
 import { SOURCE_NAMES } from "./funnel.js";
 
 const VERDICTS = {
@@ -14,12 +16,14 @@ const VERDICTS = {
 };
 const ERROR_REASON = "Fetch or parse failed; it will be tried again";
 const LIMIT = 500;
+const PAGE = 50;
 
 const state = {
   items: [],
   verdict: "",
   query: "",
   source: "",
+  rows: PAGE,
   seen: new Set(),
   primed: false,
   ctx: null,
@@ -30,6 +34,7 @@ export function init(ctx) {
   byId("tape-source").addEventListener("change", (event) => {
     state.source = event.target.value;
     state.primed = false;
+    state.rows = PAGE;
     paint(new Set());
     ctx.reloadTape(state.source);
   });
@@ -37,6 +42,7 @@ export function init(ctx) {
     input.addEventListener("change", () => {
       if (!input.checked) return;
       state.verdict = input.value;
+      state.rows = PAGE;
       paint(new Set());
     });
   }
@@ -45,8 +51,13 @@ export function init(ctx) {
     window.clearTimeout(timer);
     timer = window.setTimeout(() => {
       state.query = event.target.value.trim().toLowerCase();
+      state.rows = PAGE;
       paint(new Set());
     }, 120);
+  });
+  byId("tape-more").addEventListener("click", () => {
+    state.rows += PAGE;
+    paint(new Set());
   });
 }
 
@@ -61,6 +72,17 @@ export function render(data, ctx) {
   }
   state.primed = true;
   paint(fresh);
+}
+
+/** Paint again with what is loaded (the window changed). */
+export function repaint() {
+  if (state.primed) paint(new Set());
+}
+
+function inWindow(item, since) {
+  if (!since) return true;
+  const at = parseTs(item.at);
+  return at !== null && at >= since;
 }
 
 function matches(item) {
@@ -80,7 +102,11 @@ function paint(fresh) {
   const ctx = state.ctx;
   if (!ctx) return;
   const today = ctx.today();
-  const shown = state.items.filter(matches);
+  const win = ctx.window();
+  const since = win ? win.since : null;
+  const windowed = state.items.filter((item) => inWindow(item, since));
+  const matching = windowed.filter(matches);
+  const shown = matching.slice(0, state.rows);
   const body = byId("tape-body");
   const created = reconcile(
     body,
@@ -105,30 +131,39 @@ function paint(fresh) {
   );
   markNew(new Set([...created].filter((tr) => fresh.has(tr.dataset.key))));
 
-  const total = state.items.length;
+  const more = byId("tape-more");
+  const left = matching.length - shown.length;
+  more.parentElement.hidden = left <= 0;
+  setText(more, left > 0 ? `Show ${int(Math.min(PAGE, left))} more (${int(left)} not shown yet)` : "");
+
+  const label = win ? win.label : "in this window";
+  setText(byId("tape-meta"), `every record scanned ${label}, newest first`);
+  const loaded = state.items.length;
   const filtered = state.source || state.verdict || state.query;
   let count;
-  if (!total) count = "no records";
-  else if (filtered) count = `${int(shown.length)} of ${int(total)} shown`;
-  else count = total >= LIMIT ? `latest ${int(total)} records` : `${int(total)} ${total === 1 ? "record" : "records"}`;
+  if (!loaded) count = "no records";
+  else if (filtered) count = `${int(matching.length)} of ${int(windowed.length)} in this window`;
+  else count = `${int(windowed.length)} in this window`;
+  if (loaded >= LIMIT) count += ` · newest ${int(LIMIT)} loaded`;
   setText(byId("tape-count"), count);
 
   const empty = byId("tape-empty");
   if (shown.length) {
     empty.hidden = true;
-  } else if (total && filtered) {
+  } else if (windowed.length && filtered) {
     const clear = h("button", { type: "button", class: "linkish" }, "Clear the filters");
     clear.addEventListener("click", clearFilters);
-    fill(empty, "No record matches these filters. ", clear);
+    fill(empty, "No record in this window matches these filters. ", clear);
     empty.hidden = false;
   } else {
     const where = state.source ? `${SOURCE_NAMES[state.source] || state.source} ` : "";
-    fill(empty, emptyText(where, ctx));
+    fill(empty, emptyText(where, loaded > 0, label, ctx));
     empty.hidden = false;
   }
 }
 
-function emptyText(where, ctx) {
+function emptyText(where, anyLoaded, label, ctx) {
+  if (anyLoaded) return `No ${where}record was scanned ${label}. A wider window in the masthead shows older rows.`;
   const attached = ctx.overview && ctx.overview.engine_attached === true;
   return attached
     ? `No ${where}records scanned yet. Rows appear here the moment a bot reads one.`
@@ -139,6 +174,7 @@ function clearFilters() {
   state.verdict = "";
   state.query = "";
   state.source = "";
+  state.rows = PAGE;
   state.primed = false;
   byId("tape-q").value = "";
   byId("tape-source").value = "";
@@ -146,6 +182,17 @@ function clearFilters() {
   paint(new Set());
   state.ctx.reloadTape("");
   byId("tape-source").focus();
+}
+
+/** The form under the source name, only when it adds something to that name. */
+function formNote(item) {
+  if (item.source === "polymarket") return "fill";
+  const form = isText(item.form_type) ? item.form_type.trim() : "";
+  const name = String(SOURCE_NAMES[item.source] || item.source_label || "").toUpperCase();
+  if (!form || name.endsWith(form.toUpperCase())) return "";
+  if (/\/A$/i.test(form)) return "amendment";
+  if (/^PTR-paper$/i.test(form)) return "paper";
+  return form;
 }
 
 function update(tr, item, today) {
@@ -162,11 +209,11 @@ function update(tr, item, today) {
   setAttr(cells[0], "title", seenTitle);
 
   setText(cells[1].firstChild, SOURCE_NAMES[item.source] || item.source_label || item.source);
-  setText(cells[1].lastChild, item.source === "polymarket" ? "fill" : text(item.form_type, ""));
+  setText(cells[1].lastChild, formNote(item));
 
   const who = cells[2].firstChild;
   setText(who, isText(item.actor) ? shortAddress(item.actor) : DASH);
-  setAttr(who, "title", isText(item.actor) && item.actor.length > 24 ? item.actor : null);
+  setAttr(cells[2], "title", isText(item.actor) ? item.actor : null);
   const extra = [];
   if (isNum(item.actor_rank)) extra.push(`#${int(item.actor_rank)}`);
   if (item.is_backfill === true) extra.push("history");
@@ -176,7 +223,7 @@ function update(tr, item, today) {
   const [main, sub] = what(item);
   setText(cells[3].firstChild, main);
   setText(cells[3].lastChild, sub);
-  setAttr(cells[3], "title", isText(item.subject_name) && item.subject_name.length > 60 ? item.subject_name : null);
+  setAttr(cells[3], "title", [main, sub].filter((v) => isText(v) && v !== DASH).join(" · ") || null);
 
   const verdict = cells[4].firstChild;
   verdict.className = `verdict v-${item.disposition in VERDICTS ? item.disposition : "unknown"}`;
@@ -214,10 +261,4 @@ function reason(item) {
 
 function text(value, fallback) {
   return isText(value) ? value : fallback;
-}
-
-export function failed(message) {
-  const empty = byId("tape-empty");
-  setText(empty, `The tape could not be loaded: ${message}`);
-  empty.hidden = false;
 }

@@ -4,7 +4,7 @@
 // row. The address carries #signal-<id> so the view survives a reload.
 
 import { ApiError, getView, paths } from "../api.js";
-import { byId, fill, h, keepScroll, recordLink, setText } from "../dom.js";
+import { byId, fill, h, keepScroll, recordLink, setAttr, setText } from "../dom.js";
 import {
   DASH,
   duration,
@@ -15,6 +15,7 @@ import {
   isNum,
   isText,
   outcomePrice,
+  parseTs,
   pct,
   points,
   price,
@@ -23,6 +24,7 @@ import {
   shortAddress,
   usd,
 } from "../format.js";
+import { deliveryError } from "./briefs.js";
 import { SOURCE_NAMES } from "./funnel.js";
 import { FATES, candidateName, sizeOf } from "./signals.js";
 
@@ -58,9 +60,10 @@ const COMPONENT_LABELS = {
   dissolved: "Dissolved",
 };
 const ROW_VERDICTS = { kept: "Kept", killed: "Killed", unparsed: "Unreadable", error: "Error" };
+const FATE_TONE = { briefed: "kept", passed: "kept-dim", suppressed: "killed-dim", killed: "killed", new: "none" };
 const TX_HASH = /^0x[0-9a-fA-F]{64}$/;
 
-const state = { id: null, raw: null, opener: null, ctx: null, ticket: 0 };
+const state = { id: null, raw: null, data: null, context: "", opener: null, ctx: null, ticket: 0 };
 
 export function init(ctx) {
   state.ctx = ctx;
@@ -85,7 +88,8 @@ export function open(id, opener) {
   state.id = String(id);
   state.opener = opener || null;
   state.raw = null;
-  setText(byId("detail-kicker"), `Signal ${state.id}`);
+  state.data = null;
+  kicker([`Signal ${state.id}`]);
   setText(byId("detail-title"), "Loading");
   fill(byId("detail-body"), h("p", { class: "dt-loading" }, "Loading the full reasoning…"));
   if (!dialog.open) dialog.showModal();
@@ -101,6 +105,25 @@ export function refresh() {
   return load(false);
 }
 
+/** What the detail reads from the rest of the desk: the sample flag, the age limit, the threshold
+ * and the cool-down. When one of them arrives or changes, an open detail is painted again. */
+function contextKey() {
+  const ctx = state.ctx;
+  const o = ctx && ctx.overview ? ctx.overview : {};
+  const r = ctx && ctx.rubric ? ctx.rubric : {};
+  const c = o.config || {};
+  return [o.demo === true, c.alert_max_age_hours, o.threshold, r.alert_cooldown_hours, r.realert_min_gain].join("|");
+}
+
+export function contextChanged() {
+  const key = contextKey();
+  if (key === state.context) return;
+  state.context = key;
+  if (state.data && state.id && byId("detail").open) {
+    keepScroll([byId("detail-body"), byId("detail")], () => paint(state.data));
+  }
+}
+
 async function load(first) {
   const id = state.id;
   const ticket = ++state.ticket;
@@ -108,7 +131,9 @@ async function load(first) {
     const { data, raw } = await getView(paths.signal(id));
     if (ticket !== state.ticket || id !== state.id || raw === state.raw) return;
     state.raw = raw;
-    keepScroll([byId("detail-body")], () => paint(data));
+    state.data = data;
+    state.context = contextKey();
+    keepScroll([byId("detail-body"), byId("detail")], () => paint(data));
   } catch (err) {
     if (ticket !== state.ticket || id !== state.id) return;
     // While the desk is briefly unreachable an open detail keeps what it shows; the page says so.
@@ -118,6 +143,7 @@ async function load(first) {
 
 function failedToLoad(err, id) {
   state.raw = null;
+  state.data = null;
   const missing = err instanceof ApiError && err.status === 404;
   setText(byId("detail-title"), missing ? "No such signal" : "Could not load this signal");
   const retry = h("button", { type: "button", class: "linkish" }, "Try again");
@@ -138,6 +164,7 @@ function closed() {
   const id = state.id;
   state.id = null;
   state.raw = null;
+  state.data = null;
   if (/^#signal-/.test(window.location.hash)) {
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
   }
@@ -154,8 +181,7 @@ function closed() {
 // --- the view --------------------------------------------------------------------------------
 function paint(sig) {
   const ctx = state.ctx;
-  const kicker = [sig.kind_label, `signal ${sig.id}`, sig.is_backfill === true ? "history" : ""].filter(isText);
-  setText(byId("detail-kicker"), kicker.join(" · "));
+  kicker([sig.kind_label, `signal ${sig.id}`, sig.is_backfill === true ? "history" : ""].filter(isText));
   setText(byId("detail-title"), titleOf(sig));
   fill(
     byId("detail-body"),
@@ -167,6 +193,14 @@ function paint(sig) {
     brief(sig),
     everything(sig),
   );
+}
+
+/** The line above the title; on the sample desk it starts with a tag, since on a phone the sheet
+ * covers the page's own sample banner. */
+function kicker(parts) {
+  const demo = Boolean(state.ctx && state.ctx.overview && state.ctx.overview.demo === true);
+  fill(byId("detail-kicker"), demo ? h("span", { class: "dt-sample" }, "Sample data") : null, parts.join(" · "));
+  setAttr(byId("detail"), "data-sample", demo ? "yes" : null);
 }
 
 function titleOf(sig) {
@@ -201,21 +235,21 @@ function verdict(sig, ctx) {
   const lines = [];
   const alert = sig.alert && typeof sig.alert === "object" ? sig.alert : null;
   if (sig.status === "briefed") {
-    lines.push(`Scored ${s ?? DASH}, at or above the threshold of ${t}.`);
+    lines.push(`Scored ${score(sig.score)}, at or above the threshold of ${t}.`);
     if (alert) {
       lines.push(`A brief went out ${etStamp(alert.created_at)}${delivery(alert)}`);
       if (isNum(alert.score) && has && Math.round(alert.score) !== s) {
-        lines.push(`It was briefed at a score of ${score(alert.score)}; scored again later, it now stands at ${s}.`);
+        lines.push(`It was briefed at a score of ${score(alert.score)}; scored again later, it now stands at ${score(sig.score)}.`);
       }
     }
   } else if (sig.status === "passed") {
-    lines.push(`Scored ${s ?? DASH}, at or above the threshold of ${t}. BRIEF sends it on its next run.`);
+    lines.push(`Scored ${score(sig.score)}, at or above the threshold of ${t}. BRIEF sends it on its next run.`);
   } else if (sig.status === "suppressed") {
     const rubric = ctx.rubric || {};
     const cool = isNum(rubric.alert_cooldown_hours) ? `the ${int(rubric.alert_cooldown_hours)}-hour cool-down` : "the cool-down";
     const gain = isNum(rubric.realert_min_gain) ? ` and a repeat needs a score at least ${int(rubric.realert_min_gain)} points higher` : "";
     lines.push(
-      `Scored ${s ?? DASH}, at or above the threshold of ${t}, but the same subject was already briefed inside ${cool}${gain}, so no second brief went out.`,
+      `Scored ${score(sig.score)}, at or above the threshold of ${t}, but the same subject was already briefed inside ${cool}${gain}, so no second brief went out.`,
     );
   } else if (sig.status === "killed") {
     lines.push(killedBecause(sig, ctx, s, t));
@@ -228,7 +262,7 @@ function verdict(sig, ctx) {
   const value = has ? Math.max(0, Math.min(100, sig.score)) : 0;
   const meter = h(
     "span",
-    { class: "meter meter-lg", "aria-hidden": "true", "data-band": !has ? "none" : value >= threshold ? "pass" : "fail" },
+    { class: "meter meter-lg", "aria-hidden": "true", "data-tone": has ? FATE_TONE[sig.status] || "killed" : "none" },
     h("span", { class: "m-fill" }),
     h("span", { class: "m-thr" }),
   );
@@ -257,28 +291,46 @@ function verdict(sig, ctx) {
 function delivery(alert) {
   if (isText(alert.delivered_at)) return `, delivered to ${text(alert.channel, "its channel")} ${etStamp(alert.delivered_at)}.`;
   const tries = isNum(alert.attempts) ? `${int(alert.attempts)} ${alert.attempts === 1 ? "attempt" : "attempts"}` : "attempts";
-  return `, but it has not been delivered (${tries}; last error: ${text(alert.delivery_error, "none recorded")}).`;
+  return `, but it has not been delivered (${tries}): ${deliveryError(alert.delivery_error)}.`;
 }
 
 function killedBecause(sig, ctx, s, t) {
   const code = sig.kill_reason;
   if (code === "score_below_threshold" && s !== null) {
-    return `Scored ${s}: ${t - s} ${t - s === 1 ? "point" : "points"} short of the threshold of ${t}, so it was not briefed.`;
+    return `Scored ${score(s)}: ${int(t - s)} ${t - s === 1 ? "point" : "points"} short of the threshold of ${t}, so it was not briefed.`;
   }
-  if (code === "stale_at_first_sight") {
-    const config = (ctx.overview && ctx.overview.config) || {};
-    const limit = isNum(config.alert_max_age_hours) ? `more than ${int(config.alert_max_age_hours)} hours` : "too long";
-    const details = sig.details || {};
-    const when = isText(details.visible_at) ? details.visible_at : sig.published_at;
-    return (
-      `It became public ${etStamp(when)}, ${limit} before CONVERGENCE first looked at it, so it counts as old news and is never briefed.` +
-      (s !== null ? ` Its score (${s}) is kept for the record.` : "")
-    );
-  }
+  if (code === "stale_at_first_sight") return staleText(sig, ctx, s);
   if (code === "score_error") {
     return "It could not be scored: the record is malformed, so nothing was briefed. Everything recorded for it is listed at the end.";
   }
   return isText(sig.kill_reason_label) ? `Killed: ${sig.kill_reason_label}.` : "Killed.";
+}
+
+/** The age rule, told from the record's own times: when it became public, when the desk first saw
+ * it and when it was last scored. The stored reason is shown below as it was recorded. */
+function staleText(sig, ctx, s) {
+  const config = (ctx.overview && ctx.overview.config) || {};
+  const limitHours = isNum(config.alert_max_age_hours) ? config.alert_max_age_hours : null;
+  const details = sig.details && typeof sig.details === "object" ? sig.details : {};
+  const publicAt = parseTs(isText(details.visible_at) ? details.visible_at : sig.published_at);
+  const seenAt = parseTs(sig.created_at);
+  const scoredAt = parseTs(sig.scored_at);
+  const kept = s !== null ? ` Its score (${score(s)}) is kept for the record.` : "";
+  if (!publicAt || !seenAt) {
+    return `Killed under the alert age rule: it was already old news when CONVERGENCE first looked at it, so it is never briefed.${kept}`;
+  }
+  const seenAfter = Math.max(0, (seenAt.getTime() - publicAt.getTime()) / 1000);
+  const firstSight = `It became public ${etStamp(publicAt, { seconds: true })}; the desk first saw it ${duration(seenAfter)} later.`;
+  if (limitHours === null) return `${firstSight} It was killed under the alert age rule, so it is never briefed.${kept}`;
+  const limit = `${int(limitHours)}-hour`;
+  if (seenAfter > limitHours * 3600) {
+    return `${firstSight} That is past the ${limit} age limit for a brief, so it counts as old news and is never briefed.${kept}`;
+  }
+  const scored =
+    scoredAt && scoredAt > seenAt
+      ? ` It was last scored ${etStamp(scoredAt)}, ${duration((scoredAt.getTime() - publicAt.getTime()) / 1000)} after it became public, and that scoring recorded it as too old.`
+      : "";
+  return `${firstSight} That is inside the ${limit} age limit for a brief.${scored} It is killed and never briefed.${kept}`;
 }
 
 // --- the waterfall: each component moves the running total; the threshold is a dashed line ----
@@ -591,7 +643,7 @@ function wallets(sig) {
             "tr",
             null,
             h("td", { class: "num", "data-label": "Rank", title: isNum(w.list_rank) ? `number ${int(w.list_rank)} in the tracked list` : null }, isNum(w.rank) ? `#${int(w.rank)}` : DASH),
-            h("th", { scope: "row", "data-label": "Wallet", title: text(w.address, "") || null }, isText(w.name) ? w.name : shortAddress(w.address)),
+            h("th", { scope: "row", "data-label": "Wallet", title: text(w.address, "") || null }, shortAddress(w.address)),
             h("td", { class: "num", "data-label": "Bought" }, usd(w.usd)),
             h("td", { class: "num", "data-label": "Avg price" }, outcomePrice(w.avg_price)),
             h("td", { "data-label": "First fill" }, etStamp(w.first_trade_at, { seconds: true })),
@@ -705,8 +757,9 @@ function brief(sig) {
       `Written ${etStamp(alert.created_at)} at score ${score(alert.score)}. `,
       delivered
         ? `Delivered to ${text(alert.channel, "its channel")} ${etStamp(alert.delivered_at)}${tries ? ` (${tries})` : ""}.`
-        : `Not delivered${tries ? ` after ${tries}` : ""}. Last error: ${text(alert.delivery_error, "none recorded")}.`,
+        : `Not delivered${tries ? ` after ${tries}` : ""}: ${deliveryError(alert.delivery_error)}.`,
     ),
+    !delivered && isText(alert.delivery_error) ? h("p", { class: "dt-code" }, `Recorded error: ${alert.delivery_error}`) : null,
   );
 }
 

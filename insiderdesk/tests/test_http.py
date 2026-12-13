@@ -6,7 +6,7 @@ import respx
 
 from helpers import no_sleep, run
 from insiderdesk.config import Settings
-from insiderdesk.http import ConfigurationError, HostBlocked, Http, HTTPError, redact_url
+from insiderdesk.http import ConfigurationError, HostBlocked, Http, HTTPError, redact_url, scrub
 from insiderdesk.store import Store
 
 SEC_CONTACT = "Test Operator ops@example.org"
@@ -120,8 +120,8 @@ def test_retries_then_succeeds_and_honours_retry_after(settings: Settings):
 
     respx.get(url).mock(
         side_effect=[
-            httpx.Response(503),
-            httpx.Response(429, headers={"Retry-After": "7"}),
+            httpx.Response(502),
+            httpx.Response(503, headers={"Retry-After": "7"}),
             httpx.Response(200, json={"ok": 1}),
         ]
     )
@@ -132,6 +132,99 @@ def test_retries_then_succeeds_and_honours_retry_after(settings: Settings):
 
     assert run(go()) == {"ok": 1}
     assert 7.0 in slept
+
+
+@respx.mock
+def test_a_429_from_a_data_source_pauses_the_host_at_once(settings: Settings):
+    url = "https://data-api.polymarket.com/v2/activity"
+    route = respx.get(url).mock(return_value=httpx.Response(429, headers={"Retry-After": "300"}))
+    slept: list[float] = []
+
+    async def record(seconds: float) -> None:
+        slept.append(seconds)
+
+    async def go():
+        async with Http(settings, sleep=record) as http:
+            with pytest.raises(HostBlocked) as first:
+                await http.get(url)
+            with pytest.raises(HostBlocked) as second:
+                await http.get(url)
+            return first.value, second.value, http.blocked_for(url)
+
+    first, second, blocked = run(go())
+    # No retry loop: one request went out, and the Retry-After (longer than the default 120 s
+    # cool-down) sets how long the host is left alone.
+    assert route.call_count == 1
+    assert first.status == 429 and first.retry_in == 300.0 and 299.0 < blocked <= 300.0
+    assert second.status == 0
+    assert not [s for s in slept if s >= 1.0]
+
+
+@respx.mock
+def test_a_retry_after_cannot_pause_a_host_for_more_than_an_hour(settings: Settings):
+    url = "https://gamma-api.polymarket.com/markets/keyset"
+    respx.get(url).mock(return_value=httpx.Response(429, headers={"Retry-After": "86400"}))
+
+    async def go():
+        async with make(settings) as http:
+            with pytest.raises(HostBlocked) as caught:
+                await http.get(url)
+            return caught.value
+
+    assert run(go()).retry_in == 3600.0
+
+
+@respx.mock
+def test_a_discord_429_is_waited_out_and_the_message_sent_again(settings: Settings):
+    url = "https://discord.com/api/webhooks/1/abc"
+    route = respx.post(url).mock(
+        side_effect=[
+            httpx.Response(429, headers={"Retry-After": "2"}, json={"retry_after": 2.0}),
+            httpx.Response(200, json={"id": "1"}),
+        ]
+    )
+    slept: list[float] = []
+
+    async def record(seconds: float) -> None:
+        slept.append(seconds)
+
+    async def go():
+        async with Http(settings, sleep=record) as http:
+            return (await http.post(url, json_body={"content": "x"})).status, http.blocked_for(url)
+
+    assert run(go()) == (200, 0)
+    assert route.call_count == 2 and 2.0 in slept
+
+
+@respx.mock
+def test_polymarket_cookies_are_never_stored_or_sent_and_other_cookies_are(settings: Settings):
+    poly = respx.get("https://data-api.polymarket.com/v2/leaderboard").mock(
+        return_value=httpx.Response(
+            200,
+            json=[],
+            headers=[
+                ("Set-Cookie", "__cf_bm=abc123; Domain=.polymarket.com; Path=/; Secure"),
+                ("Set-Cookie", "plain=1; Path=/"),
+            ],
+        )
+    )
+    senate = respx.get("https://efdsearch.senate.gov/search/").mock(
+        return_value=httpx.Response(200, text="ok", headers={"Set-Cookie": "csrftoken=t0k; Path=/"})
+    )
+
+    async def go():
+        async with make(settings) as http:
+            for _ in range(2):
+                await http.get("https://data-api.polymarket.com/v2/leaderboard")
+                await http.get("https://efdsearch.senate.gov/search/")
+            return {(c.domain, c.name) for c in http.cookies.jar}
+
+    stored = run(go())
+    assert all("polymarket" not in domain for domain, _ in stored)
+    assert "cookie" not in poly.calls[1].request.headers
+    # The Senate eFD session still works: its cookie is kept and sent back.
+    assert any(name == "csrftoken" for _, name in stored)
+    assert senate.calls[1].request.headers.get("cookie") == "csrftoken=t0k"
 
 
 @respx.mock
@@ -272,6 +365,32 @@ def test_a_custom_rpc_address_is_treated_as_a_secret(tmp_path):
     off = Settings.load({"POLYGON_RPC_URL": "None"}, use_files=False)
     assert (off.polygon_rpc_url, off.public_view()["polygon_rpc"]) == ("none", "off")
     assert "SECRETKEY" not in repr(settings) + str(settings.public_view())
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "rpc",
+    [
+        "https://shortkey-path.example.net/v2/k3y9",
+        "https://shortkey-query.example.net/rpc?apikey=k3y9",
+        "https://k3y9@shortkey-user.example.net/",
+        "https://me:k3y9@shortkey-pass.example.net/",
+    ],
+)
+def test_a_custom_endpoint_never_has_its_text_quoted_even_with_a_short_key(tmp_path, rpc):
+    settings = Settings(polygon_rpc_url=rpc, db_path=tmp_path / "x.db")
+    respx.post(rpc).mock(return_value=httpx.Response(401, text=f"bad key k3y9 for {rpc}"))
+
+    async def go():
+        async with make(settings) as http:
+            await http.post(rpc, json_body={"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber"})
+
+    with pytest.raises(HTTPError) as caught:
+        run(go())
+    message = str(caught.value)
+    assert "k3y9" not in message and "not shown" in message
+    # An echo of the address anywhere else is blanked too, however short the key in it.
+    assert "k3y9" not in scrub(f"node said: {rpc} refused")
 
 
 def test_a_webhook_token_echoed_by_the_server_is_scrubbed(tmp_path):

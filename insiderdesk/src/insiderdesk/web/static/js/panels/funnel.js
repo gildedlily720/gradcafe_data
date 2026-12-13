@@ -1,8 +1,11 @@
 // 01 The funnel: records scanned -> killed as noise -> kept -> candidates scored -> passed the
-// threshold -> briefs sent, for the chosen window, every number as /api/overview gives it.
+// threshold -> briefs sent, for the chosen window, every number as /api/overview gives it. The
+// one count the overview lacks, candidates that could not be scored, is taken from the signals
+// list, with the same window rule.
 
-import { byId, fill, h, reconcile, setText } from "../dom.js";
+import { byId, fill, h, jumpLink, reconcile, setText } from "../dom.js";
 import { etStamp, int, isNum, pct, share } from "../format.js";
+import { inWindow } from "./signals.js";
 
 export const SOURCE_NAMES = {
   form4: "SEC Form 4",
@@ -13,12 +16,26 @@ export const SOURCE_NAMES = {
 const SOURCE_UNITS = { form4: "filings", house_ptr: "reports", senate_ptr: "reports", polymarket: "fills" };
 
 const n = (v) => (isNum(v) ? v : 0);
+const SIGNALS_LIMIT = 500;
+const SOURCE_REASONS_LISTED = 6;
 
-/** The numbers the funnel shows, derived only from /api/overview (the e2e test uses the same). */
-export function stages(overview) {
+/** Candidates in the window that were killed because they could not be scored, from the signals
+ * list; null until that list has loaded. `partial` when the list may not hold every signal. */
+function scoreErrors(list, since) {
+  if (!list) return null;
+  const errors = list.items.filter(
+    (s) => s && s.is_backfill !== true && s.status === "killed" && s.kill_reason === "score_error" && inWindow(s, since),
+  );
+  return { n: errors.length, partial: list.items.length >= SIGNALS_LIMIT };
+}
+
+/** The numbers the funnel shows: /api/overview, plus the could-not-be-scored count. */
+export function stages(overview, signalList, since) {
   const f = overview.funnel || {};
   const sig = f.signals || {};
   const alerts = f.alerts || {};
+  const errors = scoreErrors(signalList, since);
+  const unscorable = errors ? errors.n : 0;
   return {
     scanned: n(f.scanned),
     killed: n(f.killed),
@@ -28,19 +45,23 @@ export function stages(overview) {
     errors: n(f.errors),
     candidates: n(sig.total),
     waitingToScore: n(sig.new),
-    scored: n(sig.total) - n(sig.new),
+    unscorable,
+    unscorableKnown: errors !== null,
+    unscorablePartial: Boolean(errors && errors.partial),
+    scored: n(sig.total) - n(sig.new) - unscorable,
     passed: n(sig.passed) + n(sig.briefed) + n(sig.suppressed),
     briefed: n(sig.briefed),
     waitingToBrief: n(sig.passed),
     heldBack: n(sig.suppressed),
-    candidatesKilled: n(sig.killed),
+    candidatesKilled: n(sig.killed) - unscorable,
     briefs: n(alerts.total),
     delivered: n(alerts.delivered),
   };
 }
 
 export function render(overview, ctx) {
-  const s = stages(overview);
+  const win = ctx.window();
+  const s = stages(overview, ctx.signalList, win ? win.since : null);
   const w = overview.window || {};
   const since = w.since ? `, from ${etStamp(w.since)}` : "";
   setText(byId("funnel-meta"), `${w.label || "this window"}${since}`);
@@ -56,15 +77,23 @@ export function render(overview, ctx) {
   if (s.errors) unreadable.push(`${int(s.errors)} ${s.errors === 1 ? "error" : "errors"}`);
   setText(byId("st-kept-sub"), unreadable.length ? `plus ${unreadable.join(", ")}` : "survived the hard filters");
   setText(byId("st-scored"), int(s.scored));
+  const scoredNotes = [];
+  if (s.waitingToScore) scoredNotes.push(`${int(s.waitingToScore)} not yet scored`);
+  if (s.unscorable) scoredNotes.push(`${s.unscorablePartial ? "at least " : ""}${int(s.unscorable)} could not be scored`);
   setText(
     byId("st-scored-sub"),
-    s.candidates
-      ? `of ${int(s.candidates)} candidates` + (s.waitingToScore ? `, ${int(s.waitingToScore)} not yet scored` : "")
-      : "no candidates yet",
+    s.candidates ? [`of ${int(s.candidates)} candidates`, ...scoredNotes].join(", ") : "no candidates yet",
   );
-  const threshold = ctx.threshold();
   setText(byId("st-passed"), int(s.passed));
-  setText(byId("st-passed-sub"), `scored ${int(threshold)} or more`);
+  const passedNotes = [
+    s.briefed ? `${int(s.briefed)} briefed` : "",
+    s.waitingToBrief ? `${int(s.waitingToBrief)} waiting for BRIEF` : "",
+    s.heldBack ? `${int(s.heldBack)} held back as a repeat` : "",
+  ].filter(Boolean);
+  setText(
+    byId("st-passed-sub"),
+    passedNotes.length ? passedNotes.join(", ") : `none scored ${int(ctx.threshold())} or more`,
+  );
   setText(byId("st-briefs"), int(s.briefs));
   const undelivered = s.briefs - s.delivered;
   setText(
@@ -81,6 +110,7 @@ export function render(overview, ctx) {
   ]);
   segmented("cands", s.candidates, [
     { key: "killed", label: "Killed", n: s.candidatesKilled, tone: "killed" },
+    { key: "unscorable", label: "Could not be scored", n: s.unscorable, tone: "attn-alt" },
     { key: "suppressed", label: "Held back as a repeat", n: s.heldBack, tone: "killed-dim" },
     { key: "new", label: "Not yet scored", n: s.waitingToScore, tone: "open" },
     { key: "passed", label: "Passed, waiting for BRIEF", n: s.waitingToBrief, tone: "kept-dim" },
@@ -194,7 +224,7 @@ function updateSource(tr, src) {
           top.map((r) =>
             h("li", { title: r.label || r.code }, h("span", { class: "r-n" }, int(r.n)), " ", h("span", { class: "r-label" }, r.label || r.code)),
           ),
-          reasons.length > 2 ? h("li", { class: "r-more" }, `and ${reasons.length - 2} more in Why things die`) : null,
+          moreReasons(src, reasons),
         )
       : h("span", { class: "muted" }, n(src.scanned) ? "nothing killed" : "—"),
   );
@@ -221,10 +251,23 @@ function updateSource(tr, src) {
   );
 }
 
+/** The reasons past the first two. The overview lists at most six per source, so a full list of
+ * six may hide more: the count is exact only when the listed records add up to every death. */
+function moreReasons(src, reasons) {
+  if (reasons.length <= 2) return null;
+  const listed = reasons.reduce((sum, r) => sum + n(r.n), 0);
+  const complete = reasons.length < SOURCE_REASONS_LISTED || listed >= n(src.killed) + n(src.unparsed);
+  const rest = reasons.length - 2;
+  const link = jumpLink("kills", "Why things die", "r-link");
+  return h(
+    "li",
+    { class: "r-more" },
+    complete ? `and ${int(rest)} more ${rest === 1 ? "reason" : "reasons"} in ` : `and ${int(rest)} or more reasons in `,
+    link,
+  );
+}
+
 function cap(word) {
   return word.charAt(0).toUpperCase() + word.slice(1);
 }
 
-export function failed(message) {
-  setText(byId("funnel-meta"), `The overview could not be loaded: ${message}`);
-}

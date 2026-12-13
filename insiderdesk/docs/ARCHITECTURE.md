@@ -211,7 +211,10 @@ and social handle the API returns are never stored or shown (`whales.name` stays
 outcome. So per wallet, inside the window: net shares = bought - sold - bought of the other
 outcome of the same market; net dollars = net shares x the wallet's average buy price. A wallet
 counts when its net shares are positive and its net dollars reach `WHALE_MIN_TRADE_USD`. A wallet
-that is net short of the outcome by at least that much is an **opposing** wallet.
+that is net short of the outcome by at least that much is an **opposing** wallet; its net short
+shares are valued at the average price of the fills that made it short (its sells of the outcome
+and its buys of the other outcome, each at its own price): the dollars it traded against the
+outcome.
 
 **Windows.** The first not-yet-clustered buy of an outcome opens a window of
 `WHALE_WINDOW_SECONDS`; the cluster exists when enough counting wallets are inside it. It stays
@@ -220,7 +223,11 @@ late rows has passed, then it is final. A fill belongs to at most one cluster.
 
 **History.** Fills that happened before the desk started watching a wallet (the first poll, or
 the first poll after a gap longer than the window) are context: stored, shown, never alerted. A
-cluster is history when the fill that completed it is.
+cluster is history when the fill that completed it is. Both that standing and `published_at` are
+fixed when the cluster is found: a row stored later (a deferred row, or the first-poll rows of a
+wallet added at a list refresh) can land before the completing fill, but a cluster the desk saw
+complete live, perhaps already alerted, never turns into history, and its publication time does
+not move.
 
 | Field | Value |
 | --- | --- |
@@ -231,27 +238,40 @@ cluster is history when the fill that completed it is.
 | `direction`* | `buy` |
 | `amount_usd`* | combined net dollars of the counting wallets inside the window |
 | `quantity`* | combined net outcome tokens |
-| `entry_price`* | their dollar-weighted average buy price (0-1), fee excluded |
+| `entry_price`* | their net dollars over their net shares (0-1, fee excluded), so that `entry_price` x `quantity` = `amount_usd`; with no sell and no hedge in the window it is the dollar-weighted average price of their buys |
 | `event_time`* | time of the first fill, UTC ISO |
-| `published_at`* | time of the fill that completed the cluster, UTC ISO |
+| `published_at`* | time of the fill that completed the cluster (after which `WHALE_MIN_WALLETS` wallets counted at once), UTC ISO; fixed when the cluster is found |
 | `official_url`* | block-explorer link to the transaction of the first fill |
 
 `details`: `condition_id`*, `outcome`*, `outcome_index`*, `token_id`*, `market_url`*,
-`window_seconds`*, `first_trade_at`*, `last_trade_at`*, `span_seconds`*, `wallets`* (list of
-`{address, name (always null), rank, list_rank, pnl, profit_ratio, usd, shares, avg_price,
-first_trade_at, tx_hash, taker}`: `rank` is the wallet's rank on Polymarket's board, `list_rank`
-its place among the tracked wallets, `taker` whether its largest fill took liquidity, known only
-when the chain confirmed it), `wallet_count`*, `tracked_count`*, `opposing`* (`{wallets, usd}`),
-`market`* (`{end_date, liquidity, volume, closed, neg_risk, version}`), `price_now` (`{best_bid,
-best_ask, mid, at}`), `onchain_verified`, `tx_hashes`, `min_wallets` (`WHALE_MIN_WALLETS` when the
-signal was built: a cluster that falls below it while its window is open stays on record and is
-scored as dissolved), `board` (`{period, min_profit_ratio, active_days}`: the settings the tracked
-list was built with).
+`window_seconds`*, `first_trade_at`*, `last_trade_at`* (the cluster's last fill, whoever's; the
+WHO span of a brief ends there), `span_seconds`*, `wallets`* (list of `{address, name (always
+null), tracked, rank, list_rank, pnl, profit_ratio, usd, shares, avg_price, first_trade_at,
+tx_hash, taker}`: `tracked` is false for a wallet that has left the tracked list since it traded
+(it is polled for one more window so that a cluster in progress is not cut), `rank` is the
+wallet's rank on Polymarket's board, `list_rank` its place among the tracked wallets (for a wallet
+that left, on the last list it was on), `taker` whether its largest fill took liquidity, known
+only when the chain confirmed it), `wallet_count`*, `tracked_count`* (the T of the actor: the
+tracked list now plus the counting wallets that have left it, so N never exceeds T),
+`opposing`* (`{wallets, usd}`), `market`* (`{end_date, liquidity, volume, closed, neg_risk,
+version}`), `price_now` (`{best_bid, best_ask, mid, at}`), `onchain_verified`, `onchain_reason`
+(why the chain could not confirm, or contradicted, the fills; null when confirmed), `tx_hashes`,
+`min_wallets` (`WHALE_MIN_WALLETS` when the signal was built: a cluster that falls below it while
+its window is open stays on record and is scored as dissolved, a veto), `board` (`{period,
+min_profit_ratio, active_days}`: the settings the tracked list was built with).
 
-`onchain_verified`: `true` = every fill of the cluster was found in its transaction's receipt on
-Polygon with the same wallet, token, side and amounts; `null` = not checked (confirmation switched
-off, or the node did not answer); a cluster whose fills the chain **contradicts** is never
-emitted: its rows are recorded as `error`.
+`onchain_verified`:
+- `true`: every fill of the cluster was found in its transaction's receipt on Polygon, with the
+  same wallet, token, side and amounts.
+- `null`: not checked. Confirmation is switched off; or the node did not answer or refused; or
+  the node has no receipt yet; or the receipt or a fill could not be read; or the transaction holds
+  no `OrderFilled` log of the three exchanges known on 2026-12-13.
+- `false`: only on a signal that was emitted while unconfirmed and that the chain later
+  contradicts. That signal keeps every fact it was emitted with, records `false` and
+  `onchain_reason`, and is flagged for re-scoring. The rubric's `contradicted_on_chain` veto then
+  kills it, and a brief already sent keeps its alert.
+A cluster the chain contradicts before it is emitted is never emitted: its rows are recorded as
+`error`.
 
 Fill dispositions (`whale_trades.disposition` / `kill_reason`), exactly one per stored fill:
 

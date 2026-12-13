@@ -104,9 +104,11 @@ def test_leaderboard_page_reproduces_the_ranks_golden_file(settings):
     golden = json.loads((EXPECTED / "dataapi_leaderboard_all_pnl_top50.ranks.json").read_text())
     board = golden["board"]
     route = respx.get(DATA + "/leaderboard").mock(return_value=served(PM / golden["fixture"]))
-    rows, cursor = call(
+    page = call(
         settings, pm.leaderboard_page, period=board["time_period"], limit=50, sort_by=board["sort_by"]
     )
+    rows, cursor = page.rows, page.next_cursor
+    assert page.unreadable == ()
     assert sent(route) == [("time_period", "all"), ("sort_by", "PNL"), ("limit", "50")]
     assert_identity(route, settings)
     assert cursor == doc(PM / golden["fixture"])["pagination"]["next_cursor"]
@@ -158,7 +160,7 @@ def test_leaderboard_cursor_page_sends_the_cursor_alone(settings):
         return_value=served(PM / "dataapi_leaderboard_all_pnl_page2_by_cursor.json")
     )
     cursor = first["pagination"]["next_cursor"]
-    rows, _ = call(settings, pm.leaderboard_page, period="all", limit=50, cursor=cursor)
+    rows = call(settings, pm.leaderboard_page, period="all", limit=50, cursor=cursor).rows
     assert sent(route) == [("cursor", cursor)]
     assert_identity(route, settings)
     assert [r.rank for r in rows] == list(range(51, 101))
@@ -198,12 +200,54 @@ def test_leaderboard_keeps_zero_volume_rows_and_tied_ranks(settings):
     respx.get(DATA + "/leaderboard").mock(
         return_value=served(PM / "dataapi_leaderboard_month_pnl_top50.json")
     )
-    rows, cursor = call(settings, pm.leaderboard_page, period="month", limit=50)
+    page = call(settings, pm.leaderboard_page, period="month", limit=50)
+    rows, cursor = page.rows, page.next_cursor
     assert len(rows) == 50 and cursor
     assert (
         sum(1 for r in rows if r.volume == 0) == 31
     )  # spec 3.4: split/redeem artefacts, filtered by the bot
     assert [r.rank for r in rows][4:11] == [5, 6, 6, 8, 8, 8, 11]
+
+
+@respx.mock
+def test_leaderboard_page_reports_rows_it_cannot_read_and_keeps_the_others(settings):
+    """Raw fixture: dataapi_leaderboard_all_pnl_page2_by_cursor.json (ranks 51 to 100), served with
+    five rows changed by hand: a volume that is not a number, a ``user_id`` that is not an address,
+    no ``rank``, a row that is not an object and a null ``pnl``. Each is reported by its position
+    and a reason, never with a value; the other rows keep their served ranks."""
+    body = json.loads((PM / "dataapi_leaderboard_all_pnl_page2_by_cursor.json").read_text())
+    data = body["data"]
+    data[10]["volume"] = "abc"
+    data[20]["user_id"] = "0x12"
+    del data[30]["rank"]
+    data[40] = "not a row"
+    data[49]["pnl"] = None
+    respx.get(DATA + "/leaderboard").mock(return_value=httpx.Response(200, text=json.dumps(body)))
+    page = call(settings, pm.leaderboard_page, period="all", limit=50)
+    assert [(u.position, u.reason) for u in page.unreadable] == [
+        (10, "bad_numbers"), (20, "bad_address"), (30, "bad_rank"), (40, "not_an_object"), (49, "bad_numbers"),
+    ]  # fmt: skip
+    assert [r.rank for r in page.rows] == [51 + i for i in range(50) if i not in (10, 20, 30, 40, 49)]
+    assert page.next_cursor == body["pagination"]["next_cursor"]
+    assert [f.name for f in fields(pm.BoardUnreadable)] == ["position", "reason"]
+
+
+@respx.mock
+def test_leaderboard_walk_leaves_unreadable_rows_out(settings, caplog):
+    """Raw fixtures: the first two pages of the all-time board, the first with its row 3 (rank 4)
+    changed by hand to a null ``volume``: the walk goes on and the row is counted in the log."""
+    first = json.loads((PM / "dataapi_leaderboard_all_pnl_top50.json").read_text())
+    first["data"][3]["volume"] = None
+    respx.get(DATA + "/leaderboard").mock(
+        side_effect=[
+            httpx.Response(200, text=json.dumps(first)),
+            served(PM / "dataapi_leaderboard_all_pnl_page2_by_cursor.json"),
+        ]
+    )
+    with caplog.at_level("WARNING", logger="insiderdesk.sources.polymarket"):
+        rows = call(settings, pm.leaderboard, period="all", depth=60)
+    assert [r.rank for r in rows] == [r for r in range(1, 62) if r != 4]
+    assert "1 unreadable leaderboard row(s) left out" in caplog.text
 
 
 @respx.mock
@@ -532,7 +576,8 @@ def replace_info(info: pm.TokenInfo, **changes: Any) -> pm.TokenInfo:
 
 # --- privacy -----------------------------------------------------------------------------------------
 def test_no_dataclass_has_a_profile_field():
-    for cls in (pm.BoardRow, pm.Fill, pm.Unreadable, pm.WalletFills, pm.TokenInfo, pm.Market, pm.Resolution):
+    classes = (pm.BoardRow, pm.BoardUnreadable, pm.BoardPage, pm.Fill, pm.Unreadable, pm.WalletFills)
+    for cls in (*classes, pm.TokenInfo, pm.Market, pm.Resolution):
         assert is_dataclass(cls)
         assert not PROFILE_KEYS & {f.name for f in fields(cls)}, cls.__name__
 
@@ -547,7 +592,8 @@ def test_profile_values_never_reach_a_record():
     fills, _ = pm.read_fills([row])
     broken = dict(row, side="HOLD")
     _, unreadable = pm.read_fills([broken])
-    board = pm._board_row(board_row, 0, "test")
+    board = pm._board_row(board_row, 0)
+    assert isinstance(board, pm.BoardRow)
     for record in (fills[0], unreadable[0], board):
         assert sentinel not in repr(record)
 
@@ -655,8 +701,9 @@ def test_market_closed_v1_from_keyset(settings):
         closed=True, accepting_orders=False, liquidity=None, volume=Decimal("1087776.0416859998"), neg_risk=True,
         version="v1", start_date="2026-11-27T20:06:35Z", created_at="2026-11-27T20:06:22Z",
         event_start="2026-12-05T20:00:00Z", closed_time="2026-12-05T22:19:46Z", resolution_status="resolved",
-        series_slug="la-liga-2025", recurrence="daily", recurring_seconds=86_400, gamma_id="7401045",
+        series_slug="la-liga-2025", recurrence="daily", recurring_seconds=None, gamma_id="7401045",
     )  # fmt: skip
+    # A match of a "daily" league series: its own window (endDate - gameStartTime) is 0 s: no recurrence.
 
 
 def test_market_open_v1_picked_among_several_and_unknown_gives_none(settings):
@@ -718,7 +765,7 @@ def test_recurring_updown_markets_and_their_windows():
         "btc-updown-5m-1797155100": ("5m", 300),
         "btc-updown-15m-1797155100": ("15m", 900),
         "btc-updown-1h-1797152400": ("hourly", 3600),
-        "highest-temperature-in-munich-on-december-13-2026-7c": ("daily", 86_400),
+        "highest-temperature-in-munich-on-december-13-2026-7c": ("daily", None),  # window 46,800 s
         "will-anthropic-have-the-best-ai-model-at-the-end-of-december-2026": ("monthly", None),
     }
     assert {slug: (m.recurrence, m.recurring_seconds) for slug, m in markets.items()} == expected
@@ -728,6 +775,52 @@ def test_recurring_updown_markets_and_their_windows():
         assert window == market.recurring_seconds
     two = pm.parse_market(doc(SYN / "gamma_market_two_series_synthetic.json"))
     assert (two.series_slug, two.recurrence, two.recurring_seconds) == ("btc-up-or-down-5m", None, None)
+
+
+def test_the_whole_live_keyset_answer_gives_the_same_recurrences():
+    """The raw answer the synthetic up/down file was trimmed from, all seven markets as served."""
+    markets = {
+        m.market_slug: m
+        for m in map(pm.parse_market, doc(PM / "gamma_markets_keyset_recurring_live.json")["markets"])
+    }
+    assert {slug: (m.recurrence, m.recurring_seconds) for slug, m in markets.items()} == {
+        "btc-updown-5m-1797155100": ("5m", 300),
+        "btc-updown-15m-1797155100": ("15m", 900),
+        "btc-updown-1h-1797152400": ("hourly", 3600),
+        "highest-temperature-in-munich-on-december-13-2026-7c": ("daily", None),  # window 46,800 s
+        "will-anthropic-have-the-best-ai-model-at-the-end-of-december-2026": ("monthly", None),
+        "bitcoin-above-46k-on-december-13-2026": ("weekly", None),  # no eventStartTime served
+        "elon-musk-of-tweets-december-15-december-22-2026-180-199": ("weekly", None),
+    }
+    trimmed = {m["slug"] for m in doc(SYN / "gamma_markets_keyset_updown_synthetic.json")["markets"]}
+    assert trimmed <= set(markets)
+
+
+def test_a_daily_league_series_does_not_make_its_matches_recurring():
+    """Raw fixtures: the open CS2 match (series ``counter-strike``), the closed La Liga match and the
+    resolved Argentine exact-score market, all in series served with recurrence ``daily``. Their own
+    windows (21,600 s, 0 s and 0 s) are not the series period, so none of them recurs; the series
+    code is kept as served. Hand-built: the 15-minute up/down market with its end one second later."""
+    cs2 = next(
+        pm.parse_market(m)
+        for m in doc(PM / "gamma_markets_by_two_condition_ids.json")
+        if m["slug"] == "cs2-navi-furia-2026-12-13"
+    )
+    liga = pm.parse_market(doc(PM / "gamma_markets_keyset_closed_any.json")["markets"][0])
+    argentina = pm.parse_market(doc(PM / "gamma_markets_keyset_v2_negrisk.json")["markets"][0])
+    assert (cs2.closed, cs2.accepting_orders, cs2.series_slug) == (False, True, "counter-strike")
+    windows = [_epoch(m.end_date) - _epoch(m.event_start) for m in (cs2, liga, argentina)]
+    assert windows == [21_600, 0, 0]
+    assert [(m.recurrence, m.recurring_seconds) for m in (cs2, liga, argentina)] == [("daily", None)] * 3
+    quarter = next(
+        m
+        for m in doc(SYN / "gamma_markets_keyset_updown_synthetic.json")["markets"]
+        if m["slug"] == "btc-updown-15m-1797155100"
+    )
+    assert pm.parse_market(quarter).recurring_seconds == 900
+    later = pm.parse_market(dict(quarter, endDate="2026-12-13T10:00:01Z"))
+    assert (later.recurrence, later.recurring_seconds) == ("15m", None)
+    assert pm.parse_market(dict(quarter, eventStartTime=None)).recurring_seconds is None
 
 
 def _epoch(text: str | None) -> int:
@@ -869,12 +962,12 @@ def test_ledger_settlement_of_a_resolved_condition_through_the_token_lookup(sett
 
 
 def test_ledger_settlement_native_v2_needs_no_lookup_and_open_conditions_give_none(settings):
-    rows = doc(SYN / "resolutions_v2_resolved_synthetic.json")["data"]
+    rows = doc(PM / "dataapi_resolutions_v2_resolved_live.json")["data"]
     resolved_v2, active_v2 = rows[0]["condition_id"], rows[1]["condition_id"]
     up, down = (str(int(resolved_v2, 16) | index) for index in (0, 1))
     with respx.mock(assert_all_called=False) as mock:
         mock.get(DATA + "/resolutions").mock(
-            return_value=served(SYN / "resolutions_v2_resolved_synthetic.json")
+            return_value=served(PM / "dataapi_resolutions_v2_resolved_live.json")
         )
         lookup = mock.get(DATA + "/tokens")
         assert call(settings, pm.ledger_settlement, resolved_v2, up) == 1.0
@@ -1003,7 +1096,9 @@ def test_no_cookie_is_sent_back(settings):
     async def go():
         async with Http(settings, sleep=no_sleep) as http:
             await pm.status(http)
-            assert any(cookie.name == "synthetic" for cookie in http.cookies.jar)
+            # The shared HTTP layer never stores a Polymarket cookie (insiderdesk.http blocks the
+            # domain); the module's own clearing before each request is a second guard.
+            assert not any(cookie.name == "synthetic" for cookie in http.cookies.jar)
             await pm.status(http)
 
     with respx.mock(assert_all_called=True) as mock:
@@ -1011,6 +1106,45 @@ def test_no_cookie_is_sent_back(settings):
         run(go())
     assert route.call_count == 2
     assert_identity(route, settings)
+
+
+def test_newest_trade_reads_the_first_trade_row_and_says_why_an_answer_is_unusable(settings):
+    rows = json.loads((PM / "dataapi_activity_rank1_dormant_50.json").read_text())["data"]
+    trade = next(row for row in rows if row.get("type") == "TRADE")
+    wallet = trade["proxy_wallet"] if "proxy_wallet" in trade else trade["proxyWallet"]
+    answers = [
+        httpx.Response(200, json={"data": [trade], "pagination": {"has_more": True, "next_cursor": "x"}}),
+        httpx.Response(200, json={"data": [], "pagination": {"has_more": False}}),
+        httpx.Response(200, text="<html>maintenance</html>"),
+        httpx.Response(200, json={"rows": []}),
+        httpx.Response(400, json={"error": "bad user", "code": "INVALID_PARAMETER", "retryable": False}),
+    ]
+    with respx.mock(assert_all_called=True) as mock:
+        route = mock.get(DATA + "/activity").mock(side_effect=answers)
+        got = [call(settings, pm.newest_trade, wallet.upper().replace("0X", "0x")) for _ in answers]
+    newest = got[0]
+    exact = next(
+        row for row in doc(PM / "dataapi_activity_rank1_dormant_50.json")["data"] if row["type"] == "TRADE"
+    )
+    assert newest.failed is None and newest.traded_at == pm.read_fills([exact], typed=True)[0][0].traded_at
+    assert got[1] == pm.NewestTrade()  # no trade at all: undecided only by age, not a failure
+    assert got[2].failed == "the answer is not JSON" and got[2].traded_at is None
+    assert got[3].failed == "the answer has no 'data' array"
+    assert got[4].failed and got[4].failed.startswith("HTTP 400")
+    for recorded in route.calls:
+        params = dict(recorded.request.url.params)
+        assert params == {"user": wallet.lower(), "type": "TRADE", "sort_direction": "DESC", "limit": "1"}
+    assert_identity(route, settings)
+
+
+def test_newest_trade_lets_a_refusal_through_and_refuses_a_bad_address(settings):
+    with respx.mock() as mock:
+        mock.get(DATA + "/activity").mock(return_value=httpx.Response(403, text="denied"))
+        with pytest.raises(HTTPError) as caught:
+            call(settings, pm.newest_trade, "0x" + "ab" * 20)
+    assert caught.value.status == 403 and type(caught.value).__name__ == "HostBlocked"
+    with pytest.raises(ValueError):
+        call(settings, pm.newest_trade, "not-a-wallet")
 
 
 # --- live (one request per route; deselected by default) ---------------------------------------------
@@ -1033,7 +1167,8 @@ def live(settings: Settings, func, *args, **kwargs):
 
 @pytest.mark.live
 def test_live_leaderboard_page(live_settings):
-    rows, cursor = live(live_settings, pm.leaderboard_page, period="all", limit=10)
+    page = live(live_settings, pm.leaderboard_page, period="all", limit=10)
+    rows, cursor = page.rows, page.next_cursor
     assert [row.rank for row in rows] == list(range(1, 11))
     assert cursor and all(row.address == row.address.lower() and len(row.address) == 42 for row in rows)
 

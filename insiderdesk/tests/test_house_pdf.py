@@ -13,8 +13,10 @@ import io
 import json
 import math
 import re
+import struct
 import time
 import zlib
+from collections.abc import Sequence
 
 import pdfplumber
 import pytest
@@ -180,37 +182,11 @@ GREY_PIXEL = (  # a 1 x 1 image, the stand-in for the one scanned image every pa
 DRAW_PIXEL = b"q 612 0 0 792 0 0 cm /Im0 Do Q"
 
 
-def build_pdf(
-    contents: list[bytes], *, compress: bool = True, form: bytes | None = None, keys: bytes = b""
-) -> bytes:
-    """A minimal, valid PDF: one page per content stream, Helvetica as /F1 and a 1 x 1 image as /Im0.
+def assemble(bodies: dict[int, bytes], *, trailer: bytes = b"") -> bytes:
+    """A PDF of objects 1 to N with these bodies and a classic cross-reference table.
 
-    The content is FlateDecode-compressed, as in every e-filed PTR, unless ``compress`` is False.
-    ``form`` adds a form XObject /X0 with that content to every page; like the page 1 form of a PTR
-    it has no resources of its own and uses those of the page. ``keys`` go into the dictionary of
-    every page content stream, as given (with ``compress=False``, a stream encoded by the test).
+    ``trailer`` keys go into the trailer dictionary as given.
     """
-    bodies: dict[int, bytes] = {
-        3: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        4: GREY_PIXEL,
-    }
-    xobjects = b"/Im0 4 0 R"
-    number = 5
-    if form is not None:
-        bodies[number] = stream_object(form, compress=compress, keys=b"/Type /XObject /Subtype /Form /BBox [0 0 612 792] ")
-        xobjects += b" /X0 %d 0 R" % number
-        number += 1
-    kids: list[bytes] = []
-    for content in contents:
-        bodies[number] = (
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-            b"/Resources << /Font << /F1 3 0 R >> /XObject << %s >> >> /Contents %d 0 R >>" % (xobjects, number + 1)
-        )
-        bodies[number + 1] = stream_object(content, compress=compress, keys=keys)
-        kids.append(b"%d 0 R" % number)
-        number += 2
-    bodies[1] = b"<< /Type /Catalog /Pages 2 0 R >>"
-    bodies[2] = b"<< /Type /Pages /Kids [" + b" ".join(kids) + b"] /Count %d >>" % len(kids)
     out = bytearray(b"%PDF-1.4\n")
     offsets: dict[int, int] = {}
     for n in sorted(bodies):
@@ -220,8 +196,60 @@ def build_pdf(
     out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(bodies) + 1)
     for n in sorted(bodies):
         out += b"%010d 00000 n \n" % offsets[n]
-    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(bodies) + 1, xref)
+    out += b"trailer\n<< /Size %d /Root 1 0 R %s>>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(bodies) + 1,
+        trailer,
+        xref,
+    )
     return bytes(out)
+
+
+def build_pdf(
+    contents: list[bytes],
+    *,
+    compress: bool = True,
+    form: bytes | None = None,
+    keys: bytes = b"",
+    objects: Sequence[bytes] = (),
+    trailer: bytes = b"",
+) -> bytes:
+    """A minimal, valid PDF: one page per content stream, Helvetica as /F1 and a 1 x 1 image as /Im0.
+
+    The content is FlateDecode-compressed, as in every e-filed PTR, unless ``compress`` is False.
+    ``form`` adds a form XObject /X0 with that content to every page; like the page 1 form of a PTR
+    it has no resources of its own and uses those of the page. ``keys`` go into the dictionary of
+    every page content stream, as given (with ``compress=False``, a stream encoded by the test).
+    ``objects`` are added as they are, numbered after all the others, and nothing refers to them;
+    ``trailer`` keys go into the trailer.
+    """
+    bodies: dict[int, bytes] = {
+        3: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        4: GREY_PIXEL,
+    }
+    xobjects = b"/Im0 4 0 R"
+    number = 5
+    if form is not None:
+        bodies[number] = stream_object(
+            form, compress=compress, keys=b"/Type /XObject /Subtype /Form /BBox [0 0 612 792] "
+        )
+        xobjects += b" /X0 %d 0 R" % number
+        number += 1
+    kids: list[bytes] = []
+    for content in contents:
+        bodies[number] = (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 3 0 R >> /XObject << %s >> >> /Contents %d 0 R >>"
+            % (xobjects, number + 1)
+        )
+        bodies[number + 1] = stream_object(content, compress=compress, keys=keys)
+        kids.append(b"%d 0 R" % number)
+        number += 2
+    bodies[1] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    bodies[2] = b"<< /Type /Pages /Kids [" + b" ".join(kids) + b"] /Count %d >>" % len(kids)
+    for body in objects:
+        bodies[number] = body
+        number += 1
+    return assemble(bodies, trailer=trailer)
 
 
 def text_content(lines: list[str]) -> bytes:
@@ -807,6 +835,12 @@ def test_an_object_the_cross_reference_table_misplaces_is_an_error(monkeypatch):
     entry, object_1 = table.end() + (page2 - first) * 20, table.end() + (1 - first) * 20
     data[entry : entry + 10] = data[object_1 : object_1 + 10]
     no_layout(monkeypatch)
+    with pytest.raises(
+        HouseParseError, match=rf"object {page2} is not at byte [\d,]+, where it should start"
+    ):
+        parse_ptr_pdf(bytes(data), ref_for("20035491"))
+    # the check made once the file is open still holds without the one made before opening it
+    monkeypatch.setattr(house_pdf, "_check_before_opening", lambda data: None)
     with pytest.raises(HouseParseError, match=rf"object {page2}, listed in the cross-reference table"):
         parse_ptr_pdf(bytes(data), ref_for("20035491"))
 
@@ -836,7 +870,11 @@ def test_text_drawn_by_content_that_has_no_checksum_is_refused():
 @pytest.mark.parametrize(
     "keys, encoded, problem",
     [
-        (b"/Filter /ASCIIHexDecode ", text_content(["hex"]).hex().encode() + b">", "uses the ASCIIHexDecode filter"),
+        (
+            b"/Filter /ASCIIHexDecode ",
+            text_content(["hex"]).hex().encode() + b">",
+            "uses the ASCIIHexDecode filter",
+        ),
         (b"/Filter /LZWDecode ", b"\x80\x0b\x60\x50\x22\x0c\x0c\x85\x01", "uses the LZWDecode filter"),
         (b"/Filter /FlateDecode ", zlib.compress(text_content(["short"]))[:-6], "damaged or cut short"),
         (b"/Filter /FlateDecode ", zlib.compress(text_content(["junk"])) + b"JUNK", "4 bytes follow the end"),
@@ -865,7 +903,9 @@ def test_a_form_drawn_again_and_again_counts_every_time(monkeypatch):
     form = text_content(["x" * 40] * 20)  # about 1,100 bytes
     assert parse_ptr_pdf(build_pdf([b"/X0 Do\n" * 5], form=form), ref_for("9116421")).paper
     no_layout(monkeypatch)
-    with pytest.raises(HouseParseError, match=r"page 1 can make the interpreter read 2\d,\d{3} bytes of content"):
+    with pytest.raises(
+        HouseParseError, match=r"page 1 can make the interpreter read 2\d,\d{3} bytes of content"
+    ):
         parse_ptr_pdf(build_pdf([b"/X0 Do\n" * 20], form=form), ref_for("9116421"))
 
 
@@ -910,6 +950,230 @@ def test_the_page_limit_is_checked_before_any_stream_or_page_is_read(monkeypatch
     no_layout(monkeypatch)
     with pytest.raises(HouseParseError, match="more than the 1 pages"):
         parse_ptr_pdf(pdf_bytes("20038015"), ref_for("20038015"))
+
+
+def xref_stream_pdf(
+    *,
+    xref_keys: bytes = b"",
+    xref_extra: bytes = b"",
+    xref_twice: bool = False,
+    objstm_extra: bytes = b"",
+    objstm_at: int = 0,
+    prev_to_itself: bool = False,
+) -> bytes:
+    """A one-page scan built like the three paper PTRs, which pdfminer has to decode streams to open.
+
+    Its cross-reference data is a stream (object 7) and its page tree (object 2) is kept in an object
+    stream (object 5). ``xref_keys`` go into the dictionary of the cross-reference stream;
+    ``xref_extra`` and ``objstm_extra`` are added to the decoded data of the two streams;
+    ``xref_twice`` compresses the cross-reference stream twice, with two filters; ``objstm_at`` moves
+    the entry of the object stream that many bytes; ``prev_to_itself`` names the section as its own
+    previous one.
+    """
+    held = b"2 0 << /Type /Pages /Kids [3 0 R] /Count 1 >>" + objstm_extra
+    bodies = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 4 0 R >> >> "
+        b"/Contents 6 0 R >>",
+        4: GREY_PIXEL,
+        5: stream_object(held, keys=b"/Type /ObjStm /N 1 /First 4 "),
+        6: stream_object(DRAW_PIXEL),
+    }
+    out = bytearray(b"%PDF-1.5\n")
+    offsets: dict[int, int] = {}
+    for n in sorted(bodies):
+        offsets[n] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (n, bodies[n])
+    xref_at = len(out)
+    entries = [
+        (0, 0, 255),
+        (1, offsets[1], 0),
+        (2, 5, 0),  # object 2 is the first object of object stream 5
+        (1, offsets[3], 0),
+        (1, offsets[4], 0),
+        (1, offsets[5] + objstm_at, 0),
+        (1, offsets[6], 0),
+        (1, xref_at, 0),
+    ]
+    table = b"".join(struct.pack(">BIB", *entry) for entry in entries) + xref_extra
+    keys = b"/Type /XRef /Size 8 /W [1 4 1] /Root 1 0 R " + xref_keys
+    if prev_to_itself:
+        keys += b"/Prev %d " % xref_at
+    if xref_twice:
+        body = stream_object(
+            zlib.compress(zlib.compress(table)), compress=False, keys=keys + b"/Filter [/Fl /Fl] "
+        )
+    else:
+        body = stream_object(table, keys=keys)
+    out += b"7 0 obj\n%s\nendobj\nstartxref\n%d\n%%%%EOF\n" % (body, xref_at)
+    return bytes(out)
+
+
+def not_opened(monkeypatch) -> None:
+    """Fail the test if pdfminer opens the file: the check under test has to come first."""
+    monkeypatch.setattr(pdfplumber, "open", lambda *a, **k: pytest.fail("the PDF was opened"))
+
+
+def test_a_scan_whose_streams_must_be_decoded_to_open_it_is_read_like_the_paper_ptrs():
+    report = parse_ptr_pdf(xref_stream_pdf(), ref_for("9116421"))
+    assert report.paper and report.extra["page_count"] == 1 and report.rows == []
+
+
+@pytest.mark.parametrize(
+    "changes, problem",
+    [
+        (
+            {"xref_extra": b"\x00" * (house_pdf.MAX_STREAM_BYTES + 1)},
+            "stream object 7 of the PDF inflates to more than 1,048,576 bytes",
+        ),
+        (
+            {"objstm_extra": b" " * (house_pdf.MAX_STREAM_BYTES + 1)},
+            "stream object 5 of the PDF inflates to more than 1,048,576 bytes",
+        ),
+        (
+            {"xref_twice": True},
+            r"the cross-reference stream at byte [\d,]+ of the PDF uses the filters Fl, Fl",
+        ),
+        ({"xref_keys": b"/Index [0 2147483647] "}, "declares 2,147,483,647 entries but holds 8"),
+        ({"xref_keys": b"/W [1 4 9] "}, "field widths that are not 0 to 8 bytes"),
+        (
+            {
+                "xref_keys": b"/Encrypt << /Filter /Standard /V 1 /R 2 /O <00> /U <00> /P -4 >> /ID [<00> <00>]"
+            },
+            "encrypted and has a cross-reference stream",
+        ),
+        ({"objstm_at": 1}, "object stream 5 is not at byte"),
+        ({"prev_to_itself": True}, "its cross-reference sections point back to each other"),
+    ],
+)
+def test_what_pdfminer_decodes_while_opening_a_file_is_checked_before_it_opens_it(
+    monkeypatch, changes: dict, problem: str
+):
+    """A 262 KB file whose cross-reference stream inflates to 256 MiB took 547 MB, and a 616-byte one
+    whose stream declares 2**31 entries took 2.3 GB: pdfminer decoded them before any check ran."""
+    not_opened(monkeypatch)
+    with pytest.raises(HouseParseError, match=problem):
+        parse_ptr_pdf(xref_stream_pdf(**changes), ref_for("9116421"))
+
+
+def test_the_streams_decoded_while_opening_count_towards_the_document_limit(monkeypatch):
+    not_opened(monkeypatch)
+    monkeypatch.setattr(house_pdf, "MAX_INFLATED_BYTES", 60)
+    with pytest.raises(HouseParseError, match="decodes while it opens the PDF inflate to more than 60 bytes"):
+        parse_ptr_pdf(xref_stream_pdf(), ref_for("9116421"))
+
+
+def test_too_many_objects_or_cross_reference_sections_are_refused_before_the_pdf_is_opened(monkeypatch):
+    """A 8.9 MB file listing 200,000 objects took 2.9 s and 111 MB to be refused for its layout."""
+    not_opened(monkeypatch)
+    monkeypatch.setattr(house_pdf, "MAX_OBJECTS", 26)
+    with pytest.raises(HouseParseError, match="lists 27 objects, more than the 26 this parser accepts"):
+        parse_ptr_pdf(pdf_bytes("20036867"), ref_for("20036867"))
+    monkeypatch.setattr(house_pdf, "MAX_OBJECTS", 7)
+    with pytest.raises(
+        HouseParseError, match="stream of the PDF declares 8 entries, more than the 7 objects"
+    ):
+        parse_ptr_pdf(xref_stream_pdf(), ref_for("9116421"))
+    monkeypatch.setattr(house_pdf, "MAX_XREF_SECTIONS", 0)
+    with pytest.raises(HouseParseError, match="more than 0 cross-reference sections"):
+        parse_ptr_pdf(pdf_bytes("20036867"), ref_for("20036867"))
+
+
+def test_a_section_that_names_itself_as_the_previous_one_is_refused_before_the_pdf_is_opened(monkeypatch):
+    data = tiny_pdf([["one page"]])
+    start = int(data.rsplit(b"startxref\n", 1)[1].split(b"\n")[0])
+    not_opened(monkeypatch)
+    with pytest.raises(HouseParseError, match="its cross-reference sections point back to each other"):
+        parse_ptr_pdf(data.replace(b"trailer\n<< ", b"trailer\n<< /Prev %d " % start), ref_for("9116421"))
+
+
+def test_a_stream_with_two_filters_is_refused_before_anything_decodes_it(monkeypatch):
+    """A 1,193-byte page compressed twice took 3.6 s and 547 MB to be measured: one layer was checked."""
+    monkeypatch.setattr(house_pdf, "_page_cost", lambda *args: pytest.fail("a page was measured"))
+    twice = zlib.compress(zlib.compress(text_content(["twice"])))
+    data = build_pdf([twice], compress=False, keys=b"/Filter [/FlateDecode /FlateDecode] ")
+    with pytest.raises(HouseParseError, match="stream object 6 of the PDF has 2 filters"):
+        parse_ptr_pdf(data, ref_for("9116421"))
+
+
+@pytest.mark.parametrize(
+    "objects, problem",
+    [
+        ([b"[" * 17 + b"]" * 17], "object 7 of the PDF nests arrays and dictionaries more than 16 deep"),
+        ([b"[" + b"0 " * 40_000 + b"]"], "object 7 of the PDF runs to more than 65,536 bytes of PDF syntax"),
+        ([b"(" + b"a" * 70_000 + b")"], "object 7 of the PDF runs to more than 65,536 bytes of PDF syntax"),
+        (
+            [b"<< /Length 8 0 R >>\nstream\nabc\nendstream", b"3"],
+            "object 7 is a stream without a /Length number in its dictionary",
+        ),
+        (
+            [b"<< /Length 2 >>\nstream\nabcdef\nendstream"],
+            "object 7 of the PDF is damaged: endstream does not follow the 2 bytes of data its /Length gives",
+        ),
+    ],
+)
+def test_the_syntax_of_every_object_is_read_with_bounds_before_the_pdf_is_opened(
+    monkeypatch, objects, problem
+):
+    """pdfminer reads object syntax without a bound: 1 MB of brackets took 197 MB and a 20 MB string 27 s.
+
+    The objects here are in the file but nothing refers to them; pdfminer would still read them all.
+    """
+    not_opened(monkeypatch)
+    with pytest.raises(HouseParseError, match=problem):
+        parse_ptr_pdf(build_pdf([text_content(["one page"])], objects=objects), ref_for("9116421"))
+
+
+def test_syntax_within_the_bounds_is_accepted():
+    house_pdf._check_before_opening(build_pdf([text_content(["one page"])], objects=[b"[" * 16 + b"]" * 16]))
+    house_pdf._check_before_opening(
+        build_pdf([text_content(["one page"])], objects=[b"(" + b"a" * 50_000 + b")"])
+    )
+
+
+def test_the_trailer_and_the_end_of_the_file_are_read_with_bounds_before_the_pdf_is_opened(monkeypatch):
+    not_opened(monkeypatch)
+    deep = build_pdf([text_content(["one page"])], trailer=b"/X " + b"[" * 17 + b"]" * 17 + b" ")
+    with pytest.raises(
+        HouseParseError, match=r"cross-reference section at byte [\d,]+ of the PDF nests arrays"
+    ):
+        parse_ptr_pdf(deep, ref_for("9116421"))
+    far = tiny_pdf([["one page"]]).replace(b"%%EOF\n", b"%" + b"x" * 1100 + b"\n%%EOF\n")
+    with pytest.raises(HouseParseError, match="it has no startxref line in its last 1,024 bytes"):
+        parse_ptr_pdf(far, ref_for("9116421"))
+
+
+@pytest.mark.parametrize(
+    "extra, problem",
+    [
+        (
+            b" " + b"[" * 17 + b"]" * 17,
+            "object stream 5 of the PDF nests arrays and dictionaries more than 16 deep",
+        ),
+        (
+            b" << /Length 0 >> stream\n\nendstream",
+            "object stream 5 of the PDF holds a stream, which an object",
+        ),
+    ],
+)
+def test_the_objects_of_an_object_stream_are_read_with_bounds_before_the_pdf_is_opened(
+    monkeypatch, extra, problem
+):
+    not_opened(monkeypatch)
+    with pytest.raises(HouseParseError, match=problem):
+        parse_ptr_pdf(xref_stream_pdf(objstm_extra=extra), ref_for("9116421"))
+
+
+def test_the_tokens_and_bytes_of_syntax_are_counted_over_the_whole_document(monkeypatch):
+    """Objects may overlap in a file: the bytes one object may read times 2,000 objects would be 128 MiB."""
+    not_opened(monkeypatch)
+    monkeypatch.setattr(house_pdf, "MAX_SYNTAX_TOKENS", 500)
+    with pytest.raises(HouseParseError, match="holds more than 500 tokens of PDF syntax outside its streams"):
+        parse_ptr_pdf(pdf_bytes("20036867"), ref_for("20036867"))
+    monkeypatch.setattr(house_pdf, "MAX_SYNTAX_TOKENS", 100_000)
+    monkeypatch.setattr(house_pdf, "MAX_SYNTAX_BYTES", 20_000)
+    with pytest.raises(HouseParseError, match="take more than 20,000 bytes of reading"):
+        parse_ptr_pdf(pdf_bytes("20036867"), ref_for("20036867"))
 
 
 # --- cells that cannot be read: the row stays, the field is None, a warning says why ----------------
@@ -1077,7 +1341,11 @@ def word_in_owner_column(line):
     [
         (is_status_line, unknown_small_caps, "an unknown small-caps line in the table"),
         (is_row_line, larger, r"an unexpected line in the table \(size 10.0\)"),
-        (lambda line: line.text.startswith("Stock (STT)"), word_in_owner_column, "words outside the asset and"),
+        (
+            lambda line: line.text.startswith("Stock (STT)"),
+            word_in_owner_column,
+            "words outside the asset and",
+        ),
     ],
 )
 def test_a_table_line_that_fits_nowhere_is_an_error(monkeypatch, find, make, problem):
@@ -1090,7 +1358,9 @@ def test_a_label_before_the_first_row_is_an_error(monkeypatch):
     def status_first(page_number, lines):
         row = next(i for i, line in enumerate(lines) if is_row_line(line))
         status = next(i for i, line in enumerate(lines) if is_status_line(line))
-        return lines[:row] + [lines[status]] + [line for i, line in enumerate(lines[row:], row) if i != status]
+        return (
+            lines[:row] + [lines[status]] + [line for i, line in enumerate(lines[row:], row) if i != status]
+        )
 
     edit_lines(monkeypatch, status_first)
     with pytest.raises(HouseParseError, match="a label before any row"):
@@ -1110,7 +1380,9 @@ def test_a_table_page_without_its_column_header_reuses_the_columns_and_says_so(m
     def drop_page_2_header(page_number, lines):
         if page_number != 2:
             return None
-        top = next(line.top for line in lines if tuple(w["text"] for w in line.words) == house_pdf.HEADER_WORDS)
+        top = next(
+            line.top for line in lines if tuple(w["text"] for w in line.words) == house_pdf.HEADER_WORDS
+        )
         return [line for line in lines if not top - 1 <= line.top <= top + house_pdf.HEADER_DEPTH]
 
     edit_lines(monkeypatch, drop_page_2_header)
@@ -1131,7 +1403,9 @@ def test_a_second_label_of_the_same_name_keeps_both_values(monkeypatch):
     def is_description(line):
         return line.text.startswith(key_text("D10") + ":")
 
-    edit_lines(monkeypatch, lambda page_number, lines: insert_after(lines, is_description, second_description))
+    edit_lines(
+        monkeypatch, lambda page_number, lines: insert_after(lines, is_description, second_description)
+    )
     report = parse_ptr_pdf(pdf_bytes("20037958"), ref_for("20037958"))
     (row,) = report.rows
     assert row.details["description"] == row.comment == "Maturity Date: 12/03/46 Second value"

@@ -35,7 +35,8 @@ Measured on 2026-12-13 only: re-measure after the NEX launch of 2026-12-14 (spec
 * A fill appears in the Data API about 3 s after its block, with ``outcome_index`` 999 on rows 2
   to 7 s old, healed within about 15 s (spec 4.5, 4.6). A row whose outcome stays unknown after
   the token lookup is deferred, never stored with 999, and the next poll of that wallet starts
-  early enough to read it again. Nothing here assumes a receipt exists when a row is visible: a
+  early enough to read it again; a row deferred by a cold poll is still a row of that poll and is
+  stored as history (rule B). Nothing here assumes a receipt exists when a row is visible: a
   fill the node does not know (yet) is "not checked" (``onchain_verified`` null), never a
   contradiction.
 * All rows of one transaction share one block timestamp, so the inclusive ``start`` returns whole
@@ -54,19 +55,32 @@ Judgements (not measured)
 * A combination position is ``pm_excluded_market`` even when it is a sell.
 * "The other outcome" exists only for outcome indexes 0 and 1; for any other index nothing is
   netted against it. Selling the other outcome is not netted (the rule names buys only).
-* An opposing wallet's net shares are valued at its own average buy price of the outcome in the
-  window, or, without such a buy, at the cluster's entry price.
+* An opposing wallet's net short shares are valued at the average price of the fills that made it
+  short (its sells of the outcome at their price, its buys of the other outcome at theirs): the
+  dollars it traded against the outcome, not the outcome's price (rule D names no price).
+* ``entry_price`` is the counting wallets' net dollars over their net shares (each net share at
+  its wallet's average buy price, rule D), so that entry x quantity = amount; with no sell and no
+  hedge in the window it is the average price of every buy.
 * ``first_trade_at`` / ``event_time`` are the opening fill of the window and ``last_trade_at`` the
   last fill of the cluster, whoever's; ``span_seconds`` is the difference. ``published_at`` is the
-  fill after which ``WHALE_MIN_WALLETS`` wallets counted at the same time; it is fixed when the
-  cluster is found.
+  fill after which ``WHALE_MIN_WALLETS`` wallets counted at the same time. It is fixed when the
+  cluster is found, and so is ``is_backfill``: a row stored later (a deferred row, or the cold-poll
+  row of a wallet added at a refresh) can land before that fill, but the signal keeps the moment
+  and the live or history standing with which the desk saw the cluster complete, so that a live
+  signal, perhaps already alerted, never turns into history.
 * Market flags that Gamma does not serve (``closed``, ``acceptingOrders``, ``endDate``) do not
   reject a cluster: only a served value does. Gamma not knowing the condition id counts as
   "metadata cannot be fetched".
 * After the first build of a list (per settings fingerprint) a refresh asks at most 60 probes;
   past that budget a stale answer is used and named in the build record, and a wallet without any
-  answer is skipped as ``not_probed`` and the build is marked incomplete (refreshed at the next
-  run). A failed probe leaves its wallet undecided (``activity_unknown``) for this refresh.
+  answer is skipped as ``not_probed`` and the build is marked incomplete. An incomplete first build
+  (possible only with a lowered first-build budget) is continued at the next run; an incomplete
+  later refresh keeps its partial list until the next refresh. A failed probe leaves its wallet
+  undecided (``activity_unknown``) for this refresh. Answers are stored when the walk ends, a
+  refusal included, so no answered wallet is probed twice within a day; the probes of a refresh
+  stopped by a refusal are not deducted from the budget of the refresh that retries it.
+* A leaderboard row the parser does not understand is left out and counted; a board without one
+  readable row counts as not fetched (the previous list is kept).
 * Rounds are at least 30 s apart (``interval()`` and a guard in ``run_once``), whatever
   ``WHALE_POLL_SECONDS`` says, so that there are never more than two per minute.
 
@@ -77,7 +91,6 @@ address is never logged: only its host name (``sources/polygon.py`` keeps it out
 
 from __future__ import annotations
 
-import json
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
@@ -85,7 +98,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, ClassVar
 
 from ..config import Settings
-from ..http import HostBlocked, Http, HTTPError, host_of
+from ..http import HostBlocked, HTTPError, host_of
 from ..models import BOT_WHALES, DIR_BUY, ERROR, KEPT, KILLED, KIND_WHALE_CLUSTER, RunStats, Signal
 from ..sources import polygon
 from ..sources import polymarket as pm
@@ -103,7 +116,7 @@ MAX_PROBES_PER_REFRESH = 60  # rule A.3: after the first build
 MAX_PROBES_FIRST_BUILD = pm.MAX_LIMIT  # one per board row: the first build is bounded by the board only
 PROBE_KEEP_SECONDS = 7 * 86_400  # cached answers older than this are dropped from the kv record
 PROBE_LOOKBACK_DAYS = 3 * 365  # spec 4.1 (OpenAPI): an activity request without start reaches 3 years back
-INTRADAY_SECONDS = 86_400  # rule E: a recurrence of at most a day is an intraday market
+INTRADAY_SECONDS = 86_400  # rule E: a market that itself recurs at most daily is intraday
 STATUS_DEGRADED_SECONDS = 60  # doctor: a serving lag longer than one polling round degrades the source
 DOCTOR_BOARD_LIMIT = 50
 CLOSED_KEEP_SECONDS = 86_400  # closed cluster records stay in kv for a day (describe), then go
@@ -117,7 +130,7 @@ KV_DEPARTED = "whales:departed"
 KV_CLUSTERS = "whales:clusters"
 KV_UNREADABLE = "whales:unreadable"
 KV_ROUND = "whales:round"
-KV_PENDING = "whales:pending"  # condition id -> earliest new buy not yet searched for a cluster
+KV_SEARCHED = "whales:searched"  # the highest whale_trades.id that a completed cluster pass searched
 
 SKIP_REASONS = (
     "contract",
@@ -393,6 +406,7 @@ class WalletNet:
     bought_usd: Decimal
     sold: Decimal  # shares of the outcome sold inside the window
     other_bought: Decimal  # shares of the other outcome bought inside the window
+    against_usd: Decimal  # dollars of those sells and buys of the other outcome (shares x price)
     net_shares: Decimal
     avg_price: Decimal | None  # dollar-weighted average buy price of the outcome; None without a buy
     net_usd: Decimal | None  # net_shares x avg_price
@@ -418,7 +432,7 @@ class Cluster:
     opposing: tuple[WalletNet, ...]
     opposing_usd: Decimal
     completing: FillRecord | None
-    entry_price: Decimal | None  # dollar-weighted average buy price of the counting wallets
+    entry_price: Decimal | None  # net_usd / net_shares: the price the counting wallets' net position cost
     net_shares: Decimal
     net_usd: Decimal
 
@@ -462,10 +476,18 @@ def _counts(bought: Decimal, bought_usd: Decimal, minus: Decimal, rules: Cluster
 
 
 def _wallet_net(
-    address: str, fills: list[FillRecord], sold: Decimal, other: Decimal, rules: ClusterRules
+    address: str,
+    fills: list[FillRecord],
+    against: Sequence[FillRecord],
+    other_index: int | None,
+    rules: ClusterRules,
 ) -> WalletNet:
+    """One wallet's books: ``fills`` its cluster fills, ``against`` its sells of the outcome and its
+    buys of the other outcome (``other_index``) in the window."""
     bought = sum((fill.shares for fill in fills), Decimal(0))
     bought_usd = sum((fill.usd for fill in fills), Decimal(0))
+    sold = sum((f.shares for f in against if f.side == "SELL"), Decimal(0))
+    other = sum((f.shares for f in against if f.side == "BUY" and f.outcome_index == other_index), Decimal(0))
     net = bought - sold - other
     avg = bought_usd / bought if bought > 0 else None
     return WalletNet(
@@ -474,6 +496,7 @@ def _wallet_net(
         bought_usd=bought_usd,
         sold=sold,
         other_bought=other,
+        against_usd=sum((f.usd for f in against), Decimal(0)),
         net_shares=net,
         avg_price=avg,
         net_usd=None if avg is None else net * avg,
@@ -518,8 +541,13 @@ def evaluate_cluster(
     wallet: net shares = bought (cluster fills) - sold (SELL fills of the outcome in the window) -
     bought of the other outcome of the same condition in the window; net dollars = net shares x the
     wallet's average buy price of the outcome in the window. A wallet counts when its net shares are
-    positive and its net dollars reach ``min_usd``. A wallet that does not count and is net short by
-    at least ``min_usd`` dollars is opposing. ``None`` when the window holds no cluster fill.
+    positive and its net dollars reach ``min_usd``. The entry price is the counting wallets' net
+    dollars over their net shares, so that entry x quantity = amount (it is the average of every buy
+    when nobody sold or hedged). A wallet that does not count and is net short is opposing when its
+    short shares, valued at the average price of the fills that made it short (its sells of the
+    outcome and its buys of the other outcome, share-weighted: the dollars it actually traded against
+    the outcome), reach ``min_usd`` (judgement: rule D names no price). ``None`` when the window holds
+    no cluster fill.
     """
     end = anchor_ts + rules.window
     other = other_outcome(outcome_index)
@@ -541,19 +569,18 @@ def evaluate_cluster(
     hedges = [f for f in inside if f.side == "BUY" and other is not None and f.outcome_index == other]
     wallets: list[WalletNet] = []
     for address in sorted({f.address for f in (*own, *sells, *hedges)}):
-        sold = sum((f.shares for f in sells if f.address == address), Decimal(0))
-        hedged = sum((f.shares for f in hedges if f.address == address), Decimal(0))
-        wallets.append(_wallet_net(address, [f for f in own if f.address == address], sold, hedged, rules))
+        mine = [f for f in own if f.address == address]
+        against_fills = [f for f in (*sells, *hedges) if f.address == address]
+        wallets.append(_wallet_net(address, mine, against_fills, other, rules))
     counting = sorted((w for w in wallets if w.counts), key=lambda w: _when(w.fills[0]))
-    bought = sum((w.bought for w in counting), Decimal(0))
-    entry = sum((w.bought_usd for w in counting), Decimal(0)) / bought if counting else None
+    net_shares = sum((w.net_shares for w in counting), Decimal(0))
+    net_usd = sum((w.net_usd or Decimal(0) for w in counting), Decimal(0))
     opposing: list[WalletNet] = []
     against = Decimal(0)
     for wallet in wallets:
-        price = wallet.avg_price if wallet.avg_price is not None else entry
-        if wallet.counts or wallet.net_shares >= 0 or price is None:
+        if wallet.counts or wallet.net_shares >= 0:
             continue
-        value = -wallet.net_shares * price
+        value = -wallet.net_shares * wallet.against_usd / (wallet.sold + wallet.other_bought)
         if value >= rules.min_usd:
             opposing.append(wallet)
             against += value
@@ -568,9 +595,9 @@ def evaluate_cluster(
         opposing=tuple(opposing),
         opposing_usd=against,
         completing=_completing(own, [*sells, *hedges], rules),
-        entry_price=entry,
-        net_shares=sum((w.net_shares for w in counting), Decimal(0)),
-        net_usd=sum((w.net_usd or Decimal(0) for w in counting), Decimal(0)),
+        entry_price=net_usd / net_shares if counting else None,
+        net_shares=net_shares,
+        net_usd=net_usd,
     )
 
 
@@ -631,8 +658,10 @@ def market_rejection(market: pm.Market, completing_ts: int, window: int) -> tupl
     """Rule E: ``(kill_reason, why)`` when the cluster's market is rejected, else ``None``; pure.
 
     Closed, resolved or not accepting orders -> ``pm_resolved``; a recurring intraday market
-    (recurrence known and at most a day) or one that ends less than one window after the completing
-    fill -> ``pm_excluded_market``. Only served values reject: an absent flag decides nothing.
+    (``Market.recurring_seconds`` known and at most a day: the market itself recurs, which
+    ``sources/polymarket.py`` decides from its own window, not from its series' posting cadence) or
+    one that ends less than one window after the completing fill -> ``pm_excluded_market``. Only
+    served values reject: an absent flag decides nothing.
     """
     if market.closed is True:
         return "pm_resolved", "the market is closed"
@@ -652,16 +681,6 @@ def market_rejection(market: pm.Market, completing_ts: int, window: int) -> tupl
 
 
 # --- the bot -------------------------------------------------------------------------------------------
-def _forget_polymarket_cookies(http: Http) -> None:
-    """Drop Polymarket cookies from the shared jar before a request made here directly, as
-    ``sources/polymarket.py`` does before each of its own (spec 11.4: none is ever sent back)."""
-    jar = http.cookies.jar
-    for cookie in list(jar):
-        domain = cookie.domain.lstrip(".")
-        if domain == "polymarket.com" or domain.endswith(".polymarket.com"):
-            jar.clear(cookie.domain, cookie.path, cookie.name)
-
-
 def _blocked(exc: HostBlocked, what: str) -> str:
     host = host_of(exc.url) or "a host"
     return (
@@ -682,15 +701,17 @@ class _Run:
     new_rows: list[dict[str, Any]] = field(default_factory=list)  # every row stored this run
     upgraded: set[int] = field(default_factory=set)  # live rows upgraded to kept this run
     refreshed: int = 0  # signals refreshed (not created) this run
+    contradicted: int = 0  # signals emitted earlier that now record a contradiction by the chain
 
 
 class WhaleTracker(Bot):
     """Polls the tracked wallets and emits ``whale_cluster`` signals (see the module docstring)."""
 
     name: ClassVar[str] = BOT_WHALES
-    # Probes allowed in the first build of a list (per settings fingerprint); later refreshes ask at
-    # most MAX_PROBES_PER_REFRESH. A class attribute so that a run with a request budget can lower it.
+    # Probes allowed in the first build of a list (per settings fingerprint) and in each later refresh
+    # (rule A.3). Class attributes so that a run with a request budget can lower them.
     first_build_probes: ClassVar[int] = MAX_PROBES_FIRST_BUILD
+    refresh_probes: ClassVar[int] = MAX_PROBES_PER_REFRESH
 
     def enabled(self) -> tuple[bool, str]:
         return True, ""
@@ -733,57 +754,84 @@ class WhaleTracker(Bot):
 
     # -- the tracked list (rule A) ----------------------------------------------------------------------
     def _refresh_due(self, record: Mapping[str, Any], rules: ListRules, now: datetime) -> bool:
-        if record.get("fingerprint") != rules.fingerprint() or not record.get("complete"):
+        """Rule A: rebuild at once when the list settings change, and every
+        ``WHALE_LEADERBOARD_REFRESH_SECONDS`` after the last refresh. A first build cut short by its
+        probe budget is continued at the next run (only a lowered first-build budget can cut it short:
+        the default allows one probe per board row). A later refresh that ran out of its probes keeps
+        its partial list until the next refresh, so that no refresh period sends more probes or board
+        requests than rule A allows."""
+        if record.get("fingerprint") != rules.fingerprint():
+            return True
+        if record.get("first_build") and not record.get("complete"):
             return True
         age = _age(record.get("built_at"), now)
         return age is None or age >= float(self.settings.whale_leaderboard_refresh_seconds)
 
     async def _refresh_list(self, now: datetime, run: _Run) -> None:
         """Rebuild the tracked list when due: one 1,000-row board request, then probes in rank order.
-        A board that cannot be fetched keeps the previous list. Raises :class:`HostBlocked`."""
+        A board that cannot be fetched, or that holds no readable row, keeps the previous list; rows
+        that cannot be read are left out and counted (``board_unreadable``, ``RunStats.unparsed``).
+        Probe answers are stored as soon as the walk ends, also when a refusal ends it, so that no
+        answered wallet is probed again within a day. Raises :class:`HostBlocked`."""
         rules = ListRules.from_settings(self.settings)
         stored = self.store.kv_get(KV_BUILD)
         record: dict[str, Any] = stored if isinstance(stored, dict) else {}
         if not self._refresh_due(record, rules, now):
             return
-        first = record.get("fingerprint") != rules.fingerprint()
+        first = record.get("fingerprint") != rules.fingerprint() or (
+            bool(record.get("first_build")) and not record.get("complete")
+        )
         try:
-            board, _ = await pm.leaderboard_page(self.http, period=rules.period, limit=BOARD_LIMIT)
+            page = await pm.leaderboard_page(self.http, period=rules.period, limit=BOARD_LIMIT)
         except HostBlocked:
             raise
         except (HTTPError, pm.PolymarketError) as exc:
-            why = _error_text(exc)
-            run.stats.errors += 1
-            run.notes.append(f"leaderboard not fetched ({why}): the previous list is kept")
-            self.store.kv_set(KV_BUILD, {**record, "last_failure": {"at": iso(now), "error": why}})
-            self.log.warning("leaderboard not fetched: %s", why)
+            self._board_failed(record, now, run, "leaderboard not fetched", _error_text(exc))
             return
-        budget = self.first_build_probes if first else MAX_PROBES_PER_REFRESH
+        served = len(page.rows) + len(page.unreadable)
+        if page.unreadable:
+            run.stats.unparsed += len(page.unreadable)
+            reasons = sorted({item.reason for item in page.unreadable})
+            self.log.warning(
+                "leaderboard: %d of %d rows unreadable (%s)", len(page.unreadable), served, ", ".join(reasons)
+            )
+        if not page.rows:
+            self._board_failed(
+                record, now, run, "leaderboard not readable", f"{served} of {served} rows unreadable"
+            )
+            return
+        board = page.rows
+        budget = self.first_build_probes if first else self.refresh_probes
         answers = self._probes(now)
         asked: set[str] = set()
         failed = 0
-        while True:
-            selection = select_tracked(board, answers, rules, now, can_probe=len(asked) < budget, asked=asked)
-            if selection.need_probe is None:
-                break
-            address = selection.need_probe
-            asked.add(address)
-            answer = await self._probe(address, now)
-            if answer.failed is not None:
-                failed += 1
-                run.stats.errors += 1
-                self.log.warning("activity probe of %s not answered: %s", address, answer.failed)
-                if address in answers:
-                    continue  # the stale answer stays in use for this refresh
-            answers[address] = answer
-        self._save_probes(answers)
+        try:
+            while True:
+                selection = select_tracked(
+                    board, answers, rules, now, can_probe=len(asked) < budget, asked=asked
+                )
+                if selection.need_probe is None:
+                    break
+                address = selection.need_probe
+                asked.add(address)
+                answer = await self._probe(address, now)
+                if answer.failed is not None:
+                    failed += 1
+                    run.stats.errors += 1
+                    self.log.warning("activity probe of %s not answered: %s", address, answer.failed)
+                    if address in answers:
+                        continue  # the stale answer stays in use for this refresh
+                answers[address] = answer
+        finally:
+            self._save_probes(answers)
         self._store_list(selection, rules, now)
         complete = len(selection.tracked) >= rules.top_n or selection.skipped["not_probed"] == 0
         build = {
             "built_at": iso(now),
             "period": rules.period,
             "fingerprint": rules.fingerprint(),
-            "board_rows": len(board),
+            "board_rows": served,
+            "board_unreadable": len(page.unreadable),
             "rows_scanned": selection.rows_scanned,
             "skipped": selection.skipped,
             "tracked": len(selection.tracked),
@@ -801,32 +849,18 @@ class WhaleTracker(Bot):
         self.store.kv_set(KV_BUILD, build)
         run.notes.append("list rebuilt: " + build_summary(build))
 
+    def _board_failed(self, record: dict[str, Any], now: datetime, run: _Run, what: str, why: str) -> None:
+        """Rule A: the board could not be used; the previous list is kept and the failure reported."""
+        run.stats.errors += 1
+        run.notes.append(f"{what} ({why}): the previous list is kept")
+        self.store.kv_set(KV_BUILD, {**record, "last_failure": {"at": iso(now), "error": f"{what}: {why}"}})
+        self.log.warning("%s: %s", what, why)
+
     async def _probe(self, address: str, now: datetime) -> Probe:
-        """The wallet's newest TRADE row: ``GET /v2/activity?user=..&type=TRADE&sort_direction=DESC&limit=1``
-        (spec 3.4). Never raises for an answer it cannot read; raises :class:`HostBlocked`."""
-        asked_at = iso(now)
-        params = {"user": address, "type": "TRADE", "sort_direction": "DESC", "limit": "1"}
-        _forget_polymarket_cookies(self.http)
-        try:
-            response = await self.http.get(pm.DATA_API + "/activity", params=params)
-        except HostBlocked:
-            raise
-        except HTTPError as exc:
-            return Probe(asked_at, failed=pm.describe_error(exc))
-        try:
-            body = json.loads(response.content, parse_float=Decimal)
-        except ValueError:
-            return Probe(asked_at, failed="the answer is not JSON")
-        rows = body.get("data") if isinstance(body, dict) else None
-        if not isinstance(rows, list):
-            return Probe(asked_at, failed="the answer has no 'data' array")
-        if not rows:
-            return Probe(asked_at)
-        fills, unreadable = pm.read_fills(rows[:1], typed=True)
-        if not fills:
-            reason = unreadable[0].reason if unreadable else "unreadable"
-            return Probe(asked_at, failed=f"the newest row could not be read ({reason})")
-        return Probe(asked_at, last_trade_at=fills[0].traded_at)
+        """The wallet's newest TRADE row (spec 3.4, :func:`~insiderdesk.sources.polymarket.newest_trade`).
+        Never raises for an answer it cannot read; raises :class:`HostBlocked`."""
+        answer = await pm.newest_trade(self.http, address)
+        return Probe(iso(now), last_trade_at=answer.traded_at, failed=answer.failed)
 
     def _probes(self, now: datetime) -> dict[str, Probe]:
         stored = self.store.kv_get(KV_PROBES)
@@ -897,11 +931,13 @@ class WhaleTracker(Bot):
         polls: dict[str, Any] = dict(stored) if isinstance(stored, dict) else {}
         unreadable: list[tuple[str, str]] = []
         already = len(run.new_rows)
-        polled = failed = waiting = 0
+        polled = failed = waiting = late = 0
         try:
             for address in wallets:
                 try:
-                    record, deferred, bad = await self._poll_wallet(address, polls.get(address), now, run)
+                    record, deferred, bad, gap = await self._poll_wallet(
+                        address, polls.get(address), now, run
+                    )
                 except HostBlocked as exc:
                     run.notes.append(
                         _blocked(exc, f"polling round stopped after {polled} of {len(wallets)} wallets")
@@ -915,6 +951,7 @@ class WhaleTracker(Bot):
                 polled += 1
                 polls[address] = record
                 waiting += deferred
+                late += gap
                 unreadable.extend(bad)
         finally:
             self.store.kv_set(KV_POLLS, polls)
@@ -932,31 +969,41 @@ class WhaleTracker(Bot):
         )
         if waiting:
             text += f", {waiting} waiting for their outcome index"
+        if late:
+            window = int(self.settings.whale_window_seconds)
+            text += f", {late} polled cold: last polled more than the {window} s window ago"
         run.notes.append(text)
 
     async def _poll_wallet(
         self, address: str, last: Any, now: datetime, run: _Run
-    ) -> tuple[dict[str, Any], int, list[tuple[str, str]]]:
-        """Poll one wallet and store its new fills -> ``(poll record, rows deferred, unreadable rows)``.
+    ) -> tuple[dict[str, Any], int, list[tuple[str, str]], bool]:
+        """Poll one wallet and store its new fills -> ``(poll record, rows deferred, unreadable rows,
+        cold after a gap)``.
 
         Cold (no successful poll, or the last one older than the window): start = now - window, and
-        every row is history. Warm: start = last successful poll - 120 s (or earlier, to re-read a
-        deferred row); a new row is live unless it is older than the window when first seen. A row
-        whose outcome index stays unknown after the token lookup is not stored: it is deferred while
-        it is younger than the window, and counted as unreadable after that. Raises the request
-        errors of :func:`~insiderdesk.sources.polymarket.wallet_fills`.
+        every row is history; the last element is True when the wallet had been polled before (the
+        gap since then was longer than the window). Warm: start = last successful poll - 120 s (or
+        earlier, to re-read a deferred row); a new row is live unless it is older than the window
+        when first seen. A row whose outcome index stays unknown after the token lookup is not
+        stored: it is deferred while it is younger than the window, and counted as unreadable after
+        that. A row a cold poll deferred stays a row of that poll: its key is kept in the poll record
+        (``cold_rows``) until it is stored, as history, or given up. Raises the request errors of
+        :func:`~insiderdesk.sources.polymarket.wallet_fills`.
         """
         window = int(self.settings.whale_window_seconds)
         now_ts = int(now.timestamp())
         at = parse_iso(last.get("at")) if isinstance(last, dict) else None
         cold = at is None or (now - at).total_seconds() > window
+        held: set[str] = set()
         if at is None or cold:
             start = now_ts - window
         else:
             start = int(at.timestamp()) - POLL_OVERLAP_SECONDS
-            resume = last.get("resume_from") if isinstance(last, dict) else None
+            resume = last.get("resume_from")
             if isinstance(resume, int) and not isinstance(resume, bool):
                 start = min(start, resume)
+            kept = last.get("cold_rows")
+            held = {key for key in kept if isinstance(key, str)} if isinstance(kept, list) else set()
         result = await pm.wallet_fills(self.http, address, start=max(start, 0), limit=POLL_PAGE_LIMIT)
         unreadable = [(row.key, row.reason) for row in result.unreadable]
         own: list[pm.Fill] = []
@@ -988,13 +1035,19 @@ class WhaleTracker(Bot):
             else:
                 unreadable.append((f"unreadable:{fill.ext_id}", "outcome_unknown"))
         new_ids = self.store.save_whale_trades(
-            [self._trade_row(fill, history=cold or now_ts - fill.timestamp > window) for fill in ready]
+            [
+                self._trade_row(fill, history=cold or fill.ext_id in held or now_ts - fill.timestamp > window)
+                for fill in ready
+            ]
         )
-        stored = self._rows(new_ids)
-        run.new_rows.extend(stored)
-        self._remember_pending(stored)
+        run.new_rows.extend(self._rows(new_ids))
         resume_from = min(fill.timestamp for fill in deferred) if deferred else None
-        return {"at": iso(now), "resume_from": resume_from}, len(deferred), unreadable
+        record: dict[str, Any] = {"at": iso(now), "resume_from": resume_from}
+        waiting = {fill.ext_id for fill in deferred}
+        still_cold = waiting if cold else waiting & held
+        if still_cold:
+            record["cold_rows"] = sorted(still_cold)
+        return record, len(deferred), unreadable, cold and at is not None
 
     @staticmethod
     def _trade_row(fill: pm.Fill, *, history: bool) -> dict[str, Any]:
@@ -1074,14 +1127,17 @@ class WhaleTracker(Bot):
         """Recompute every open cluster (it absorbs new fills inside its window), then look for new
         clusters among the not-yet-clustered fills of the conditions that got new buys since the last
         completed pass. A cluster's kv record is written before any of its rows is marked, so that a
-        restart finds every cluster a row names and never builds one twice; the conditions to search
-        stay in kv until a pass completes, so that a run cut short never leaves new buys unsearched."""
+        restart finds every cluster a row names and never builds one twice. What to search is read
+        from the stored rows (every row above the kv mark of the last completed pass), and the mark
+        moves only when a pass completes: a run cut short anywhere, a crash right after rows were
+        committed included, never leaves new buys unsearched."""
         stored = self.store.kv_get(KV_CLUSTERS)
         clusters: dict[str, dict[str, Any]] = dict(stored) if isinstance(stored, dict) else {}
         try:
             for key in [key for key, record in clusters.items() if not record.get("closed")]:
                 await self._update_cluster(key, clusters[key], now, run)
-            for cluster in self._discover():
+            found, searched = self._discover()
+            for cluster in found:
                 if cluster.key in clusters:
                     continue  # recorded by a pass that was cut short: updated above while open
                 completing = cluster.completing or cluster.fills[-1]
@@ -1101,7 +1157,7 @@ class WhaleTracker(Bot):
                 }
                 self.store.kv_set(KV_CLUSTERS, clusters)
                 await self._update_cluster(cluster.key, clusters[cluster.key], now, run, new=True)
-            self.store.kv_set(KV_PENDING, {})
+            self.store.kv_set(KV_SEARCHED, searched)
         finally:
             for key in [key for key, record in clusters.items() if record.get("closed")]:
                 age = _age(clusters[key].get("closed_at"), now)
@@ -1109,39 +1165,33 @@ class WhaleTracker(Bot):
                     del clusters[key]
             self.store.kv_set(KV_CLUSTERS, clusters)
 
-    def _remember_pending(self, rows: Iterable[Mapping[str, Any]]) -> None:
-        """Note the conditions of newly stored buys (kv) until a cluster pass has searched them."""
-        pending = self._pending()
-        changed = False
-        for row in rows:
-            record = self._record(row)
-            if record is None or record.side != "BUY" or record.combo or record.outcome_index is None:
-                continue
-            if record.ts < pending.get(record.condition_id, record.ts + 1):
-                pending[record.condition_id] = record.ts
-                changed = True
-        if changed:
-            self.store.kv_set(KV_PENDING, pending)
-
-    def _pending(self) -> dict[str, int]:
-        stored = self.store.kv_get(KV_PENDING)
-        return {
-            str(condition_id): first
-            for condition_id, first in (stored if isinstance(stored, dict) else {}).items()
-            if isinstance(first, int) and not isinstance(first, bool)
-        }
-
-    def _discover(self) -> list[Cluster]:
-        """New clusters (rule D) on every condition with new buys not yet searched: windows that can
-        hold one of those buys, over the not-yet-clustered fills of the condition."""
+    def _discover(self) -> tuple[list[Cluster], int]:
+        """New clusters (rule D) around the buys stored since the last completed pass: the rows whose
+        id is above the kv mark (ids only grow: ``AUTOINCREMENT``, and no row is ever deleted). On each
+        condition with such a buy, the windows that can hold one are searched over the condition's
+        not-yet-clustered fills. Returns the clusters and the highest id read, which the caller stores
+        as the new mark once the pass completes. Without a mark every stored row is searched once:
+        rows already in a cluster are skipped, and a search finds the same clusters each time."""
         rules = ClusterRules.from_settings(self.settings)
+        mark = self.store.kv_get(KV_SEARCHED)
+        mark = mark if isinstance(mark, int) and not isinstance(mark, bool) else 0
+        top = int(self.store.scalar("SELECT COALESCE(MAX(id), 0) FROM whale_trades") or 0)
+        first: dict[str, int] = {}
+        new_buys = self.store.query(
+            "SELECT * FROM whale_trades WHERE id > ? AND id <= ? AND side = 'BUY' ORDER BY id", (mark, top)
+        )
+        for row in new_buys:
+            record = self._record(row)
+            if record is None or record.combo or record.outcome_index is None:
+                continue
+            first[record.condition_id] = min(record.ts, first.get(record.condition_id, record.ts))
         found: list[Cluster] = []
-        for condition_id, first in sorted(self._pending().items()):
-            since = first - rules.window
+        for condition_id, earliest in sorted(first.items()):
+            since = earliest - rules.window
             rows = self.store.whale_trades(condition_id=condition_id, since=_utc(since), limit=TRADES_LIMIT)
             records = [record for record in (self._record(row) for row in rows) if record is not None]
             found.extend(find_clusters(records, rules, since=since))
-        return found
+        return found, top
 
     @staticmethod
     def _record(row: Mapping[str, Any]) -> FillRecord | None:
@@ -1279,6 +1329,7 @@ class WhaleTracker(Bot):
             "neg_risk": market.neg_risk,
             "version": market.version,
             "recurring_seconds": market.recurring_seconds,
+            "series_recurrence": market.recurrence,
             "resolution_status": market.resolution_status,
             "checked_at": iso(now),
         }
@@ -1296,10 +1347,7 @@ class WhaleTracker(Bot):
             return
         details.update(changes)
         row["details"] = details
-        self.store.execute(
-            "UPDATE whale_trades SET details = ? WHERE id = ?",
-            (json.dumps(details, separators=(",", ":"), sort_keys=True, default=str), int(row["id"])),
-        )
+        self.store.set_whale_trade_details(int(row["id"]), details)
 
     def _dispose(
         self,
@@ -1334,7 +1382,8 @@ class WhaleTracker(Bot):
         recompute with the on-chain amounts of matched fills, set the dispositions and emit or refresh
         the signal. A contradiction emits nothing and records the cluster's rows and every
         contradicted netting row as ``error`` (docs/ARCHITECTURE.md); a signal emitted earlier is
-        refreshed with ``onchain_verified`` false. It is checked again at the next run while open."""
+        never refreshed with the contradicted numbers, it only records the contradiction
+        (:meth:`_mark_contradicted`). The cluster is checked again at the next run while open."""
         verdict, reason, checked = await self._confirm(cluster, rows)
         records = [item for item in (self._record(row) for row in rows.values()) if item is not None]
         cluster = (
@@ -1359,19 +1408,18 @@ class WhaleTracker(Bot):
             for i in members + wrong:
                 self._note(rows[i], cluster_note=f"cluster {key} not emitted: {reason}")
             self.log.warning("cluster %s not emitted: %s", key, reason)
-            if record.get("signal_id") is None:
-                return
-        else:
-            self._dispose(cluster.kept_ids, KEPT, None, rows, run)
-            self._dispose(cluster.dust_ids, KILLED, "pm_dust", rows, run)
-            for i in members:
-                self._note(rows[i], cluster_note=None)
-            for i in netting:  # a netting row recorded as error by an earlier check, no longer contradicted
-                row = rows[i]
-                if row["disposition"] == ERROR and not _details(row).get("cluster"):
-                    first = "pm_not_buy" if row["side"] == "SELL" else "pm_no_cluster"
-                    self._dispose([i], KILLED, first, rows, run)
-                    self._note(row, cluster_note=None)
+            self._mark_contradicted(key, reason, run)
+            return
+        self._dispose(cluster.kept_ids, KEPT, None, rows, run)
+        self._dispose(cluster.dust_ids, KILLED, "pm_dust", rows, run)
+        for i in members:
+            self._note(rows[i], cluster_note=None)
+        for i in netting:  # a netting row recorded as error by an earlier check, no longer contradicted
+            row = rows[i]
+            if row["disposition"] == ERROR and not _details(row).get("cluster"):
+                first = "pm_not_buy" if row["side"] == "SELL" else "pm_no_cluster"
+                self._dispose([i], KILLED, first, rows, run)
+                self._note(row, cluster_note=None)
         price = await self._price_now(rows[cluster.anchor.id].get("token_id"), now, run)
         signal_id, created = self.store.upsert_signal(
             self._signal(key, record, cluster, rows, verdict, reason, price)
@@ -1381,6 +1429,47 @@ class WhaleTracker(Bot):
             run.stats.signals += 1
         else:
             run.refreshed += 1
+
+    def _mark_contradicted(self, key: str, reason: str, run: _Run) -> None:
+        """Rule F for a cluster that was signalled while unconfirmed and that the chain now
+        contradicts. A signal cannot be withdrawn and the contradicted cluster must not be published,
+        so the stored signal keeps every fact it was last emitted with (wallets, dollars, price) and
+        only records the contradiction: ``onchain_verified`` false and ``onchain_reason``. The write
+        goes through ``store.upsert_signal``, which flags the signal for re-scoring; nothing is written
+        when it already records this reason. Judgement: docs/ARCHITECTURE.md lists only true and null
+        for an emitted signal, because it does not foresee a contradiction after the emission."""
+        stored = self.store.find_signal(KIND_WHALE_CLUSTER, key)
+        if stored is None:
+            return
+        details = dict(stored["details"]) if isinstance(stored.get("details"), dict) else {}
+        if details.get("onchain_verified") is False and details.get("onchain_reason") == reason:
+            return
+        details.update(onchain_verified=False, onchain_reason=reason)
+        filing_ids = stored.get("filing_ids")
+        self.store.upsert_signal(
+            Signal(
+                kind=KIND_WHALE_CLUSTER,
+                key=key,
+                bot=stored["bot"],
+                subject=stored["subject"],
+                subject_name=stored["subject_name"],
+                actor=stored["actor"],
+                direction=stored["direction"],
+                official_url=stored["official_url"],
+                actor_role=stored.get("actor_role"),
+                amount_usd=stored.get("amount_usd"),
+                amount_min=stored.get("amount_min"),
+                amount_max=stored.get("amount_max"),
+                quantity=stored.get("quantity"),
+                entry_price=stored.get("entry_price"),
+                event_time=stored.get("event_time"),
+                published_at=stored.get("published_at"),
+                is_backfill=bool(stored.get("is_backfill")),
+                filing_ids=list(filing_ids) if isinstance(filing_ids, list) else [],
+                details=details,
+            )
+        )
+        run.contradicted += 1
 
     async def _confirm(
         self, cluster: Cluster, rows: dict[int, dict[str, Any]]
@@ -1592,18 +1681,22 @@ class WhaleTracker(Bot):
         stored = self.store.kv_get(KV_CLUSTERS)
         clusters = stored if isinstance(stored, dict) else {}
         still_open = sum(1 for item in clusters.values() if isinstance(item, dict) and not item.get("closed"))
-        if still_open or stats.signals or run.refreshed:
+        if still_open or stats.signals or run.refreshed or run.contradicted:
             created = _plural(stats.signals, "new signal")
-            run.notes.append(f"clusters: {still_open} open, {created}, {run.refreshed} refreshed")
+            text = f"clusters: {still_open} open, {created}, {run.refreshed} refreshed"
+            if run.contradicted:
+                text += f", {run.contradicted} marked contradicted by the chain"
+            run.notes.append(text)
         if stats.unparsed:
             run.notes.append(f"{_plural(stats.unparsed, 'unreadable row')} counted")
-        if stats.signals or run.refreshed:
+        if stats.signals or run.refreshed or run.contradicted:
             self.ctx.notify()
         stats.note = "; ".join(run.notes) or "nothing to do"
 
     # -- terminal and doctor (rule H) -------------------------------------------------------------------
     def describe(self) -> dict[str, object]:
-        """What is watched, with which thresholds, and the last build record of the tracked list."""
+        """What is watched, with which thresholds, the settings it cannot work with (``warnings``, one
+        line, empty when none) and the last build record of the tracked list."""
         s = self.settings
         build = self.store.kv_get(KV_BUILD)
         clusters = self.store.kv_get(KV_CLUSTERS)
@@ -1621,6 +1714,7 @@ class WhaleTracker(Bot):
             "poll_seconds": self.interval(),
             "refresh_seconds": s.whale_leaderboard_refresh_seconds,
             "onchain_confirmation": s.polygon_rpc_mode,
+            "warnings": "; ".join(settings_warnings(s, self.interval())),
             "tracked": len(self.store.tracked_whales()),
             "build": build if built else None,
             "build_summary": build_summary(build) if isinstance(build, dict) and built else "not built yet",
@@ -1635,13 +1729,14 @@ class WhaleTracker(Bot):
         }
 
     async def doctor(self) -> list[Check]:
-        """The Data API lag, one leaderboard page, the RPC endpoint when confirmation is on, and the
-        last build record. Reads only: no signal and no record is written."""
+        """The Data API lag, one leaderboard page, the RPC endpoint when confirmation is on, the last
+        build record and the settings. Reads only: no signal and no record is written."""
         return [
             await self._status_check(),
             await self._board_check(),
             await self._rpc_check(),
             self._build_check(),
+            self._settings_check(),
         ]
 
     async def _status_check(self) -> Check:
@@ -1662,20 +1757,23 @@ class WhaleTracker(Bot):
     async def _board_check(self) -> Check:
         rules = ListRules.from_settings(self.settings)
         try:
-            rows, _ = await pm.leaderboard_page(self.http, period=rules.period, limit=DOCTOR_BOARD_LIMIT)
+            page = await pm.leaderboard_page(self.http, period=rules.period, limit=DOCTOR_BOARD_LIMIT)
         except HostBlocked as exc:
             return Check("leaderboard", False, f"refused or cooling down ({exc.retry_in:.0f} s)")
         except (HTTPError, pm.PolymarketError) as exc:
             return Check("leaderboard", False, f"not read: {_error_text(exc)}")
+        rows = page.rows
+        served = len(rows) + len(page.unreadable)
         walk = select_tracked(
             rows, {}, replace(rules, top_n=len(rows), active_days=0), self.ctx.now(), can_probe=False
         )
-        return Check(
-            "leaderboard",
-            True,
-            f"{rules.period} profit board answered: first {len(rows)} rows, {walk.skipped['artifact']} "
-            f"zero-volume artefacts, {walk.skipped['market_maker']} below the profit-per-share minimum",
+        detail = (
+            f"{rules.period} profit board answered: first {served} rows, {walk.skipped['artifact']} "
+            f"zero-volume artefacts, {walk.skipped['market_maker']} below the profit-per-share minimum"
         )
+        if page.unreadable:
+            detail += f", {len(page.unreadable)} unreadable"
+        return Check("leaderboard", bool(rows), detail)
 
     async def _rpc_check(self) -> Check:
         name = "on-chain confirmation"
@@ -1696,9 +1794,49 @@ class WhaleTracker(Bot):
             if isinstance(failure, dict):
                 detail += f"; the last attempt failed at {failure.get('at')}: {failure.get('error')}"
             return Check("tracked list", None, detail)
-        return Check(
-            "tracked list", bool(build.get("tracked")) and not build.get("last_failure"), build_summary(build)
+        tracked, need = int(build.get("tracked") or 0), int(self.settings.whale_min_wallets)
+        detail = build_summary(build)
+        if tracked < need:
+            detail += f"; fewer than the {need} wallets a cluster needs"
+        return Check("tracked list", tracked >= need and not build.get("last_failure"), detail)
+
+    def _settings_check(self) -> Check:
+        """:func:`settings_warnings`, and whether the last run left room for warm polls. Two polls of a
+        wallet are the pause plus a whole run apart (``engine._source_loop`` pauses after a run ends),
+        and rule B makes a poll cold when they are further apart than the window. The run's length is
+        read from the engine's run log (``bot_runs``, wall-clock times); without a finished run only
+        the settings are judged."""
+        interval, window = self.interval(), float(self.settings.whale_window_seconds)
+        problems = settings_warnings(self.settings, interval)
+        spare = window - interval
+        took = self._last_run_seconds()
+        if not problems and took is not None and took > spare:
+            problems.append(
+                f"the last run took {took:.0f} s, more than the {spare:g} s that WHALE_WINDOW_SECONDS "
+                f"({window:g}) leaves after the {interval:g} s pause between runs: polls go cold and "
+                "their rows are history"
+            )
+        if problems:
+            return Check("settings", False, "; ".join(problems))
+        detail = (
+            f"polls stay warm while a run takes less than {spare:g} s "
+            f"(pause {interval:g} s, window {window:g} s)"
         )
+        if took is not None:
+            detail += f"; the last run took {took:.0f} s"
+        return Check("settings", True, detail)
+
+    def _last_run_seconds(self) -> float | None:
+        """How long the last finished run of this bot took, from the engine's run log."""
+        row = self.store.query_one(
+            "SELECT started_at, finished_at FROM bot_runs WHERE bot = ? AND finished_at IS NOT NULL "
+            "ORDER BY id DESC LIMIT 1",
+            (self.name,),
+        )
+        if row is None:
+            return None
+        start, end = parse_iso(row["started_at"]), parse_iso(row["finished_at"])
+        return (end - start).total_seconds() if start is not None and end is not None else None
 
 
 def _details(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -1728,6 +1866,31 @@ def watch_text(settings: Settings) -> str:
     )
 
 
+def settings_warnings(settings: Settings, interval: float) -> list[str]:
+    """Settings with which the bot runs but cannot do its job, one operator sentence each.
+
+    Both are certain, not judged. The engine pauses ``interval`` seconds after a run ends
+    (``engine._source_loop``), so two polls of one wallet are always more than ``interval`` apart: with
+    a window no longer than that, every poll is cold (rule B), every row history and no signal live.
+    The tracked list holds at most ``WHALE_TOP_N`` wallets (rule A): with fewer than
+    ``WHALE_MIN_WALLETS`` a cluster needs rows of wallets that have left the list. Whether a window a
+    little longer than the pause leaves room for a whole run is measured by the doctor.
+    """
+    warnings = []
+    window = float(settings.whale_window_seconds)
+    if window <= interval:
+        warnings.append(
+            f"WHALE_WINDOW_SECONDS ({window:g}) is not longer than the {interval:g} s pause between runs: "
+            "every poll is cold, every row history, and no live signal can appear"
+        )
+    if settings.whale_top_n < settings.whale_min_wallets:
+        warnings.append(
+            f"WHALE_TOP_N ({settings.whale_top_n}) is below WHALE_MIN_WALLETS "
+            f"({settings.whale_min_wallets}): the tracked list alone can never make a cluster"
+        )
+    return warnings
+
+
 def build_summary(build: Mapping[str, Any]) -> str:
     """One operator line for a build record (skip reasons named as in every operator text)."""
     skipped = build.get("skipped") or {}
@@ -1745,8 +1908,11 @@ def build_summary(build: Mapping[str, Any]) -> str:
         text += f"; {_plural(int(probes['asked']), 'activity probe')} ({probes.get('failed', 0)} failed)"
     if probes.get("stale_answers"):
         text += f"; {probes['stale_answers']} decided on probe answers older than a day"
+    if build.get("board_unreadable"):
+        text += f"; {_plural(int(build['board_unreadable']), 'unreadable board row')} left out"
     if not build.get("complete"):
-        text += "; incomplete (probe budget reached): continued at the next run"
+        later = "run" if build.get("first_build") else "refresh"
+        text += f"; incomplete (probe budget reached): continued at the next {later}"
     elif build.get("board_ran_out"):
         text += "; the board ran out before WHALE_TOP_N"
     failure = build.get("last_failure")

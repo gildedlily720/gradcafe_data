@@ -274,15 +274,20 @@ class FakeSec:
       folder of any of their filers (another folder answers 404). ``file_answers[accession]``
       replaces one with a canned response, or a list of responses served in turn.
     * ``issuers``: submissions-API documents by 10-digit CIK; any other CIK answers 404.
+      ``issuer_answers[cik]`` replaces one with a canned response (a 503, a body that echoes the
+      User-Agent).
     * ``search``: the filings EFTS lists, in its order; ``search_answers[offset]`` replaces a page.
+    * ``router``: the respx router, for a test that needs a host of its own (a redirect target).
     """
 
     def __init__(self, router: respx.MockRouter):
+        self.router = router
         self.feed: list[Listed] = []
         self.feed_answers: dict[int, httpx.Response] = {}
         self.files: dict[str, Listed] = {}
         self.file_answers: dict[str, httpx.Response | list[httpx.Response]] = {}
         self.issuers: dict[str, dict[str, Any]] = {}
+        self.issuer_answers: dict[str, httpx.Response] = {}
         self.search: list[Listed] = []
         self.search_answers: dict[int, httpx.Response] = {}
         self.feed_route = router.get(FEED_URL).mock(side_effect=self._feed)
@@ -341,6 +346,8 @@ class FakeSec:
 
     def _issuer(self, request: httpx.Request) -> httpx.Response:
         found = _SUBMISSIONS_PATH.match(request.url.path)
+        if found and found.group(1) in self.issuer_answers:
+            return self.issuer_answers[found.group(1)]
         doc = self.issuers.get(found.group(1)) if found else None
         if doc is None:
             return httpx.Response(404, text="<?xml version='1.0'?><Error><Code>NoSuchKey</Code></Error>")

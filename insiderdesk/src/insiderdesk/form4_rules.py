@@ -12,27 +12,40 @@ a   row of the derivative table, whatever its code              ``f4_derivative`
 b   code A / S / M, X, C, O / F / G / anything else but P       ``f4_grant_award`` ...
 c   code P reported as disposed (D)                             ``f4_disposition``
 d   code P made under a Rule 10b5-1 plan                        ``f4_plan_10b5_1``
-e   code P whose footnotes state it was not an open-market buy  ``f4_not_open_market``
+e   code P whose footnotes state it was not an open-market buy, ``f4_not_open_market``
+    or bought in an issuer that has no trading symbol at all
 f   code P without a usable share count or price                ``f4_no_price``
-g   a 4/A repeating a purchase that is already stored           ``f4_amendment_duplicate``
+g   a purchase already stored: a 4/A repeating its original,    ``f4_amendment_duplicate``
+    or an original whose 4/A was stored first
 h   what is left is a valid purchase: kept when the filing's valid purchases total at least
     ``min_usd``, otherwise ``f4_below_threshold``
 ==  =========================================================  ==========================
+
+Rule d: the 10b5-1 box covers the whole filing and kills every purchase, with one exception: a
+purchase whose own footnote denies the plan while another row's footnote names it (the box was
+ticked for that other row, typically a plan sale) is kept with ``plan_hint``.
+
+Rule e, no trading symbol: when the document gives no symbol (blank, "NONE", "N/A") and EDGAR lists
+no ticker for the issuer either (``Form4Context.issuer_tickers``, looked up by the caller), there is
+no public market the shares could have been bought in; the purchase dies unless its footnotes or
+the remarks say "open market", which keeps it with ``offering_hint``. When EDGAR lists exactly one
+ticker, that ticker is the issuer's trading symbol and is used as the subject.
 
 What is verified and what is not: the transaction codes and the meaning of the 10b5-1 box are
 written from the Form 4 general instructions; the wording filers use in footnotes is not
 standardised, so rules d and e read free text with the patterns collected under "Text patterns"
 below. Those patterns are judgement calls. They were written against invented sentences in the
-style of real footnotes and then run over the footnotes and remarks of the 18 real EDGAR ownership
+style of real footnotes and then run over the footnotes and remarks of the real EDGAR ownership
 documents under tests/fixtures/sec/real (none was misread); that is a spot check, not a corpus.
 Every number this module produces is copied from the document or computed from it.
 """
 
 from __future__ import annotations
 
+import functools
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -67,6 +80,7 @@ __all__ = [
     "Evaluation",
     "Form4Context",
     "TextFinding",
+    "denies_plan",
     "evaluate",
     "not_open_market",
     "plan_10b5_1",
@@ -101,8 +115,9 @@ CODE_REASONS: dict[str, str] = {
     "F": F4_TAX_WITHHOLDING,
     "G": F4_GIFT,
 }
-# When no row is kept and the filing had a code-P row, the filing's reason is the one that
-# explains what happened to the purchase, in this order.
+# A killed filing's reason is the one most of its rows share (docs/ARCHITECTURE.md rule 3). When
+# several are equally common, the one that explains what happened to a purchase wins, in this order;
+# then the earliest row's.
 PURCHASE_REASON_PRIORITY: tuple[str, ...] = (
     F4_BELOW_THRESHOLD,
     F4_PLAN_10B5_1,
@@ -139,6 +154,14 @@ class Form4Context:
     # Signatures of purchases already stored for this issuer; only used to recognise an amendment
     # that repeats them.
     known_purchases: frozenset[PurchaseSignature] = frozenset()
+    # Signatures of purchases stored from amendments (4/A) for this issuer; only used to recognise an
+    # original that arrives after its amendment and repeats it.
+    amended_purchases: frozenset[PurchaseSignature] = frozenset()
+    # The tickers EDGAR lists for the issuer, looked up when the document gives no symbol; None when
+    # nobody looked. Rule e reads None and () alike: no known trading symbol.
+    issuer_tickers: tuple[str, ...] | None = None
+    # For a 4/A: the accession of the original filing, when the caller found it on file.
+    amends: str | None = None
 
 
 @dataclass
@@ -210,23 +233,37 @@ def purchase_signature(owner_cik: str, row: Form4Row | Mapping[str, Any]) -> Pur
 #                                                           |   the Issuer's at-the-market offering.
 #
 # What blocks a statement (the sentence is then only a mention):
-#   * a negation anywhere before the plan or venue: not, no, never, neither, nor, none, non-,
-#     without, except, other than, rather than, outside, ...;
+#   * a negation before the plan or venue. "not, no, never, neither, nor, none" count anywhere
+#     before it; "without, except, other than, rather than, instead of, outside, unlike, ..." only
+#     when no comma, semicolon, colon, bracket or spaced dash comes between them and the plan or
+#     venue ("effected automatically, without any action by the reporting person, pursuant to a
+#     10b5-1 plan" is a statement); "non-" only when it is joined to the plan or venue itself
+#     ("non-10b5-1 purchase", but not "a non-brokered private placement" or "a non-U.S. person");
 #   * a word before the action that moves it to another time or person: previously, prior, had,
 #     will be, may be, to be, intends, expects, future, if, who, ...;
 #   * a word that makes the sentence a description of a holding: includes, including, excludes,
 #     consists of, of which;
+#   * a sentence that says the trades it describes are reported somewhere else: "reported on a
+#     separate Form 4", "reported separately", "not reported herein", "if any";
 #   * for rule d, a sentence that is about sales: "the sales were made pursuant to ...";
 #   * for rule e, anything between the action and the venue that starts another clause (but,
 #     while, ", and"), names a market (market, exchange, Nasdaq, NYSE) or is about how the purchase
-#     was paid for (with, using, loan, borrowed, proceeds); and a venue word that is really a
-#     price or a date ("offering price", "exercise price", "conversion date"). An "offering
-#     circular" or "offering memorandum" is not excluded: a purchase made pursuant to one is a
-#     purchase in that offering.
+#     was paid for (with, using, loan, borrowed, proceeds); a subordinate clause between the action
+#     and the linking word ("purchased after the lock-up agreement entered into in connection with
+#     the IPO", "a brokerage firm that also acted as an underwriter in the offering"); and a venue
+#     word that is really a price or a date ("offering price", "exercise price", "conversion
+#     date"). An "offering circular" or "offering memorandum" is not excluded: a purchase made
+#     pursuant to one is a purchase in that offering.
+# A contrast phrase that ends in a comma ("Unlike the reporting person's prior open market
+# purchases, these shares were purchased in the offering") is set aside: what it says neither
+# blocks nor makes a statement, and its "open market" is not a claim about this purchase.
 #
 # Three further guards on rule e:
-#   * A row whose footnotes (or the remarks) say "open market" without negating it is never killed
-#     by rule e; contradictory wording is left to the flag.
+#   * A row whose footnotes (or the remarks) say this purchase was made in the open market is never
+#     killed by rule e; contradictory wording is left to the flag. "Open market" counts only in a
+#     clause that is not negated or moved to another time or person, and only when the trade it
+#     describes is a purchase or a transaction, not a sale ("agreed not to sell any shares in the
+#     open market" is no claim).
 #   * Only footnotes attached to the transaction side of the row (title, date, code, shares, price)
 #     can kill. A footnote attached to the amount-owned or ownership-form column describes the
 #     holding: a statement there only flags, a mention there is ignored.
@@ -247,14 +284,31 @@ _UNIFY = str.maketrans(
     }
 )
 # Sentence ends: a newline (footnote boundary), or . ; ! ? followed by a space, except after a
-# common abbreviation or a single letter ("Inc.", "No.", "U.S.", "John A. Doe").
+# common abbreviation or a single letter ("Inc.", "No.", "U.S.", "John A. Doe", "Nov. 3",
+# "Messrs. Doe and Roe", "approx. the offering price").
 _SENTENCE_BREAK = re.compile(
     r"\n|(?:(?<!\binc)(?<!\bcorp)(?<!\bco)(?<!\bltd)(?<!\bno)(?<!\bnos)(?<!\bmr)(?<!\bms)(?<!\bmrs)"
-    r"(?<!\bdr)(?<!\bjr)(?<!\bsr)(?<!\bst)(?<!\b[a-z])\.|[;!?])\s+"
+    r"(?<!\bmessrs)(?<!\bdr)(?<!\bjr)(?<!\bsr)(?<!\bst)(?<!\bapprox)(?<!\bvs)(?<!\bjan)(?<!\bfeb)(?<!\bmar)"
+    r"(?<!\bapr)(?<!\bjun)(?<!\bjul)(?<!\baug)(?<!\bsep)(?<!\bsept)(?<!\boct)(?<!\bnov)(?<!\bdec)"
+    r"(?<!\b[a-z])\.|[;!?])\s+"
 )
-_NEGATION = re.compile(
-    r"\b(?:not|never|neither|nor|none|non|without|except|excluding|outside|unrelated|other than|rather than|"
-    r"instead of|apart from|independent(?:ly)? of)\b|\bno\b(?!\.\s*\d)|n't\b"
+# Negative words count anywhere before the plan or venue ...
+_NEGATION = re.compile(r"\b(?:not|never|neither|nor|none)\b|\bno\b(?!\.\s*\d)|n't\b")
+# ... negating phrases only when no pause comes between them and it ...
+_NEGATING_PHRASE = re.compile(
+    r"\b(?:without|except|excluding|outside|unlike|unrelated to|other than|rather than|instead of|"
+    r"apart from|independent(?:ly)? of)\b"
+)
+_PAUSE = re.compile(r"[,;:()]|\s-\s")
+# ... and "non-" only when joined to it.
+_NON_PREFIX = re.compile(r"\bnon[- ]?$")
+_CONTRAST = re.compile(
+    r"\b(?:unlike|in contrast (?:to|with)|as opposed to|compared (?:to|with))\b[^,;:()]*[,;:()]"
+)
+_ELSEWHERE = re.compile(
+    r"\b(?:reported|disclosed|filed|included|shown|reflected)\b(?:\s+\S+){0,3}?\s+"
+    r"(?:separately|elsewhere|(?:on|in) (?:a |an )?separate)\b"
+    r"|\bnot (?:being )?(?:reported|included|covered|disclosed|shown|reflected)\b|\bif any\b"
 )
 _OTHER_CONTEXT = re.compile(
     r"\b(?:prior|previous(?:ly)?|former(?:ly)?|earlier|originally|historical(?:ly)?|had|future|to be|would|"
@@ -275,7 +329,7 @@ _PLAN_ACTION = re.compile(
 )
 _PLAN_LINK = re.compile(
     r"\b(?:pursuant to|under|in accordance with|in compliance with|in reliance (?:up)?on|according to|"
-    r"as part of|by means of|through|per|in connection with)\b"
+    r"as part of|by means of|through|via|per|in connection with)\b"
 )
 _PLAN_DONE = re.compile(  # "Pursuant to a 10b5-1 plan, the broker purchased ..."
     r"\b(?:purchased|acquired|bought|(?:was|were) (?:made|effected|executed|purchased|acquired))\b"
@@ -307,6 +361,12 @@ _NOT_FILLER = (
     "instead"
 )
 _NOT_A_VENUE = re.compile(r"\s+(?:prices?|period|dates?)\b")  # "offering price", "exercise date"
+# Between the action and the linking word, these start a clause that the venue then belongs to.
+_SUBORDINATE = re.compile(
+    r"\b(?:that|which|who|whom|whose|after|following|before|since|until|entered|paid|acted|served|agreed|"
+    r"participated|announced|priced|signed|adopted|filed)\b"
+)
+_JUST_WHICH = re.compile(r"\s*(?:which|that)\s*")  # "a transaction which was a private placement"
 VENUE_LINK_REACH = 160  # characters between the linking word and the venue
 VENUE_ACTION_REACH = 200  # characters between the action word and the linking word
 
@@ -322,20 +382,27 @@ class _Venue(NamedTuple):
 
 def _venue(words: str, links: str, max_filler: int, hints: bool) -> _Venue:
     return _Venue(
-        re.compile(rf"\b(?:{words})(?![a-z0-9])"),
+        re.compile(rf"(?<![a-z0-9])(?:{words})(?![a-z0-9])"),
         re.compile(rf"(?:^|(?<=[\s(,]))(?:{links})(?=\s)"),
         re.compile(rf"\s+(?:(?!(?:{_NOT_FILLER})\b)[^\s,;:()]+\s+){{0,{max_filler}}}"),
         hints,
     )
 
 
+_IS_A_LINK = re.compile(rf"(?:{_IS_A})$")
+
+
 _VENUES: tuple[_Venue, ...] = (
     # underwritten / registered / public / follow-on / rights / at-the-market offerings, IPOs,
     # placements, PIPEs. "at-the-market" is matched as part of the venue so that its "market" is not
     # read as the open market. Here and below, plurals read like the singular ("PIPE transactions").
+    # A bare "PIPE" counts with an article before it ("purchased in the PIPE", "in a 'PIPE'
+    # financing"), but not as part of a company name ("the Pipe Company").
     _venue(
         r"at[- ]the[- ]market (?:offerings?|programs?)|atm (?:offerings?|programs?)|"
-        r"offerings?|ipos?|private placements?|pipe (?:transactions?|financings?|investments?|offerings?)|"
+        r"offerings?|ipos?|private placements?|['\"]?pipe['\"]? (?:transactions?|financings?|investments?|offerings?)|"
+        r"(?:the|a|an) ['\"]?pipe['\"]?(?!\s+(?:company|co|corp|corporation|inc|ltd|llc|holdings?|group|"
+        r"industries|systems|fittings?|products?|lines?)\b)|"
         r"private investment in public equity|registered direct|directed share (?:programs?|offerings?)|"
         r"reserved share programs?|tender offers?",
         f"{_IN_OR_THROUGH}|{_IS_A}",
@@ -379,6 +446,15 @@ _VENUES: tuple[_Venue, ...] = (
 )
 
 _OPEN_MARKET = re.compile(r"\bopen[- ]?market\b")
+# The trade an "open market" describes: the noun right after it ("open market purchases"), else the
+# last trade word before it in the same clause ("purchased in the open market").
+_OPEN_MARKET_NOUN = re.compile(
+    r"[\s-]*(?:(?P<sale>sales?|dispositions?)|purchases?|acquisitions?|buys?|transactions?|trades?)\b"
+)
+_TRADE_WORD = re.compile(
+    r"\b(?:(?P<sale>sales?|sold|sell(?:s|ing)?|dispos\w+)|(?:re)?purchas\w+|acqui\w+|bought|buy\w*|"
+    r"transactions?|trades?|traded|executed|effected)\b"
+)
 _PRICE_RANGE = re.compile(
     r"\bweighted[- ]average\b|\baverage (?:purchase |sale |execution )?price\b|\brange of prices\b|"
     r"\bprices? rang(?:ing|ed|es?)\b|\bat prices (?:ranging|between|from)\b|\bvarious prices\b|"
@@ -402,18 +478,43 @@ def _last(pattern: re.Pattern[str], text: str, start: int, end: int) -> re.Match
     return matches[-1] if matches else None
 
 
-def _affirmed(sentence: str, action_start: int, target_start: int) -> bool:
-    """True when nothing before the target negates the sentence and nothing before the action
-    word moves it to another time or person."""
-    return not _NEGATION.search(sentence, 0, target_start) and not _OTHER_CONTEXT.search(
-        sentence, 0, action_start
-    )
+def _mask(sentence: str) -> str:
+    """The sentence with every contrast phrase blanked out; same length, so positions still match."""
+    return _CONTRAST.sub(lambda found: " " * len(found.group()), sentence)
 
 
-def _done(sentence: str, verb: re.Match[str]) -> bool:
+def _set_aside(sentence: str, masked: str, at: int) -> bool:
+    """True when position ``at`` lies inside a contrast phrase."""
+    return masked[at] != sentence[at]
+
+
+def _negated(text: str, end: int, start: int = 0) -> bool:
+    """True when the stretch ``text[start:end]`` negates what stands at ``end``: a negative word
+    anywhere in it, a negating phrase with no pause between it and ``end``, or a "non-" joined to
+    it."""
+    if _NEGATION.search(text, start, end):
+        return True
+    if any(not _PAUSE.search(text, p.end(), end) for p in _NEGATING_PHRASE.finditer(text, start, end)):
+        return True
+    return _NON_PREFIX.search(text, max(start, end - 5), end) is not None
+
+
+def _affirmed(masked: str, action_start: int, target_start: int) -> bool:
+    """True when nothing before the target negates it and nothing before the action word moves
+    the sentence to another time or person. ``masked`` comes from :func:`_mask`."""
+    return not _negated(masked, target_start) and not _OTHER_CONTEXT.search(masked, 0, action_start)
+
+
+def _hedged(text: str, start: int, end: int) -> bool:
+    """True when the few words before ``start`` (and the word ``text[start:end]`` itself) move it
+    to another time or person: "may be purchased", "had bought", "previously purchased"."""
+    before = " ".join(text[:start].split()[-WORDS_BEFORE_VERB:])
+    return _OTHER_CONTEXT.search(f"{before} {text[start:end]}") is not None
+
+
+def _done(masked: str, verb: re.Match[str]) -> bool:
     """True for a past-tense verb that is not negated and not hedged ("may be purchased")."""
-    before = " ".join(sentence[: verb.start()].split()[-WORDS_BEFORE_VERB:])
-    return not _NEGATION.search(sentence, 0, verb.end()) and not _OTHER_CONTEXT.search(before)
+    return not _negated(masked, verb.start()) and not _hedged(masked, verb.start(), verb.start())
 
 
 def _about_sales(text: str) -> bool:
@@ -424,45 +525,62 @@ def _about_sales(text: str) -> bool:
 
 def _plan_statement(sentence: str) -> bool:
     words = list(_SALE_OR_BUY.finditer(sentence))
-    if _COMPOSITION.search(sentence) or (words and all(w.group("sale") for w in words)):
+    if _COMPOSITION.search(sentence) or _ELSEWHERE.search(sentence):
         return False
+    if words and all(w.group("sale") for w in words):
+        return False
+    masked = _mask(sentence)
     for rule in _RULE_10B5_1.finditer(sentence):
+        if _set_aside(sentence, masked, rule.start()) or _negated(masked, rule.start()):
+            continue
         link = _last(_PLAN_LINK, sentence, rule.start() - PLAN_LINK_REACH, rule.start())
         if link is not None:
             action = _last(_PLAN_ACTION, sentence, 0, link.start())
             if action is None:  # "<Pursuant to> a 10b5-1 plan, the broker <purchased> ..."
                 verb = _PLAN_DONE.search(sentence, rule.end())
-                if verb and _done(sentence, verb) and not _about_sales(sentence[rule.end() : verb.start()]):
+                if verb and _done(masked, verb) and not _about_sales(sentence[rule.end() : verb.start()]):
                     return True
             elif (  # "<purchases> were made <pursuant to> a Rule 10b5-1 plan"
                 link.start() - action.end() <= PLAN_ACTION_REACH
                 and not _about_sales(sentence[: link.start()])
-                and _affirmed(sentence, action.start(), rule.start())
+                and _affirmed(masked, action.start(), rule.start())
                 and not _CLAUSE_BREAK.search(sentence, action.end(), rule.start())
             ):
                 return True
         which = _PLAN_UNDER_WHICH.search(sentence, rule.end(), rule.end() + PLAN_ACTION_REACH)
         if which is not None:  # "a 10b5-1 plan <under which> the shares were <purchased>"
             verb = _PLAN_DONE.search(sentence, which.end())
-            if verb and _done(sentence, verb) and not _about_sales(sentence[which.end() : verb.start()]):
+            if verb and _done(masked, verb) and not _about_sales(sentence[which.end() : verb.start()]):
                 return True
-        if _PLAN_LABEL.match(sentence, rule.end()) and _affirmed(sentence, rule.start(), rule.start()):
+        if _PLAN_LABEL.match(sentence, rule.end()) and _affirmed(masked, rule.start(), rule.start()):
             return True  # "10b5-1 plan purchase"
     return False
 
 
 def plan_10b5_1(text: str) -> TextFinding:
     """Does ``text`` say the purchase was made under a Rule 10b5-1 plan, or just mention the rule?"""
-    stated = mentioned = False
+    mentioned = False
     for sentence in _sentences(text):
         if _RULE_10B5_1.search(sentence):
             mentioned = True
-            stated = stated or _plan_statement(sentence)
-    return TextFinding(stated, mentioned)
+            if _plan_statement(sentence):
+                return TextFinding(True, True)
+    return TextFinding(False, mentioned)
 
 
-def _venue_statement(sentence: str, venue: _Venue, found: re.Match[str]) -> bool:
-    if _NOT_A_VENUE.match(sentence, found.end()):
+def denies_plan(text: str) -> bool:
+    """True when ``text`` says a purchase was not made under a Rule 10b5-1 plan ("This purchase was
+    not made pursuant to a Rule 10b5-1 trading plan"); a denial about sales does not count."""
+    for sentence in _sentences(text):
+        masked = _mask(sentence)
+        for rule in _RULE_10B5_1.finditer(sentence):
+            if _negated(masked, rule.start()) and not _about_sales(sentence):
+                return True
+    return False
+
+
+def _venue_statement(sentence: str, masked: str, venue: _Venue, found: re.Match[str]) -> bool:
+    if _NOT_A_VENUE.match(sentence, found.end()) or _set_aside(sentence, masked, found.start()):
         return False
     link = None
     for candidate in venue.links.finditer(sentence, max(0, found.start() - VENUE_LINK_REACH), found.start()):
@@ -471,9 +589,16 @@ def _venue_statement(sentence: str, venue: _Venue, found: re.Match[str]) -> bool
     if link is None:
         return False
     action = _last(_ACQUIRE, sentence, link.start() - VENUE_ACTION_REACH, link.start())
-    if action is None or not _affirmed(sentence, action.start(), found.start()):
+    if action is None or _set_aside(sentence, masked, action.start()):
         return False
-    if _MEANS.search(sentence, action.end(), link.start()):
+    if not _affirmed(masked, action.start(), found.start()):
+        return False
+    between = sentence[action.end() : link.start()]
+    if _MEANS.search(between):
+        return False
+    if _SUBORDINATE.search(between) and not (
+        _JUST_WHICH.fullmatch(between) and _IS_A_LINK.match(link.group())
+    ):
         return False
     return not any(p.search(sentence, action.end(), found.start()) for p in (_CLAUSE_BREAK, _MARKET_WORDS))
 
@@ -481,23 +606,41 @@ def _venue_statement(sentence: str, venue: _Venue, found: re.Match[str]) -> bool
 def not_open_market(text: str) -> TextFinding:
     """Does ``text`` say the shares were bought some other way than on the open market (an
     offering, a placement, from the issuer, through a plan, on conversion), or just mention one?"""
-    stated = mentioned = False
+    mentioned = False
     for sentence in _sentences(text):
-        composition = bool(_COMPOSITION.search(sentence))
+        if _ELSEWHERE.search(sentence) or _COMPOSITION.search(sentence):
+            mentioned = mentioned or any(v.hints and v.words.search(sentence) for v in _VENUES)
+            continue
+        masked = _mask(sentence)
         for venue in _VENUES:
             for found in venue.words.finditer(sentence):
                 mentioned = mentioned or venue.hints
-                if not composition and _venue_statement(sentence, venue, found):
-                    stated = mentioned = True
-    return TextFinding(stated, mentioned)
+                if _venue_statement(sentence, masked, venue, found):
+                    return TextFinding(True, True)
+    return TextFinding(False, mentioned)
 
 
 def says_open_market(text: str) -> bool:
-    """True when ``text`` says "open market" and the words just before do not negate it."""
+    """True when ``text`` says this purchase was made in the open market.
+
+    "Open market" counts in a clause that is not negated and not moved to another time or person,
+    when the trade it describes (the noun right after it, else the last trade word before it in the
+    clause) is a purchase or a transaction rather than a sale; a contrast phrase ("Unlike the prior
+    open market purchases, ...") is no claim.
+    """
     for sentence in _sentences(text):
-        for found in _OPEN_MARKET.finditer(sentence):
-            before = " ".join(sentence[: found.start()].split()[-4:])
-            if not _NEGATION.search(before):
+        masked = _mask(sentence)
+        for found in _OPEN_MARKET.finditer(masked):
+            clause = _last(_CLAUSE_BREAK, masked, 0, found.start())
+            start = clause.end() if clause else 0
+            if _negated(masked, found.start(), start):
+                continue
+            noun = _OPEN_MARKET_NOUN.match(masked, found.end())
+            trade = noun or _last(_TRADE_WORD, masked, start, found.start())
+            if trade is None or trade.group("sale") is not None:
+                continue
+            anchor = found.start() if noun else trade.start()
+            if not _hedged(masked, max(start, anchor), trade.end() if trade is not noun else anchor):
                 return True
     return False
 
@@ -505,6 +648,27 @@ def says_open_market(text: str) -> bool:
 def says_price_range(text: str) -> bool:
     """True for weighted-average and range-of-prices wording."""
     return any(_PRICE_RANGE.search(sentence) for sentence in _sentences(text))
+
+
+class _Reader(NamedTuple):
+    """The text readers for one document, each remembering what it has read: rows that share a
+    footnote (joint filers attach the same long footnote to every row) share the work."""
+
+    plan: Callable[[str], TextFinding]
+    venue: Callable[[str], TextFinding]
+    open_market: Callable[[str], bool]
+    price_range: Callable[[str], bool]
+    denies_plan: Callable[[str], bool]
+
+
+def _reader() -> _Reader:
+    return _Reader(
+        functools.cache(plan_10b5_1),
+        functools.cache(not_open_market),
+        functools.cache(says_open_market),
+        functools.cache(says_price_range),
+        functools.cache(denies_plan),
+    )
 
 
 # --- rows -------------------------------------------------------------------------------------------
@@ -531,16 +695,18 @@ def _value(row: Form4Row) -> float | None:
     return round(row.shares * row.price, 2)
 
 
-def _screen(
-    doc: Form4Doc,
-    row: Form4Row,
-    *,
-    amendment: bool,
-    known: frozenset[PurchaseSignature],
-    doc_text: str,
-    doc_plan: TextFinding,
-    doc_venue: TextFinding,
-) -> tuple[str | None, set[str]]:
+@dataclass(frozen=True)
+class _Shared:
+    """What every row of one document is screened against."""
+
+    ctx: Form4Context
+    amendment: bool
+    reader: _Reader
+    doc_text: str  # the remarks plus the footnotes no row refers to
+    plan_rows: frozenset[int]  # rows whose own footnotes name the 10b5-1 plan without denying it
+
+
+def _screen(doc: Form4Doc, row: Form4Row, shared: _Shared) -> tuple[str | None, set[str]]:
     """Rules a to g for one row: ``(kill reason, or None for a valid purchase; caution flags)``."""
     if row.table != TABLE_NON_DERIVATIVE:
         return F4_DERIVATIVE, set()
@@ -549,24 +715,34 @@ def _screen(
     if row.acquired_disposed == "D":
         return F4_DISPOSITION, set()
 
+    reader, ctx = shared.reader, shared.ctx
     flags: set[str] = set()
     own = footnote_text(doc, row)
-    plan = plan_10b5_1(own)
-    if doc.aff10b5_one is True or plan.stated or doc_plan.stated:
+    plan, doc_plan = reader.plan(own), reader.plan(shared.doc_text)
+    # The box covers the filing; a purchase that denies the plan while another row names it was
+    # not what the box was ticked for.
+    box_for_another_row = reader.denies_plan(own) and bool(shared.plan_rows - {row.seq})
+    if plan.stated or doc_plan.stated or (doc.aff10b5_one is True and not box_for_another_row):
         return F4_PLAN_10B5_1, flags
-    if plan.mentioned or doc_plan.mentioned:
+    if plan.mentioned or doc_plan.mentioned or doc.aff10b5_one is True:
         flags.add(FLAG_PLAN_HINT)
 
-    on_transaction = not_open_market(_notes(doc, row.tx_footnote_ids))
-    on_holding = not_open_market(_notes(doc, (i for i in row.footnote_ids if i not in row.tx_footnote_ids)))
-    if on_transaction.stated and not says_open_market(own + "\n" + doc_text):
+    on_transaction = reader.venue(_notes(doc, row.tx_footnote_ids))
+    on_holding = reader.venue(_notes(doc, (i for i in row.footnote_ids if i not in row.tx_footnote_ids)))
+    open_market = reader.open_market(own) or reader.open_market(shared.doc_text)
+    if on_transaction.stated and not open_market:
         return F4_NOT_OPEN_MARKET, flags
-    if on_transaction.mentioned or on_holding.stated or doc_venue.mentioned:
+    if on_transaction.mentioned or on_holding.stated or reader.venue(shared.doc_text).mentioned:
+        flags.add(FLAG_OFFERING_HINT)
+    if doc.issuer_symbol is None and not ctx.issuer_tickers:
+        if not open_market:
+            return F4_NOT_OPEN_MARKET, flags
         flags.add(FLAG_OFFERING_HINT)
 
     if not _usable(row.shares) or not _usable(row.price):
         return F4_NO_PRICE, flags
-    if amendment and any(purchase_signature(owner.cik, row) in known for owner in doc.owners):
+    stored = ctx.known_purchases if shared.amendment else ctx.amended_purchases
+    if any(purchase_signature(owner.cik, row) in stored for owner in doc.owners):
         return F4_AMENDMENT_DUPLICATE, flags
     return None, flags
 
@@ -578,13 +754,15 @@ def _direction(row: Form4Row) -> str:
 
 
 def _filing_reason(reasons: list[str]) -> str:
+    """The reason most rows share; on a tie the one that explains a purchase
+    (``PURCHASE_REASON_PRIORITY``), then the earliest row's."""
     if not reasons:
         return F4_NO_TRANSACTIONS
-    for code in PURCHASE_REASON_PRIORITY:
-        if code in reasons:
-            return code
     counts = Counter(reasons)
     most = max(counts.values())
+    for code in PURCHASE_REASON_PRIORITY:
+        if counts[code] == most:
+            return code
     return next(reason for reason in reasons if counts[reason] == most)
 
 
@@ -637,9 +815,10 @@ def _holding_change(doc: Form4Doc, kept: list[Form4Row]) -> tuple[float | None, 
     first kept row on undone, sales and grants included (for a single row both readings agree). The
     percentage is the shares bought on the line over ``before``. With nothing held before, it is a
     new position only when the document shows no other non-derivative shares (no holding line, no
-    other transaction line with shares left). A missing amount, or a repeated balance that cannot
-    be undone because a row lacks its share count or side, means unknown: no percentage and no
-    new-position claim.
+    other transaction line with shares left). A missing amount, a repeated balance that cannot be
+    undone because a row lacks its share count or side, or a balance that would have been negative
+    before the purchases (fewer shares owned afterwards than were bought) means unknown: no
+    percentage and no new-position claim.
     """
     lines: dict[tuple[str, str | None, str], list[Form4Row]] = {}
     for row in kept:
@@ -658,6 +837,8 @@ def _holding_change(doc: Form4Doc, kept: list[Form4Row]) -> tuple[float | None, 
         before = after - changed
     else:
         before = first.shares_after - (first.shares or 0.0)
+    if before < -1e-6:
+        return after, None, False
     if before > 1e-6:
         return after, bought * 100.0 / before, False
     for holding in doc.holdings:
@@ -672,9 +853,10 @@ def _holding_change(doc: Form4Doc, kept: list[Form4Row]) -> tuple[float | None, 
 
 def _business_days_to_file(last_tx_date: str | None, ctx: Form4Context) -> int | None:
     """Business days from the latest kept transaction to the filing date, or None when either
-    date is unknown. The filing date is EDGAR's own when the feed gives it, else the US Eastern
-    day of the acceptance time; a stamp at exactly midnight UTC is this project's way of saying
-    "only the date is known" and already names the day (the store reads it the same way)."""
+    date is unknown or the transaction date is after the filing date (the dates contradict each
+    other). The filing date is EDGAR's own when the feed gives it, else the US Eastern day of the
+    acceptance time; a stamp at exactly midnight UTC is this project's way of saying "only the
+    date is known" and already names the day (the store reads it the same way)."""
     traded = parse_date(last_tx_date)
     filed = parse_date(ctx.filed_date)
     if filed is None:
@@ -682,7 +864,7 @@ def _business_days_to_file(last_tx_date: str | None, ctx: Form4Context) -> int |
         if accepted is not None:
             date_only = (accepted.hour, accepted.minute, accepted.second) == (0, 0, 0)
             filed = accepted.date() if date_only else to_eastern(accepted).date()
-    if traded is None or filed is None:
+    if traded is None or filed is None or traded > filed:
         return None
     return business_days_between(traded, filed)
 
@@ -708,21 +890,27 @@ def evaluate(doc: Form4Doc, ctx: Form4Context, *, min_usd: float) -> Evaluation:
     form_type = _form_type(doc, ctx)
     role, lead = best_role(doc)
     title = role_title(lead, doc.remarks)
-    doc_text = _document_text(doc)
-    doc_plan, doc_venue = plan_10b5_1(doc_text), not_open_market(doc_text)
+    reader = _reader()
+    own_texts = {row.seq: footnote_text(doc, row) for row in doc.rows}
+    shared = _Shared(
+        ctx=ctx,
+        amendment=form_type == "4/A",
+        reader=reader,
+        doc_text=_document_text(doc),
+        plan_rows=frozenset(
+            seq
+            for seq, own in own_texts.items()
+            if reader.plan(own).mentioned and not reader.denies_plan(own)
+        ),
+    )
+    # A document without a symbol is tracked by the one ticker EDGAR lists for the issuer, if any.
+    tickers = ctx.issuer_tickers or ()
+    symbol = doc.issuer_symbol or (tickers[0].upper() if len(tickers) == 1 else None)
 
     reasons: dict[int, str | None] = {}
     flags: set[str] = set()
     for row in doc.rows:
-        reasons[row.seq], row_flags = _screen(
-            doc,
-            row,
-            amendment=form_type == "4/A",
-            known=ctx.known_purchases,
-            doc_text=doc_text,
-            doc_plan=doc_plan,
-            doc_venue=doc_venue,
-        )
+        reasons[row.seq], row_flags = _screen(doc, row, shared)
         flags |= row_flags
     valid = [row for row in doc.rows if reasons[row.seq] is None]
     total = round(sum(_value(row) or 0.0 for row in valid), 2)
@@ -735,7 +923,7 @@ def evaluate(doc: Form4Doc, ctx: Form4Context, *, min_usd: float) -> Evaluation:
         flags.add(FLAG_PLAN_HINT)
     if F4_NOT_OPEN_MARKET in reasons.values():
         flags.add(FLAG_OFFERING_HINT)
-    if any(says_price_range(footnote_text(doc, row)) for row in valid):
+    if any(reader.price_range(own_texts[row.seq]) for row in valid):
         flags.add(FLAG_PRICE_RANGE)
     if any(row.ownership == "I" for row in kept):
         flags.add(FLAG_INDIRECT)
@@ -749,7 +937,7 @@ def evaluate(doc: Form4Doc, ctx: Form4Context, *, min_usd: float) -> Evaluation:
         disposition=KEPT if kept else KILLED,
         kill_reason=None if kept else _filing_reason([r for r in reasons.values() if r is not None]),
         actor_id=doc.owners[0].cik,
-        subject=doc.issuer_symbol,
+        subject=symbol,
         subject_name=doc.issuer_name,
         form_type=form_type,
         published_at=ctx.accepted_at,
@@ -764,7 +952,7 @@ def evaluate(doc: Form4Doc, ctx: Form4Context, *, min_usd: float) -> Evaluation:
                 actor=_name(lead),
                 actor_id=lead.cik,
                 actor_role=title,
-                ticker=doc.issuer_symbol,
+                ticker=symbol,
                 asset_name=row.security_title,
                 asset_type=row.table,
                 tx_date=row.tx_date,
@@ -818,14 +1006,18 @@ def evaluate(doc: Form4Doc, ctx: Form4Context, *, min_usd: float) -> Evaluation:
         "footnote_flags": footnote_flags,
         "sic": ctx.sic,
         "sector": ctx.sector or sector_for_sic(ctx.sic),
+        # What was bought, as filed: Table I can carry preferred stock, units or notes, and a row can
+        # say an equity swap was involved; the contract has no flag for either yet.
+        "security_titles": sorted({row.security_title for row in kept}),
+        "equity_swap": any(row.equity_swap for row in kept),
     }
     if form_type == "4/A":
-        details["amends"] = doc.date_of_original_submission
+        details["amends"] = ctx.amends
     signal = Signal(
         kind=KIND_INSIDER_BUY,
         key=ctx.accession,
         bot=BOT_FORM4,
-        subject=doc.issuer_symbol or f"CIK{doc.issuer_cik}",
+        subject=symbol or f"CIK{doc.issuer_cik}",
         subject_name=doc.issuer_name,
         actor=_name(lead) + (f" and {others} other{'s' if others > 1 else ''}" if others else ""),
         direction=DIR_BUY,

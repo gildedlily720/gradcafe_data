@@ -1,8 +1,9 @@
-// 04 Signals: every candidate CONVERGENCE scored, its score on the 0-100 scale against the
-// threshold, its fate and its size. A row opens the full reasoning (detail.js).
+// 04 Signals: every candidate CONVERGENCE scored in the chosen window, its score on the 0-100
+// scale against the threshold, its fate and its size. A row opens the full reasoning (detail.js).
+// The window counts a signal from when the desk first saw it, as the funnel does.
 
 import { byId, fill, h, markNew, reconcile, setAttr, setText } from "../dom.js";
-import { DASH, etCell, etStamp, int, isNum, isText, range, score, shortAddress, usd } from "../format.js";
+import { DASH, etCell, etStamp, int, isNum, isText, parseTs, range, score, shortAddress, usd } from "../format.js";
 
 export const FATES = {
   briefed: { label: "Briefed", note: "" },
@@ -11,6 +12,9 @@ export const FATES = {
   suppressed: { label: "Held back", note: "a repeat inside the cool-down" },
   new: { label: "Not yet scored", note: "waiting for CONVERGENCE" },
 };
+/** The meter is coloured by what happened to the candidate, not by its score alone. */
+const FATE_TONE = { briefed: "kept", passed: "kept-dim", suppressed: "killed-dim", killed: "killed", new: "none" };
+const LIMIT = 500;
 
 const state = {
   items: [],
@@ -61,6 +65,18 @@ export function render(data, ctx) {
   if (arrivals.length) ctx.announce(announcement(arrivals));
 }
 
+/** Paint again with what is loaded (the window changed). */
+export function repaint() {
+  if (state.primed) paint(new Set());
+}
+
+/** In the window when the desk first saw it inside the window (the funnel's rule). */
+export function inWindow(item, since) {
+  if (!since) return true;
+  const at = parseTs(item.created_at);
+  return at !== null && at >= since;
+}
+
 function announcement(items) {
   const newest = items[0];
   const what = `${newest.kind_label || "signal"} ${isText(newest.subject) ? newest.subject : ""}`.trim();
@@ -81,7 +97,9 @@ function paint(fresh) {
   if (!ctx) return;
   renderAxis(ctx.threshold());
   const today = ctx.today();
-  const shown = state.items.filter(matches);
+  const win = ctx.window();
+  const windowed = state.items.filter((item) => inWindow(item, win ? win.since : null));
+  const shown = windowed.filter(matches);
   const created = reconcile(
     byId("sig-body"),
     shown,
@@ -115,9 +133,14 @@ function paint(fresh) {
   );
   markNew(new Set([...created].filter((tr) => fresh.has(tr.dataset.key))));
 
-  const total = state.items.length;
+  const total = windowed.length;
   const filtered = state.kind || state.fate;
-  setText(byId("sig-count"), total ? (filtered ? `${int(shown.length)} of ${int(total)} shown` : `${int(total)} ${total === 1 ? "signal" : "signals"}`) : "none yet");
+  const history = windowed.filter((item) => item.is_backfill === true).length;
+  let count = filtered ? `${int(shown.length)} of ${int(total)} in this window` : `${int(total)} in this window`;
+  if (history) count += `, ${int(history)} of them history`;
+  if (state.items.length >= LIMIT) count += ` · newest ${int(LIMIT)} loaded`;
+  setText(byId("sig-count"), state.items.length ? count : "none yet");
+  setText(byId("signals-meta"), `every candidate CONVERGENCE scored, first seen ${win ? win.label : "in this window"}`);
   const empty = byId("sig-empty");
   if (shown.length) {
     empty.hidden = true;
@@ -132,6 +155,9 @@ function paint(fresh) {
       byId("sig-kind").focus();
     });
     fill(empty, "No signal matches these filters. ", clear);
+    empty.hidden = false;
+  } else if (state.items.length) {
+    fill(empty, `No signal was first seen ${win ? win.label : "in this window"}. A wider window in the masthead shows older ones.`);
     empty.hidden = false;
   } else {
     fill(
@@ -148,7 +174,7 @@ function renderAxis(threshold) {
   const axis = byId("sc-axis");
   if (axis.dataset.threshold === String(threshold)) return;
   axis.dataset.threshold = String(threshold);
-  setText(byId("sig-key"), `Each bar is a score out of 100; the dotted line marks the threshold of ${int(threshold)}.`);
+  setText(byId("sig-key"), `Each bar is a score out of 100, shaded by its fate; the upright line marks the threshold of ${int(threshold)}.`);
   const tick = (value, cls) => {
     const el = h("span", { class: `ax ${cls}` }, String(Math.round(value)));
     el.style.left = `${value}%`;
@@ -186,7 +212,7 @@ function update(tr, item, today, ctx) {
   const meter = cells[1].firstChild;
   const has = isNum(item.score);
   const value = has ? Math.max(0, Math.min(100, item.score)) : 0;
-  meter.dataset.band = !has ? "none" : value >= threshold ? "pass" : "fail";
+  meter.dataset.tone = has ? FATE_TONE[item.status] || "killed" : "none";
   meter.firstChild.style.width = `${value}%`;
   meter.lastChild.style.left = `${Math.max(0, Math.min(100, threshold))}%`;
   setText(cells[1].lastChild, has ? score(item.score) : DASH);
@@ -219,8 +245,3 @@ function text(value, fallback = DASH) {
   return isText(value) ? value : fallback;
 }
 
-export function failed(message) {
-  const empty = byId("sig-empty");
-  setText(empty, `The signals could not be loaded: ${message}`);
-  empty.hidden = false;
-}

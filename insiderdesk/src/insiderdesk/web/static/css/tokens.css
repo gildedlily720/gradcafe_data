@@ -6,7 +6,11 @@
  *   --attn    needs a human: unreadable records, errors, failing bots, stale or offline data, sample data
  * Everything else is ink on paper. Text never relies on colour alone: every state also has a word
  * and a glyph. Contrast was computed (WCAG 2) against --panel and --panel-2 in both themes:
- * --ink, --ink-2, --ink-3, --kept-ink and --attn-ink all clear 4.5:1.
+ * --ink, --ink-2, --ink-3, --kept-ink and --attn-ink all clear 4.5:1. Graphic marks (--kept,
+ * --kept-dim, --killed, --attn and the --track-edge outline of a meter) clear 3:1 against --panel,
+ * --panel-2 and --track. The dim tones also wear a texture, so no two tones differ by lightness
+ * alone. A label drawn inside a fill clears 4.5:1 on it: --ink on --kept-dim and --killed,
+ * --ink-on-fill on --kept, --ink-on-attn on --attn.
  */
 
 @font-face {
@@ -36,26 +40,26 @@
   --panel-3: #1b2126;
   --rule: #232a30;
   --rule-2: #313a42;
-  --track: #1b2126;
+  --track: #0a0d0f;
+  --track-edge: #606971;
 
   /* ink: warm paper white, never pure */
   --ink: #ece7dc;
   --ink-2: #aba69b;
   --ink-3: #8c877c;
   --ink-on-fill: #0b0e10;
+  --ink-on-attn: #0b0e10;
 
   /* the three meanings */
   --kept: #3db083;
-  --kept-dim: #2a6e55;
+  --kept-dim: #2c7459;
   --kept-ink: #5fd3a6;
-  --kept-wash: rgba(61, 176, 131, 0.1);
   --killed: #5f666e;
-  --killed-dim: #3b4249;
-  --killed-ink: #aba69b;
   --attn: #dda033;
   --attn-ink: #edb453;
   --attn-wash: rgba(221, 160, 51, 0.12);
   --attn-stripe: rgba(221, 160, 51, 0.2);
+  --mark-wash: rgba(236, 231, 220, 0.07);
 
   --focus: #ece7dc;
   --shadow: 0 18px 60px rgba(0, 0, 0, 0.55);
@@ -103,22 +107,22 @@
     --panel-3: #e8e4da;
     --rule: #d7d1c3;
     --rule-2: #bcb5a5;
-    --track: #ebe7dd;
+    --track: #fffdf9;
+    --track-edge: #8d877a;
     --ink: #1a1a17;
     --ink-2: #55514a;
     --ink-3: #6a655b;
     --ink-on-fill: #faf8f3;
+    --ink-on-attn: #1a1a17;
     --kept: #0e7a56;
-    --kept-dim: #86c7ac;
+    --kept-dim: #489677;
     --kept-ink: #0a6b4b;
-    --kept-wash: rgba(14, 122, 86, 0.08);
-    --killed: #8d887d;
-    --killed-dim: #c9c3b6;
-    --killed-ink: #55514a;
+    --killed: #8a8478;
     --attn: #b97a0c;
     --attn-ink: #8a5200;
     --attn-wash: rgba(185, 122, 12, 0.1);
     --attn-stripe: rgba(185, 122, 12, 0.16);
+    --mark-wash: rgba(26, 26, 23, 0.06);
     --focus: #1a1a17;
     --shadow: 0 18px 60px rgba(40, 32, 16, 0.22);
     --scrim: rgba(40, 36, 28, 0.45);
@@ -133,22 +137,22 @@
   --panel-3: #e8e4da;
   --rule: #d7d1c3;
   --rule-2: #bcb5a5;
-  --track: #ebe7dd;
+  --track: #fffdf9;
+  --track-edge: #8d877a;
   --ink: #1a1a17;
   --ink-2: #55514a;
   --ink-3: #6a655b;
   --ink-on-fill: #faf8f3;
+  --ink-on-attn: #1a1a17;
   --kept: #0e7a56;
-  --kept-dim: #86c7ac;
+  --kept-dim: #489677;
   --kept-ink: #0a6b4b;
-  --kept-wash: rgba(14, 122, 86, 0.08);
-  --killed: #8d887d;
-  --killed-dim: #c9c3b6;
-  --killed-ink: #55514a;
+  --killed: #8a8478;
   --attn: #b97a0c;
   --attn-ink: #8a5200;
   --attn-wash: rgba(185, 122, 12, 0.1);
   --attn-stripe: rgba(185, 122, 12, 0.16);
+  --mark-wash: rgba(26, 26, 23, 0.06);
   --focus: #1a1a17;
   --shadow: 0 18px 60px rgba(40, 32, 16, 0.22);
   --scrim: rgba(40, 36, 28, 0.45);
@@ -163,6 +167,6 @@
     --fs-hero: 2.5rem;
     --fs-num: 1.75rem;
     --pad: 12px;
-    --scroll-h: 70vh;
+    --scroll-h: 45vh;
   }
 }

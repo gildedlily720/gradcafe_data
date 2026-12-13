@@ -207,13 +207,16 @@ class Score:
     threshold: float
     rubric_version: str
     evidence: dict[str, Any] = field(default_factory=dict)  # what the store knew when it was scored
+    # A veto component (the claim no longer holds: a dissolved cluster, fills the chain contradicts)
+    # holds the total at 0 and fails the signal whatever the threshold.
+    vetoed: bool = False
 
     @property
     def passed(self) -> bool:
-        return self.total >= self.threshold
+        return not self.vetoed and self.total >= self.threshold
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "total": self.total,
             "threshold": self.threshold,
             "passed": self.passed,
@@ -221,6 +224,9 @@ class Score:
             "components": [asdict(c) for c in self.components],
             "evidence": self.evidence,
         }
+        if self.vetoed:
+            out["vetoed"] = True
+        return out
 
 
 @dataclass

@@ -347,7 +347,7 @@ is the publication built from the 04:00:49 snapshot.
 | Fact | Evidence |
 |---|---|
 | All-time PNL thresholds: rank 1 = 22,053,933.75; rank 50 = 3,115,550.41; rank 100 = 1,698,568.50; rank 500 = 436,984.29; rank 1000 = 225,561.08 dollars | seq 122 |
-| **Dormancy of the all-time top 50**: the newest trade of 8 wallets was less than one hour old (ranks 4, 6, 22, 27, 36, 37, 40, 48); 1 more traded within 30 days (rank 30, 7 days ago); 29 last traded 34 to 340 days ago; 12 last traded 757 to 785 days ago (October and November 2024). Rank 1 is one of the twelve | 50 requests `GET /v2/activity?user=<wallet>&type=TRADE&limit=1`, seq 68 to 117; `dataapi_activity_rank1_dormant_50.json` |
+| **Dormancy of the all-time top 50**: the newest trade of 8 wallets was less than one hour old (ranks 4, 6, 22, 27, 36, 37, 40, 48); 1 more traded within 30 days (rank 30, 7 days ago); 29 last traded 34 to 340 days ago; 12 last traded 757 to 785 days ago (October and November 2024). Rank 1 is one of the twelve | 50 requests `GET /v2/activity?user=<wallet>&type=TRADE&limit=1`, seq 68 to 117; `dataapi_activity_rank1_dormant_50.json` is **not** one of those answers: it is an unfiltered 50-row page of the rank 1 wallet's activity (34 `TRADE`, 13 `REDEEM`, 2 `MERGE`, 1 `REWARD`; the first row is a `REDEEM`), which the tests serve through a type filter |
 | The nine that trade are mostly high-volume, thin-margin accounts. `pnl / volume` on their all-time rows: rank 4 0.0083, rank 6 0.0060, rank 22 0.0106, rank 27 0.0294, rank 30 0.1356, rank 36 0.0172, rank 37 0.0048, rank 40 0.0497, rank 48 0.0059. For the whole top 50 the ratio runs from 0.0048 to 0.6775, median 0.16; 13 are under 0.02 | `dataapi_leaderboard_all_pnl_top50.json` |
 | On the all-time **VOLUME** top 50 the same ratio has median 0.0006, and 49 of 50 are under 0.02 | `dataapi_leaderboard_all_volume_top50.json` |
 | The rank 4 wallet is a market maker beyond doubt: 5,448,785 fills in 229,695 distinct markets, 1,367,237.71 dollars of maker rebates and 385,118.69 dollars of reward income, a daily `MAKER_REBATE` row, 84 of 97 fills in 11 minutes on resting orders | `dataapi_user_stats_rank4.json`, `dataapi_activity_type_maker_rebate.json`, section 4.2 |
@@ -827,8 +827,9 @@ per day.
 | Typical response | empty page (83 bytes) for a quiet wallet; about 910 bytes per row otherwise; gzip is supported and shrank a 90 KB page to 11 KB |
 
 `WHALE_POLL_SECONDS` defaults to 60 in `config.py`; 60 also works (delay up to about 65 s). Going
-below 30 is inside the documented limit but was not exercised today. `http.py` spaces requests to
-`*.polymarket.com` hosts by 0.2 s per host, which is compatible with either setting.
+below 30 is inside the documented limit but was not exercised today, and `config.py` refuses it
+(never more than two rounds a minute). `http.py` spaces requests to each `*.polymarket.com` host by
+0.26 s, which is compatible with either setting.
 
 ### 6.3 Why the overlap, and what "new" means
 
@@ -1000,9 +1001,11 @@ CDN cache in 5 requests). One row per token:
 | `title`, `market_slug`, `event_id`, `event_slug` | Market question, market slug, Gamma event id, event slug |
 | `neg_risk`, `neg_risk_market_id`, `question_index` | Negative-risk membership (section 7.6) |
 
-"Reference fields never change" (OpenAPI): cache `token_id -> (condition_id, outcome_index, outcome,
-market_slug, event_slug, neg_risk)` for ever; only `closed`, `resolved`, `final_price` need a
-refresh.
+"Reference fields never change" (OpenAPI): cache `token_id -> (condition_id, outcome_index,
+market_slug, event_slug, neg_risk)` for ever. **Not `outcome`**: the same OpenAPI sentence names it
+with the fields that "may lag by up to a minute" ("`closed`, `resolved`, `final_price` and
+`outcome` may lag by up to a minute"), so it is read again with them and never cached
+(correction of 2026-12-13; an earlier version of this section listed it among the cached fields).
 
 **Carried-over markets.** A CTF market can also exist as a V2 position pair. The API then keeps the
 CTF `condition_id` for both pairs. Example (`dataapi_tokens_by_condition.json`, last four rows,
@@ -1022,7 +1025,7 @@ over), `dataapi_tokens_by_token_id_50.json`, `dataapi_tokens_for_rows_with_outco
 
 | Request | Returns | Fixture |
 |---|---|---|
-| `GET /markets/keyset?condition_ids=<id>&condition_ids=<id>&closed=any` | `{"markets": [market, ...]}`, each market with an `events` array. **The recommended lookup**: several ids per call (docs: at most 100 values per identifier filter; two were tried), open and closed markets alike | `gamma_markets_keyset_two_condition_ids.json`, `gamma_markets_keyset_closed_any.json`, `gamma_markets_keyset_v2_negrisk.json` |
+| `GET /markets/keyset?condition_ids=<id>&condition_ids=<id>&closed=any` | `{"markets": [market, ...]}`, each market with an `events` array. **The recommended lookup**: several ids per call (docs: at most 100 values per identifier filter; the repeated form worked live with 7 ids on 2026-12-13), open and closed markets alike | `gamma_markets_keyset_two_condition_ids.json`, `gamma_markets_keyset_closed_any.json`, `gamma_markets_keyset_v2_negrisk.json` |
 | `GET /markets/slug/<market_slug>` | one market object with `events`; found an open V2 market and a closed CTF market without any `closed` parameter | seq 184, 191; 404 body in seq 186 |
 | `GET /markets/<numeric gamma id>` | one market object **without** `events` | `gamma_market_binary_v1_by_id.json`, `gamma_market_negrisk_v1_by_id.json`, `gamma_market_binary_v2_by_id.json` |
 | `GET /events/slug/<event_slug>` | one event object with its `markets` array | `gamma_event_negrisk_by_slug.json`; 404 `{"type":"not found error","error":"slug not found"}` in `gamma_event_slug_404.json` |
@@ -1035,7 +1038,9 @@ Traps, all observed:
 |---|---|
 | The list route `GET /markets?...` answers every request with `Deprecation: true`, `Sunset: Fri, 01 May 2026 00:00:00 GMT` and `Warning: 299 - "use /markets/keyset"` (11 of 11 responses). The sunset date has passed and the route still works; do not build on it | seq 174 to 189 in `exchanges.json` |
 | Closed markets are hidden by default. `GET /markets?condition_ids=<closed market>` returns `[]`; it needs `closed=true`. On `/markets/keyset` use `closed=any` (allowed only together with an identifier filter) | `gamma_markets_closed_market_default_empty.json`, `gamma_markets_closed_market_closed_true.json` |
-| Several ids: **repeat the parameter**. A comma-joined list returns `[]` on `/markets` (the comma form was not tried on `/markets/keyset`) | `gamma_markets_condition_ids_comma_empty.json` |
+| Several ids: **repeat the parameter**. A comma-joined list returns `[]` on `/markets` (the comma form was not tried on `/markets/keyset`; the repeated form worked there with 7 ids) | `gamma_markets_condition_ids_comma_empty.json` |
+| `liquidity` and `volume` **may be absent**. Closed markets in the fixtures have no `liquidity`; live on 2026-12-13, a market closed minutes earlier served `"0"`, and an open market that had never traded had no `volume` at all | Gamma fixtures; live check of the client build |
+| `GET /series?limit=1000` returned 50 rows: a survey of series must page | live check of the client build, 2026-12-13 |
 | `outcomes`, `outcomePrices` and `clobTokenIds` are **strings that contain JSON** (`"[\"Yes\", \"No\"]"`); decode them a second time. `positionIds` (V2 only) is a real array | all Gamma market fixtures |
 | Everything is cached for 300 seconds at the CDN (`cache-control: public, max-age=300`; hits with `age` 24 to 213 seen). `bestBid`, `bestAsk`, `lastTradePrice`, `outcomePrices` are therefore snapshots; take live prices from the CLOB | seq 174 to 193 |
 | A resolved market still has `active: true`. Use `closed` | `gamma_markets_keyset_v2_negrisk.json` |
@@ -1065,6 +1070,61 @@ Market fields that matter (93 keys on a v1 market; examples from market 701503 u
 | `orderPriceMinTickSize`, `orderMinSize` | `0.001`, `5` | |
 | `gameStartTime`, `eventStartTime` (sports, market 7770281) | `"2026-12-13 10:00:00+00"`, `"2026-12-13T10:00:00Z"` | two formats for the same instant |
 | `updatedAt` | `"2026-12-13T04:37:51.605151Z"` | |
+
+#### Series recurrence: `events[0].series[].recurrence` (added 2026-12-13, after the recon)
+
+The market object has no recurrence field. On `/markets/keyset`, `events[0].series[]` carries
+`recurrence`.
+
+| Market (live, 2026-12-13 09:51 UTC) | `recurrence` | `endDate - eventStartTime` |
+|---|---|---|
+| `btc-updown-5m-1797155100` | `"5m"` | exactly 300 s |
+| `btc-updown-15m-1797155100` | `"15m"` | exactly 900 s |
+| `btc-updown-1h-1797152400` | `"hourly"` | exactly 3,600 s |
+
+Other values seen:
+- `"daily"`: weather markets and sports leagues.
+- `"weekly"`: BTC multi-strike markets and the Elon tweet markets.
+- `"monthly"`: best AI company, FOMC.
+- `"annual"`, and series with no recurrence at all.
+
+**A series' recurrence is how often the series posts, not how often a market recurs.**
+- League series are served `"daily"`, although each of their markets is one match. Windows in the
+  fixtures: a Counter-Strike match 21,600 s; `la-liga-2025` and `primera-divisin-argentina` 0 s.
+- The Munich weather market (`"daily"`) has a window of 46,800 s.
+
+So `sources/polymarket.py` keeps a series period as `Market.recurring_seconds` only when the
+market's own window (`endDate` minus `eventStartTime`, or `gameStartTime`) is exactly that period;
+otherwise the value is `None`.
+
+Codes are decoded as:
+- `5m` = 300, `15m` = 900, `hourly` = 3,600, `daily` = 86,400, `weekly` = 604,800.
+- Any other `<n>m` or `<n>h` is read as n minutes or n hours. This is a judgement: such a code was
+  never seen.
+- `monthly`, `annual`, an unknown code, a missing series and series that disagree all give `None`.
+
+How sure:
+- High for `5m`, `15m` and `hourly`: seen live, and the window was checked. Only the BTC up/down
+  series were checked.
+- The rest rests on the names and the fixtures.
+
+Consequences:
+- WHALE TRACKER excludes a market as recurring intraday (`pm_excluded_market`) only when
+  `recurring_seconds` is known and is at most a day.
+- A match in a "daily" league is therefore not excluded, and neither is a "daily" market whose own
+  window is shorter than a day, such as Munich weather.
+
+Re-measure all of this after the 2026-12-14 change (section 14).
+
+Fixtures:
+- `gamma_markets_keyset_recurring_live.json`: the live answer behind the table above, whole.
+  `synthetic/gamma_markets_keyset_updown_synthetic.json` is trimmed from it.
+- League markets:
+  - Counter-Strike (21,600 s): `gamma_markets_by_two_condition_ids.json` and
+    `gamma_markets_by_clob_token_id_v2.json`.
+  - `la-liga-2025` (0 s): `gamma_markets_keyset_two_condition_ids.json`,
+    `gamma_markets_keyset_closed_any.json` and `gamma_markets_closed_market_closed_true.json`.
+  - `primera-divisin-argentina` (0 s): `gamma_markets_keyset_v2_negrisk.json`.
 
 ### 7.3 The cluster key: from a row or a log to (`condition_id`, `outcome_index`)
 
@@ -1138,7 +1198,9 @@ not be fetched (403 challenge, section 1.1), so the pattern is **unverified** fr
 `GET https://data-api.polymarket.com/v2/resolutions?condition=<up to 20 ids>` returns one object
 per condition (`dataapi_resolutions_by_condition.json`, `cache-control: public, max-age=5`). A
 resolved one carries `"payouts": [1000000, 0]` (parts per million per outcome index),
-`"resolved_at": "2026-12-05T22:20:12Z"` and `"resolved_block"`. Beware `last_update_timestamp`: it
+`"resolved_at": "2026-12-05T22:20:12Z"` and `"resolved_block"`; a resolved V2 row also carries
+`reporter` (`"CHAINLINK"` seen) and `market_type` (`dataapi_resolutions_v2_resolved_live.json`, a
+live answer captured after the recon). Beware `last_update_timestamp`: it
 is an ISO string on some rows (`"2026-12-12T14:18:34Z"`) and a string of epoch seconds on others
 (`"1764011193"`). Gamma has its own oddity: `umaEndDate` `"2026-12-05 22:19:46.856426+00:00:00"`
 is not a valid offset; do not parse it, use `closedTime`.
@@ -1272,6 +1334,11 @@ Keccak-256 implementation and compared with the logs:
 | `OrderFilled` | `OrderFilled(bytes32,address,address,uint8,uint256,uint256,uint256,uint256,bytes32,bytes32)` | `0xd543adfd945773f1a62f74f0ee55a5e3b9b1a28262980ba90b1a89f2ea84d8ee` |
 | `OrdersMatched` | `OrdersMatched(bytes32,address,uint8,uint256,uint256,uint256)` | `0x174b3811690657c217184f89418266767c87e4805d09680c39fc9c031c0cab7c` |
 | `FeeCharged` | `FeeCharged(address,uint256)` | `0x55bb3cade9d43b798a4fe5ffdd05024b2d7870df53920673bfc7e68047cd0ab1` |
+
+ExchangeV3 (`0xe3333700ca9d93003f00f0f71f8515005f6c00aa`) also emits an event this table does not
+list: `topics[0]` `0x487a6267199416c0bbe78f0070d5c682db17b3e67707eb5c8f60c449fc82e336` (log 67 of
+`rpc_receipt_exchange_v3_combo_sell.json`; its signature is not known). It is not `OrderFilled`, and
+the decoder ignores it.
 
 `OrderFilled`, one per order that was filled in the match:
 
@@ -1449,8 +1516,9 @@ The batch routes worked for CTF tokens and V2 position ids in the same call (fou
 
 Errors: an unknown token is `404` `{"error":"No orderbook exists for the requested token id"}`
 (`clob_price_unknown_token_404.json`); the batch routes called with `GET` are `400`
-`{"error":"Invalid payload"}` (`clob_midpoints_get_400.json`). Whether a closed market's token
-gives the same 404 was not tested; expect it and treat it as "no live price".
+`{"error":"Invalid payload"}` (`clob_midpoints_get_400.json`). A closed market's token gives the
+same 404 on `/book`: observed live on 2026-12-13 for a V2 market closed and resolved 7 minutes
+earlier, with the same body. Treat it as "no live price".
 
 Book object (`clob_book_binary_yes.json`):
 
@@ -1642,13 +1710,14 @@ allowance and slower than the rate exercised today.
 
 Client rules that follow:
 
-* Keep the per-host spacing of `http.py` (0.2 seconds for `*.polymarket.com`) and at most two
-  requests in flight per host.
+* Keep the per-host spacing of `http.py` (0.26 seconds for each `*.polymarket.com` host: at least
+  0.25, with a margin for timers that wake early) and at most two requests in flight per host.
 * Set a request timeout (10 seconds is 20 times the slowest response seen). Since the documented
   behaviour is delay rather than rejection, treat a run of slow responses or timeouts as
   throttling and lengthen the round.
-* On `429` and `503` honour `Retry-After`; on other 5xx back off exponentially. `http.py` already
-  retries 429, 500, 502, 503 and 504.
+* On `503` honour `Retry-After`; on other 5xx back off exponentially (`http.py` retries 500, 502,
+  503 and 504). A `429` is not retried: `http.py` pauses the host at once for its `Retry-After` or
+  120 seconds, whichever is longer (at most an hour), and the bot tries again at a later run.
 * Error bodies carry `"retryable": true` or `false` (section 2.2); do not retry a `false`.
 
 ### 11.4 Bot defences, cookies, tracing
@@ -1656,7 +1725,7 @@ Client rules that follow:
 | Fact | Evidence |
 |---|---|
 | No challenge page, CAPTCHA or 403 on `data-api`, `gamma-api`, `clob`, `polymarket.com` or the PublicNode RPC with the project User-Agent | all 319 exchanges |
-| Cloudflare sets a `__cf_bm` cookie on every response of `data-api`, `clob` and `polymarket.com` (`polymarket.com` also `pm_wallet_sdk_arm`). The recon never sent a cookie back, through 196 Data API requests, and nothing changed. Gamma and the RPC set no cookie | `set-cookie` names in `exchanges.json` (values redacted) |
+| Cloudflare sets a `__cf_bm` cookie on every response of `data-api`, `clob` and `polymarket.com` (`polymarket.com` also `pm_wallet_sdk_arm`). The recon never sent a cookie back, through 196 Data API requests, and nothing changed. Gamma and the RPC set no cookie. insiderdesk never stores a cookie for the `polymarket.com` domains (`http.py` blocks them in the shared cookie jar) | `set-cookie` names in `exchanges.json` (values redacted) |
 | `polygonscan.com` answers a non-browser client with 403 and `cf-mitigated: challenge` | seq 245 |
 | `polygon-rpc.com` requires an API key (401) | `rpc_polygon_rpc_com_401.json` |
 | Every Data API response has `x-trace-id` (also `trace_id` in error bodies). Log it; it is what the vendor would ask for | every Data API exchange |
@@ -1960,7 +2029,7 @@ about it.
 | # | Point | Handling |
 |---|---|---|
 | 18 | Gamma `/markets/keyset`: comma-joined id lists, the `clob_token_ids` filter, the 100-value limit, the 422 for `closed=any` without an identifier | Repeat `condition_ids`, as tested |
-| 19 | CLOB answer for the token of a closed market | Treat any 404 as "no live price" |
+| 19 | CLOB answer for the token of a closed market. *Since observed on `/book`* (section 9): the same 404 for a V2 market closed 7 minutes earlier; other routes not tried | Treat any 404 as "no live price" |
 | 20 | The two-segment link was fetched with GET for one market; for two others (a V2 market and a closed market) only the 307 `Location` pointing to it was seen. A profile page URL for a wallet was not probed | Section 7.4; do not link to profiles |
 | 21 | `https://polygonscan.com/tx/<hash>`: the host answered 403 (challenge) to the recon client | Use it as a human link only |
 | 22 | Why zero-volume wallets show large round profits on the finite-window boards | Filter them (section 3.5) |

@@ -1,8 +1,17 @@
 // DOM helpers. Everything that comes from the API is untrusted (filer names, market titles and
 // links come from outside feeds), so data only ever enters the page as text: textContent,
-// Element.append(string) and createTextNode. Links pass through safeHref() first.
+// Element.append(string) and createTextNode. Links pass through safeHref() first. The page also
+// requires Trusted Types (index.html), so an HTML sink would throw even if one slipped in.
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+// Bidirectional embedding, override and isolate controls (U+202A-U+202E, U+2066-U+2069). Inside a
+// name from an outside feed they would reverse the page's own words and numbers around it.
+const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/g;
+
+/** Text as it may enter the page: a string with the bidi controls taken out. */
+export function clean(value) {
+  return String(value).replace(BIDI_CONTROLS, "");
+}
 
 /** Create an element. `props` sets attributes (strings) and a few special keys; children are
  * nodes or values that become text nodes. Event handlers are attached with addEventListener by
@@ -13,11 +22,11 @@ export function h(tag, props, ...children) {
     for (const [key, value] of Object.entries(props)) {
       if (value === null || value === undefined || value === false) continue;
       if (key === "class") el.className = value;
-      else if (key === "text") el.textContent = String(value);
+      else if (key === "text") el.textContent = clean(value);
       else if (key === "dataset") Object.assign(el.dataset, value);
       else if (key === "href" || key === "src" || key.startsWith("on")) {
         throw new Error(`h(): set ${key} through a vetted helper, not as a property`);
-      } else el.setAttribute(key, value === true ? "" : String(value));
+      } else el.setAttribute(key, value === true ? "" : clean(value));
     }
   }
   appendAll(el, children);
@@ -27,7 +36,7 @@ export function h(tag, props, ...children) {
 function appendAll(el, children) {
   for (const child of children.flat(Infinity)) {
     if (child === null || child === undefined || child === false) continue;
-    el.append(child instanceof Node ? child : String(child));
+    el.append(child instanceof Node ? child : clean(child));
   }
 }
 
@@ -41,7 +50,7 @@ export function fill(el, ...children) {
 
 /** Set text only when it changed (keeps refreshes cheap and avoids needless layout work). */
 export function setText(el, value) {
-  const text = value === null || value === undefined ? "" : String(value);
+  const text = value === null || value === undefined ? "" : clean(value);
   if (el.textContent !== text) el.textContent = text;
   return el;
 }
@@ -50,7 +59,7 @@ export function setAttr(el, name, value) {
   if (value === null || value === undefined || value === false) {
     if (el.hasAttribute(name)) el.removeAttribute(name);
   } else {
-    const text = value === true ? "" : String(value);
+    const text = value === true ? "" : clean(value);
     if (el.getAttribute(name) !== text) el.setAttribute(name, text);
   }
   return el;
@@ -70,13 +79,20 @@ export function safeHref(raw) {
   return null;
 }
 
+/** A link to another part of this page (`id` is one of the page's own fixed ids, never data). */
+export function jumpLink(id, text, className) {
+  const a = h("a", { class: className || null }, text);
+  a.setAttribute("href", `#${id}`);
+  return a;
+}
+
 /** An external link that opens in a new tab, or null when the address is not acceptable. */
 function extLink(raw, text, label) {
   const href = safeHref(raw);
   if (href === null) return null;
   const a = h("a", { class: "ext", target: "_blank", rel: "noopener noreferrer" }, text);
   a.href = href;
-  if (label) a.setAttribute("aria-label", label);
+  if (label) setAttr(a, "aria-label", label);
   return a;
 }
 

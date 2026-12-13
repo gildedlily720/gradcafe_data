@@ -49,7 +49,7 @@ from insiderdesk.sources.house import (
 from insiderdesk.sources.ptr import ReportRef
 from insiderdesk.sources.senate import SenateEFD
 from insiderdesk.store import Store
-from insiderdesk.timeutil import iso
+from insiderdesk.timeutil import iso, parse_iso
 
 HOUSE = FIXTURES / "house"
 NOW = datetime(2026, 12, 13, 5, 0, tzinfo=timezone.utc)  # Sunday 00:00 in Washington
@@ -833,18 +833,39 @@ def test_the_index_is_asked_again_after_12_hours_with_if_modified_since(
     assert state["years"]["2026"]["index_checked_at"] == iso(NOW + timedelta(hours=24))
 
 
-def test_a_new_process_costs_one_post_and_one_conditional_request(
+def test_a_new_process_asks_for_the_index_no_sooner_than_the_old_one_would_have(
     site: FakeSite, settings: Settings, store: Store
 ):
+    """Review finding F6: the deployment starts a process every 15 minutes, so when the index was
+    asked and how it answered are kept in the store, not in the process."""
     clock = Clock()
     first = drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
     clock.now += timedelta(minutes=10)
     del site.log[:]
     del site.requests[:]
     second = drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
-    assert site.log == ["POST search 2026", "GET index 2026"]  # the old year was looked at ten minutes ago
-    assert site.requests[1].headers["if-modified-since"] == INDEX_MODIFIED[2026]
-    assert second == first
+    assert site.log == ["POST search 2026"]  # the index 10 minutes ago, the old year too
+    clock.now = NOW + timedelta(hours=12)
+    third = drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    assert site.log == ["POST search 2026", "POST search 2026", "GET index 2026"]
+    assert site.requests[2].headers["if-modified-since"] == INDEX_MODIFIED[2026]
+    assert second == first == third
+
+
+def test_in_one_pass_mode_the_index_is_asked_for_twice_a_day(
+    site: FakeSite, settings: Settings, store: Store
+):
+    """Review finding F6: 96 new processes in 24 hours, as deploy/github-actions-desk.yml runs them."""
+    clock = Clock()
+    for run_number in range(97):
+        clock.now = NOW + timedelta(minutes=15 * run_number)
+        drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    assert collections.Counter(site.log) == {
+        "POST search 2026": 97,
+        "GET index 2026": 3,  # at 05:00, 17:00 and 05:00 the next day
+        "POST search 2025": 2,  # the old year once a day
+        "GET index 2025": 2,
+    }
 
 
 def test_a_changed_index_is_read_again(site: FakeSite, settings: Settings, store: Store):
@@ -980,17 +1001,18 @@ def test_the_new_year_has_no_index_yet_and_that_is_asked_every_12_hours(
     assert state["years_watched"] == [2027, 2026]
     assert state["years"]["2027"]["index_status"] == 404 and state["years"]["2027"]["index_ptrs"] == 0
     assert state["years"]["2027"]["every_poll"] and state["years"]["2026"]["every_poll"]
-    assert store.kv_get("house:index:2027") is None  # a 404 is remembered in the process only
+    assert store.kv_get("house:index:2027") is None  # a 404 leaves no rows, only the answer in the checks
+    assert store.kv_get("house:checks:2027")["index_status"] == 404
 
     del site.log[:]
     clock.now += timedelta(minutes=1)
     drive(settings, store, lambda client, http: client.discover(date(2026, 12, 1)), clock=clock)
-    assert site.log == [
-        "POST search 2027",
-        "GET index 2027",
-        "POST search 2026",
-        "GET index 2026",
-    ]  # a new process
+    assert site.log == ["POST search 2027", "POST search 2026"]  # a new process trusts the 404 as long
+
+    del site.log[:]
+    clock.now += timedelta(hours=12)
+    drive(settings, store, lambda client, http: client.discover(date(2026, 12, 1)), clock=clock)
+    assert site.log == ["POST search 2027", "GET index 2027", "POST search 2026", "GET index 2026"]
 
 
 def test_the_first_filing_of_a_new_year_is_listed_when_search_and_index_show_it(
@@ -1107,20 +1129,27 @@ def test_the_index_fails_but_the_search_works_and_the_next_call_asks_again(
 
     async def scenario(client: HouseClerk, http: Http):
         with caplog.at_level(logging.WARNING, logger="insiderdesk.sources.house"):
-            failed = await client.discover(SUMMER)
-        status = client.state()["years"]["2026"]["index_status"]
+            with pytest.raises(HouseError) as failed:
+                await client.discover(SUMMER)
+        state = client.state()
         del site.canned["GET index 2026"]
         clock.now += timedelta(minutes=1)
-        return failed, status, await client.discover(SUMMER), client.state()["years"]["2026"]["index_status"]
+        return str(failed.value), state, await client.discover(SUMMER), client.state()
 
-    failed, status, recovered, status_after = drive(settings, store, scenario, clock=clock)
-    assert [(ref.report_id, ref.filing_date) for ref in failed] == [
-        ("20037958", None),
-        ("20034736", None),
-        ("9116426", None),
-    ]
-    assert all(ref.extra["in_search"] and not ref.extra["in_index"] for ref in failed)
-    assert (status, status_after) == ("failed", 200)
+    message, state, recovered, state_after = drive(settings, store, scenario, clock=clock)
+    # Review finding F2: this desk has never read the 2026 index, so the search alone cannot tell its
+    # old documents from new ones. They are not passed on undated; the poll is a failure instead.
+    assert message.startswith(
+        "the search for 2026 answered, but the index of 2026 has never been read (HTTP 502"
+    )
+    assert (
+        state["years"]["2026"]["index_status"] == "failed" and state["years"]["2026"]["index_failures"] == 1
+    )
+    assert state["years"]["2026"]["search_ptrs"] == 3  # what the search said is kept
+    assert state["counts"]["ptrs"] == 0 and state["counts"]["held_back"] == 3
+    assert "3 PTRs that only the search lists are held back" in state["problems"][-1]
+    assert state_after["years"]["2026"]["index_status"] == 200 and state_after["problems"] == []
+    assert state_after["counts"]["held_back"] == 0
     assert any("House index 2026 could not be refreshed" in record.getMessage() for record in caplog.records)
     assert site.log == [
         "POST search 2026",
@@ -1141,8 +1170,9 @@ def test_an_index_that_keeps_failing_is_asked_for_less_and_less_often(
     site: FakeSite, settings: Settings, store: Store
 ):
     site.small()
+    clock = Clock(NOW - timedelta(hours=12))
+    drive(settings, store, lambda client, http: client.discover(SUMMER), clock=clock)  # read once
     site.canned["GET index 2026"] = answer(200, b"<html>not a ZIP</html>", content_type="text/html")
-    clock = Clock()
 
     async def scenario(client: HouseClerk, http: Http):
         asked = []
@@ -1150,7 +1180,8 @@ def test_an_index_that_keeps_failing_is_asked_for_less_and_less_often(
             clock.now = NOW + timedelta(minutes=minute)
             before = site.log.count("GET index 2026")
             refs = await client.discover(SUMMER)
-            assert len(refs) == 3 and all(ref.filing_date is None for ref in refs)  # the search still works
+            # the search still works, and what the index said before is kept
+            assert [ref.filing_date for ref in refs] == ["2026-12-03", "2026-11-30", "2026-07-27"]
             if site.log.count("GET index 2026") > before:
                 asked.append(minute)
         return asked
@@ -1158,7 +1189,7 @@ def test_an_index_that_keeps_failing_is_asked_for_less_and_less_often(
     asked = drive(settings, store, scenario, clock=clock)
     # the next call, then 15 minutes after the second failure, 30, 60 ... and at most 12 hours
     assert asked == [0, 5, 20, 50, 110, 230, 470, 950]
-    assert site.log.count("POST search 2026") == 24 * 12 + 1
+    assert site.log.count("POST search 2026") == 1 + 24 * 12 + 1
     assert [house.HouseClerk._index_retry_wait(n) for n in (0, 1, 2, 3, 6, 7, 8, 50, 10_000)] == [
         timedelta(0),
         timedelta(0),
@@ -1172,20 +1203,41 @@ def test_an_index_that_keeps_failing_is_asked_for_less_and_less_often(
     ]
 
 
-def test_a_new_process_asks_for_a_failed_index_at_once(site: FakeSite, settings: Settings, store: Store):
+def test_a_new_process_asks_again_after_one_failure_and_keeps_the_back_off_after_two(
+    site: FakeSite, settings: Settings, store: Store
+):
+    """Review finding F6: the failures of the index are counted in the store, not in the process."""
     site.small()
+    clock = Clock(NOW - timedelta(hours=12))
+    drive(settings, store, lambda client, http: client.discover(SUMMER), clock=clock)  # read once
     site.canned["GET index 2026"] = answer(502, b"Bad Gateway")
-    clock = Clock()
-    drive(settings, store, lambda client, http: client.discover(SUMMER), clock=clock)
-    del site.canned["GET index 2026"]
     del site.log[:]
-    clock.now += timedelta(minutes=1)
-    refs = drive(settings, store, lambda client, http: client.discover(SUMMER), clock=clock)
+
+    def new_process(minutes: int) -> list[ReportRef]:
+        clock.now = NOW + timedelta(minutes=minutes)
+        site.log.append(f"-- {minutes}")
+        return drive(settings, store, lambda client, http: client.discover(SUMMER), clock=clock)
+
+    new_process(0)  # fails
+    new_process(1)  # one failure: asked again at once
+    new_process(10)  # two failures in a row: left alone for 15 minutes, whichever process polls
+    del site.canned["GET index 2026"]
+    refs = new_process(16)
     assert site.log == [
+        "-- 0",
         "POST search 2026",
         "GET index 2026",
-    ]  # the failure was remembered in the process only
+        "-- 1",
+        "POST search 2026",
+        "GET index 2026",
+        "-- 10",
+        "POST search 2026",
+        "-- 16",
+        "POST search 2026",
+        "GET index 2026",
+    ]
     assert [ref.filing_date for ref in refs] == ["2026-12-03", "2026-11-30", "2026-07-27"]
+    assert store.kv_get("house:checks:2026")["index_failures"] == 0
 
 
 @pytest.mark.parametrize(
@@ -1197,15 +1249,22 @@ def test_a_new_process_asks_for_a_failed_index_at_once(site: FakeSite, settings:
         answer(304),  # "not modified" although nothing is held
     ],
 )
-def test_an_index_answer_that_is_not_the_zip_keeps_what_the_search_said(
+def test_an_index_answer_that_is_not_the_zip_keeps_what_the_search_said_until_an_index_is_read(
     site: FakeSite, settings: Settings, store: Store, broken_index
 ):
     site.small()
     site.canned["GET index 2026"] = broken_index
-    refs = drive(settings, store, lambda client, http: client.discover(SUMMER))
-    assert sorted(ref.report_id for ref in refs) == sorted(CA16)
-    assert all(ref.filing_date is None for ref in refs)
+
+    async def scenario(client: HouseClerk, http: Http):
+        with pytest.raises(HouseError, match="the index of 2026 has never been read"):
+            await client.discover(SUMMER)
+        return client.state()
+
+    state = drive(settings, store, scenario)
     assert store.kv_get("house:index:2026") is None
+    assert state["years"]["2026"]["index_status"] == "failed"
+    assert state["years"]["2026"]["search_ptrs"] == 3 and state["counts"]["held_back"] == 3
+    assert state["pause"] is None  # one odd answer is a failure, not a refusal
 
 
 def test_a_failed_refresh_does_not_lose_what_was_stored(site: FakeSite, settings: Settings, store: Store):
@@ -1414,7 +1473,7 @@ async def _enabled(client: HouseClerk) -> tuple[bool, str]:
     return client.enabled()
 
 
-def test_a_refusal_of_a_document_pauses_too_and_the_layer_s_own_cool_down_is_not_counted_twice(
+def test_a_refusal_of_a_document_pauses_too_and_a_cool_down_of_the_http_layer_is_not_a_refusal(
     site: FakeSite, settings: Settings, store: Store
 ):
     site.canned["GET ptr 2026/20037958"] = answer(403, b"Forbidden")
@@ -1423,14 +1482,30 @@ def test_a_refusal_of_a_document_pauses_too_and_the_layer_s_own_cool_down_is_not
     async def scenario(client: HouseClerk, http: Http):
         with pytest.raises(HostBlocked) as refused:
             await client.fetch(stored_ref("20037958"))
-        clock.now += timedelta(minutes=16)  # this pause is over; the HTTP layer still cools down
+        clock.now += timedelta(minutes=16)  # the pause is over
+        refs = await client.discover(SINCE)
+        kept = store.kv_get("house:pause")
+        # another request through the same HTTP layer is refused: the layer cools down for two minutes
+        site.canned["POST search 2026"] = answer(429, b"Too Many Requests")
+        with pytest.raises(HostBlocked):
+            await http.request("POST", house.SEARCH_URL, data={"FilingYear": "2026"}, retries=0)
         with pytest.raises(HostBlocked) as cooling:
-            await client.discover(SINCE)
-        return refused.value.status, cooling.value.status, client.enabled()
+            await client.fetch(stored_ref("20037958"))
+        return refused.value.status, len(refs), kept, cooling.value.status, client.enabled()
 
-    assert drive(settings, store, scenario, clock=clock) == (403, 0, (True, ""))
-    assert site.log == ["GET ptr 2026/20037958"]
-    assert store.kv_get("house:pause")["minutes"] == 15  # the layer's refusal to send is not a new refusal
+    status, count, kept, cooling, enabled = drive(settings, store, scenario, clock=clock)
+    assert (status, count, cooling, enabled) == (403, 44, 0, (True, ""))
+    # the search's answer says nothing about documents: the record of their refusal stands (F1)
+    assert kept["request"] == "a PTR document" and kept["minutes"] == 15
+    assert store.kv_get("house:pause") == kept  # the layer's refusal to send is not a new refusal
+    assert site.log == [
+        "GET ptr 2026/20037958",
+        "POST search 2026",
+        "GET index 2026",
+        "POST search 2025",
+        "GET index 2025",
+        "POST search 2026",  # sent by the HTTP layer directly
+    ]
 
 
 # --- documents ----------------------------------------------------------------------------------------
@@ -1544,9 +1619,12 @@ def test_fetch_never_follows_a_redirect(site: FakeSite, settings: Settings, stor
         async def scenario(client: HouseClerk, http: Http):
             with pytest.raises(HouseError, match="a redirect; it is not followed"):
                 await client.fetch(stored_ref("20037958"))
+            with pytest.raises(HouseNotFound):  # the site's own answer in between (see F9 below)
+                await client.fetch(stored_ref("9116421"))
 
         drive(settings, store, scenario)
-    assert site.log == ["GET ptr 2026/20037958"] * 5
+    assert site.log == ["GET ptr 2026/20037958", "GET ptr 2026/9116421"] * 5
+    assert store.kv_get("house:pause") is None
 
 
 def test_fetch_refuses_a_document_over_the_size_limit_and_an_incomplete_one(
@@ -1599,6 +1677,462 @@ def test_a_document_that_cannot_be_read_raises_the_parse_error(
     drive(settings, store, scenario)
 
 
+# --- after the review of 2026-12-13 (findings F1, F2 and F4 to F10) ------------------------------------
+CHALLENGE = b"<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>"
+
+
+async def _state(client: HouseClerk) -> dict:
+    return client.state()
+
+
+def _until(record: dict) -> datetime:
+    return parse_iso(record["until"])
+
+
+def test_a_refusal_that_follows_an_answer_to_another_request_still_doubles_the_pause(
+    site: FakeSite, settings: Settings, store: Store
+):
+    """F1: the search answers at every poll while the document keeps being refused."""
+    site.pdfs[(2026, "20037958")] = (HOUSE / "ptr" / "20037958.pdf").read_bytes()
+    clock = Clock()
+    drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    site.canned["GET ptr 2026/20037958"] = answer(403, b"Forbidden")
+
+    async def poll(client: HouseClerk, http: Http):
+        refs = await client.discover(SINCE)
+        return await client.fetch(next(ref for ref in refs if ref.report_id == "20037958"))
+
+    minutes = []
+    for _attempt in range(5):  # a new process after each pause, as `insiderdesk once` runs
+        with pytest.raises(HostBlocked):
+            drive(settings, store, poll, clock=clock)
+        minutes.append(store.kv_get("house:pause")["minutes"])
+        clock.now = _until(store.kv_get("house:pause"))
+    assert minutes == [15, 30, 60, 120, 240]
+    assert site.log.count("GET ptr 2026/20037958") == 5 and site.log.count("POST search 2026") == 1 + 5
+    assert "refusal 5 in a row" in HouseClerk._pause_reason(store.kv_get("house:pause"))
+
+    del site.canned["GET ptr 2026/20037958"]
+    report = drive(settings, store, poll, clock=clock)
+    assert report.rows and store.kv_get("house:pause") is None  # the document's own answer clears it
+
+
+def test_a_refused_index_doubles_the_pause_and_is_shown_as_refused(
+    site: FakeSite, settings: Settings, store: Store
+):
+    """F1: the index keeps answering 429 while the search answers."""
+    clock = Clock()
+    drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    site.canned["GET index 2026"] = answer(429, b"Too Many Requests")
+    clock.now += timedelta(hours=12)
+    minutes = []
+    for _attempt in range(3):
+        with pytest.raises(HostBlocked):
+            drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+        minutes.append(store.kv_get("house:pause")["minutes"])
+        clock.now = _until(store.kv_get("house:pause"))
+    assert minutes == [15, 30, 60]
+    checks = store.kv_get("house:checks:2026")
+    assert (checks["index_status"], checks["index_failures"], checks["index_error"]) == (
+        "refused",
+        3,
+        "refused with HTTP 429",
+    )
+
+    del site.canned["GET index 2026"]
+    refs = drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    assert len(refs) == 44 and store.kv_get("house:pause") is None
+    assert store.kv_get("house:checks:2026")["index_status"] == 304
+    assert store.kv_get("house:checks:2026")["index_failures"] == 0
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "minutes"),
+    [
+        ("7200", 120),
+        ("Sun, 13 Dec 2026 08:00:00 GMT", 180),  # three hours after NOW
+        ("172800", 1440),  # two days asked for: a day at most
+        ("60", 15),  # shorter than the first pause
+        ("soon", 15),  # not a Retry-After value
+    ],
+)
+def test_retry_after_that_asks_for_longer_than_the_pause_is_followed_up_to_a_day(
+    site: FakeSite, settings: Settings, store: Store, retry_after: str, minutes: int
+):
+    """F1: the refusal is read here, so its Retry-After header is not lost."""
+    site.canned["POST search 2026"] = answer(429, b"Slow down", retry_after=retry_after)
+    with pytest.raises(HostBlocked) as refused:
+        drive(settings, store, lambda client, http: client.discover(SINCE))
+    assert store.kv_get("house:pause")["minutes"] == minutes
+    assert refused.value.retry_in == minutes * 60.0
+
+
+def test_the_record_of_a_refusal_is_forgotten_a_day_after_its_pause_ended(
+    site: FakeSite, settings: Settings, store: Store
+):
+    """F1: the escalation is not reset by an unrelated answer, but it does not last for ever."""
+    site.canned["POST search 2026"] = answer(403, b"Forbidden")
+    clock = Clock()
+    minutes = []
+    for wait_after_pause in (timedelta(0), timedelta(hours=23, minutes=59), timedelta(days=1)):
+        with pytest.raises(HostBlocked):
+            drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+        pause = store.kv_get("house:pause")
+        minutes.append((pause["minutes"], pause["refusals"]))
+        clock.now = _until(pause) + wait_after_pause
+    with pytest.raises(HostBlocked):
+        drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    pause = store.kv_get("house:pause")
+    minutes.append((pause["minutes"], pause["refusals"]))
+    assert minutes == [(15, 1), (30, 2), (60, 3), (15, 1)]
+
+
+def test_two_answers_in_a_row_that_are_not_the_site_s_own_count_as_a_refusal(
+    site: FakeSite, settings: Settings, store: Store
+):
+    """F9: a challenge page served with HTTP 200 instead of the result table."""
+    clock = Clock()
+    drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    site.canned["POST search 2026"] = answer(200, CHALLENGE, content_type="text/html")
+    clock.now += timedelta(minutes=10)
+    first = drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    assert len(first) == 44 and store.kv_get("house:pause") is None  # one odd answer: a failed search
+
+    clock.now += timedelta(minutes=10)
+    with pytest.raises(HostBlocked) as second:
+        drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    pause = store.kv_get("house:pause")
+    assert (second.value.status, pause["status"], pause["minutes"], pause["request"]) == (
+        200,
+        200,
+        15,
+        "the member search",
+    )
+    assert pause["strange"].startswith("a page that is not its result table")
+    reason = HouseClerk._pause_reason(pause)
+    assert "the second answer in a row that is not its own" in reason and "handled as a refusal" in reason
+
+    clock.now = _until(pause)
+    with pytest.raises(HostBlocked):  # still not the site's own answer: the pause doubles
+        drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    assert store.kv_get("house:pause")["minutes"] == 30
+
+    del site.canned["POST search 2026"]
+    clock.now = _until(store.kv_get("house:pause"))
+    assert len(drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)) == 44
+    assert store.kv_get("house:pause") is None and store.kv_get("house:strange") is None
+    assert site.log.count("POST search 2026") == 1 + 4
+
+
+def test_the_site_s_own_answer_between_two_odd_ones_starts_the_count_again(
+    site: FakeSite, settings: Settings, store: Store
+):
+    clock = Clock()
+    drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    for odd in (True, False, True, False, True):
+        if odd:
+            site.canned["POST search 2026"] = answer(200, CHALLENGE, content_type="text/html")
+        else:
+            site.canned.pop("POST search 2026")
+        clock.now += timedelta(minutes=10)
+        assert len(drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)) == 44
+    assert store.kv_get("house:pause") is None
+    assert store.kv_get("house:strange")["the member search"]["count"] == 1
+
+
+def test_an_answer_that_is_not_the_site_s_own_never_clears_the_record_of_a_refusal(
+    site: FakeSite, settings: Settings, store: Store
+):
+    """F9: before, any answer but 403, 407 or 429 deleted the record, a challenge page included."""
+    clock = Clock()
+    drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    site.canned["POST search 2026"] = answer(403, b"Forbidden")
+    clock.now += timedelta(minutes=10)
+    with pytest.raises(HostBlocked):
+        drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    clock.now = _until(store.kv_get("house:pause"))
+    site.canned["POST search 2026"] = answer(200, CHALLENGE, content_type="text/html")
+    assert len(drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)) == 44
+    assert store.kv_get("house:pause")["minutes"] == 15  # kept
+    clock.now += timedelta(minutes=10)
+    with pytest.raises(HostBlocked):
+        drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    assert (store.kv_get("house:pause")["minutes"], store.kv_get("house:pause")["refusals"]) == (30, 2)
+
+
+@pytest.mark.parametrize(
+    ("odd", "first_error"),
+    [
+        (answer(200, b"<html><body>Access check</body></html>", content_type="text/html"), HouseParseError),
+        (answer(302, b"", location="https://disclosures-clerk.house.gov/"), HouseError),
+    ],
+)
+def test_two_odd_answers_to_documents_in_a_row_pause_the_feed(
+    site: FakeSite, settings: Settings, store: Store, odd, first_error
+):
+    """F9: a pass can fetch up to 120 documents; a challenge must not be met 120 times."""
+    site.canned["GET ptr 2026/20037958"] = odd
+    site.canned["GET ptr 2026/20038015"] = odd
+
+    async def scenario(client: HouseClerk, http: Http):
+        with pytest.raises(first_error):
+            await client.fetch(stored_ref("20037958"))
+        with pytest.raises(HostBlocked) as second:
+            await client.fetch(stored_ref("20038015"))
+        with pytest.raises(HostBlocked) as third:  # nothing is sent while the pause runs
+            await client.fetch(stored_ref("20037958"))
+        return second.value.status, third.value.status
+
+    second, third = drive(settings, store, scenario)
+    assert third == 0 and second in (200, 302)
+    assert site.log == ["GET ptr 2026/20037958", "GET ptr 2026/20038015"]
+    assert store.kv_get("house:pause")["request"] == "a PTR document"
+
+
+def test_a_desk_that_never_read_the_index_does_not_pass_old_documents_off_as_new(
+    site: FakeSite, settings: Settings, store: Store
+):
+    """F2, case (a) of the review: before, this poll returned all 512 PTRs of 2026 without a date."""
+    since = date(2026, 10, 29)  # what CONGRESS RADAR passes on 13 December with 45 days of backfill
+    site.canned["GET index 2026"] = answer(502, b"Bad Gateway")
+    clock = Clock()
+    with pytest.raises(HouseError, match="the index of 2026 has never been read"):
+        drive(settings, store, lambda client, http: client.discover(since), clock=clock)
+    assert (
+        drive(settings, store, lambda client, http: _state(client), clock=clock)["counts"]["held_back"] == 512
+    )
+    del site.canned["GET index 2026"]
+    clock.now += timedelta(minutes=10)
+    refs = drive(settings, store, lambda client, http: client.discover(since), clock=clock)
+    assert len(refs) == 66 and all(ref.filing_date >= "2026-10-29" for ref in refs)
+
+
+def test_the_old_year_s_search_rows_wait_for_its_index_and_the_current_year_goes_on(
+    site: FakeSite, settings: Settings, store: Store, caplog
+):
+    """F2 and F5: the daily look at 2025 cannot read its index; 2026 is not held up by it."""
+    site.canned["GET index 2025"] = answer(502, b"Bad Gateway")
+
+    async def scenario(client: HouseClerk, http: Http):
+        with caplog.at_level(logging.WARNING, logger="insiderdesk.sources.house"):
+            refs = await client.discover(SINCE)
+        return refs, client.state()
+
+    refs, state = drive(settings, store, scenario)
+    assert len(refs) == 44 and all(ref.filing_date for ref in refs)  # before: 44 + 514 undated
+    assert state["counts"]["held_back"] == 514
+    assert state["years"]["2025"]["index_failures"] == 1
+    assert any(
+        "the daily look at 2025 did not go through" in record.getMessage() for record in caplog.records
+    )
+
+
+def test_a_newer_index_that_leaves_out_ptrs_keeps_their_filing_dates(
+    site: FakeSite, settings: Settings, store: Store, caplog
+):
+    """F2, case (b) of the review: a well-formed index that lists half of the PTRs it listed before."""
+    since = date(2026, 10, 29)
+    clock = Clock()
+    before = drive(settings, store, lambda client, http: client.discover(since), clock=clock)
+    lines = index_lines(2026)
+    ptrs = [row["DocID"] for row in index_rows(2026) if row["FilingType"] == "P"]
+    gone = set(ptrs[len(ptrs) // 2 :])
+    site.index[2026] = (
+        index_zip(2026, [line for doc_id, line in lines.items() if doc_id not in gone]),
+        "Mon, 14 Dec 2026 14:09:30 GMT",
+    )
+    clock.now += timedelta(hours=12)
+    with caplog.at_level(logging.WARNING, logger="insiderdesk.sources.house"):
+        after = drive(settings, store, lambda client, http: client.discover(since), clock=clock)
+        clock.now += timedelta(minutes=10)
+        drive(settings, store, lambda client, http: client.discover(since), clock=clock)
+    assert [(ref.report_id, ref.filing_date) for ref in after] == [
+        (ref.report_id, ref.filing_date) for ref in before
+    ]  # before the fix: 285 refs, 256 of them without a date
+    left_out = [ref for ref in after if ref.report_id in gone]
+    assert left_out and all(not ref.extra["in_index"] and ref.extra["in_search"] for ref in left_out)
+    assert len(store.kv_get("house:index:2026")["dropped"]) == len(gone) == 256
+    warned = [record.getMessage() for record in caplog.records if "no longer lists" in record.getMessage()]
+    assert len(warned) == 1 and "no longer lists 256 PTRs" in warned[0]
+
+    site.index[2026] = (INDEX_ZIP[2026], "Tue, 15 Dec 2026 14:09:30 GMT")
+    clock.now += timedelta(hours=12)
+    back = drive(settings, store, lambda client, http: client.discover(since), clock=clock)
+    assert all(ref.extra["in_index"] for ref in back) and "dropped" not in store.kv_get("house:index:2026")
+
+
+def test_a_row_the_index_cannot_read_keeps_the_filing_date_it_had(
+    site: FakeSite, settings: Settings, store: Store
+):
+    """F2, case (c) of the review: a stray tab makes parse_index leave out the row of an old PTR."""
+    clock = Clock()
+    drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    oldest = min(
+        (row for row in index_rows(2026) if row["FilingType"] == "P" and row["filing_date_iso"]),
+        key=lambda row: row["filing_date_iso"],
+    )
+    lines = index_lines(2026)
+    fields = lines[oldest["DocID"]].split("\t")
+    fields[2] += "\t"  # a stray tab in the first name: ten fields
+    broken = "\t".join(fields)
+    site.index[2026] = (
+        index_zip(2026, [broken if doc_id == oldest["DocID"] else line for doc_id, line in lines.items()]),
+        "Mon, 14 Dec 2026 14:09:30 GMT",
+    )
+    clock.now += timedelta(hours=12)
+
+    async def scenario(client: HouseClerk, http: Http):
+        return await client.discover(SINCE), await client.discover(date(2026, 1, 1))
+
+    recent, whole_year = drive(settings, store, scenario, clock=clock)
+    assert len(recent) == 44 and oldest["DocID"] not in {ref.report_id for ref in recent}
+    ref = next(ref for ref in whole_year if ref.report_id == oldest["DocID"])
+    assert (ref.filing_date, ref.extra["in_index"], ref.extra["in_search"]) == (
+        oldest["filing_date_iso"],
+        False,
+        True,
+    )
+
+
+def _february(site: FakeSite, settings: Settings, store: Store, clock: Clock) -> None:
+    """December went normally; on 10 February 2027 the 2026 index has a column more in its header."""
+    drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    with zipfile.ZipFile(io.BytesIO(INDEX_ZIP[2026])) as archive:
+        text = archive.read("2026FD.txt").decode("utf-8")
+    header, rest = text.split("\r\n", 1)
+    wider = {"2026FD.txt": f"{header}\tExtra\r\n{rest}".encode(), "2026FD.xml": b"<FinancialDisclosure />"}
+    site.index[2026] = (index_zip(2026, [], members=wider), "Mon, 01 Feb 2027 14:09:30 GMT")
+    site.index[2027] = (index_zip(2027, []), "Mon, 08 Feb 2027 14:09:30 GMT")
+    line = "Hon.\tLast\tFirst\t\tP\tCA11\t2027\t2/9/2027\t20040001"
+    site.search[2027] = search_page(
+        [search_block(dict(zip(house.INDEX_COLUMNS, line.split("\t"), strict=True)))]
+    )
+    clock.now = datetime(2027, 2, 10, 5, 0, tzinfo=timezone.utc)
+    del site.log[:]
+
+
+def test_from_february_a_failing_index_of_the_old_year_does_not_send_its_search_at_every_poll(
+    site: FakeSite, settings: Settings, store: Store
+):
+    """F4: before, the whole-year search of 2026 went out at every poll, 144 times a day."""
+    clock = Clock()
+    _february(site, settings, store, clock)
+
+    async def day(client: HouseClerk, http: Http):
+        for _poll in range(144):
+            assert [ref.report_id for ref in await client.discover(date(2027, 1, 1))] == ["20040001"]
+            clock.now += timedelta(minutes=10)
+
+    drive(settings, store, day, clock=clock)
+    counts = collections.Counter(site.log)
+    assert (counts["POST search 2026"], counts["GET index 2026"], counts["POST search 2027"]) == (1, 1, 144)
+    assert store.kv_get("house:checks:2026")["index_failures"] == 1
+
+
+def test_a_failed_daily_look_at_the_old_year_does_not_hide_the_current_year(
+    site: FakeSite, settings: Settings, store: Store, caplog
+):
+    """F5: before, every poll raised and the new PTR of 2027 was never returned."""
+    clock = Clock()
+    _february(site, settings, store, clock)
+    site.canned["POST search 2026"] = answer(500, b"Server Error")
+
+    async def scenario(client: HouseClerk, http: Http):
+        with caplog.at_level(logging.WARNING, logger="insiderdesk.sources.house"):
+            refs = await client.discover(date(2027, 1, 1))
+        return refs, client.state()
+
+    refs, state = drive(settings, store, scenario, clock=clock)
+    assert [ref.report_id for ref in refs] == ["20040001"]
+    assert state["years"]["2026"]["search_failures"] == 1 and state["years"]["2026"]["index_failures"] == 1
+    assert len(state["problems"]) == 2 and all("2026" in problem for problem in state["problems"])
+    assert any(
+        "the daily look at 2026 did not go through" in record.getMessage() for record in caplog.records
+    )
+
+
+def test_a_search_outage_is_shown_in_the_state(site: FakeSite, settings: Settings, store: Store):
+    """F7: while the index is current the poll goes through, so the outage has to show in state()."""
+    clock = Clock()
+    drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    site.canned["POST search 2026"] = answer(503, b"Service Unavailable")
+    for _poll in range(3):
+        clock.now += timedelta(minutes=10)
+        assert len(drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)) == 44
+    state = drive(settings, store, lambda client, http: _state(client), clock=clock)
+    year = state["years"]["2026"]
+    assert (year["search_failures"], year["search_failed_at"], year["search_checked_at"]) == (
+        3,
+        iso(clock.now),
+        iso(NOW),
+    )
+    assert year["search_error"].startswith("HTTP 503 for https://disclosures-clerk.house.gov/")
+    assert state["problems"] == [
+        f"the member search for 2026 failed 3 times in a row, last at {iso(clock.now)}: {year['search_error']}"
+    ]
+    del site.canned["POST search 2026"]
+    clock.now += timedelta(minutes=10)
+    drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    state = drive(settings, store, lambda client, http: _state(client), clock=clock)
+    assert state["years"]["2026"]["search_failures"] == 0 and state["problems"] == []
+
+
+def test_oddities_are_logged_once_per_new_answer_and_never_by_state(
+    site: FakeSite, settings: Settings, store: Store, caplog
+):
+    """F8: before, each of these was logged at every poll and at every state() call."""
+    blocks = search_rows_html(SEARCH_CA16)
+    odd_name = re.sub(r'(target="_blank">)[^<]*(</a>)', r"\1NoCommaName\2", blocks["20037958"])
+    odd_name = odd_name.replace("/20037958.pdf", "/20039999.pdf")
+    other_year = blocks["20034736"].replace("ptr-pdfs/2026/20034736", "ptr-pdfs/2025/20034736")
+    site.search = {2026: search_page([blocks["20037958"], blocks["9116426"], other_year, odd_name])}
+    lines = index_lines(2026)
+    site.index = {
+        2026: (index_zip(2026, [lines[doc_id] for doc_id in CA16]), INDEX_MODIFIED[2026]),
+        2025: (index_zip(2025, [lines["20037958"].replace("\t2026\t", "\t2025\t")]), INDEX_MODIFIED[2025]),
+    }
+    clock = Clock()
+
+    async def scenario(client: HouseClerk, http: Http):
+        with caplog.at_level(logging.WARNING, logger="insiderdesk.sources.house"):
+            for _poll in range(30):
+                await client.discover(SUMMER)
+                clock.now += timedelta(hours=1)
+            for _call in range(20):
+                client.state()
+
+    drive(settings, store, scenario, clock=clock)
+    messages = [record.getMessage() for record in caplog.records]
+    assert sum("DocID 20039999 is not in the verified shape" in m for m in messages) == 1
+    assert (
+        sum("links DocID 20034736 under 2025 but the index lists it under 2026" in m for m in messages) == 1
+    )
+    assert sum("that the index of 2026 lists too (20037958)" in m for m in messages) == 1
+    assert site.log.count("GET index 2026") == 3  # read, then two 304s: no new body, nothing logged again
+    assert site.log.count("POST search 2026") == 30
+
+
+def test_search_rows_under_another_label_are_left_out_with_one_warning_per_answer(
+    site: FakeSite, settings: Settings, store: Store, caplog
+):
+    """F10: a renamed label used to make the search give no PTR at all, without a word."""
+    clock = Clock()
+    drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)
+    site.search[2026] = SEARCH_2026.replace(b"PTR Original", b"PTR Filing")
+    with caplog.at_level(logging.WARNING, logger="insiderdesk.sources.house"):
+        for _poll in range(3):
+            clock.now += timedelta(minutes=10)
+            assert len(drive(settings, store, lambda client, http: client.discover(SINCE), clock=clock)) == 44
+    messages = [record.getMessage() for record in caplog.records]
+    label = [m for m in messages if "under another label" in m]
+    assert len(label) == 1 and "512 rows" in label[0] and "'PTR Filing' 512" in label[0]
+    empty = [m for m in messages if "and no PTR" in m]
+    assert empty == [
+        "House search 2026: the answer lists 521 filings and no PTR, where the last answer listed 512 PTRs"
+    ]
+    assert store.kv_get("house:search:2026")["rows"] == []
+
+
 # --- what goes out, and what is kept -------------------------------------------------------------------
 def test_every_request_is_identified_as_the_project_and_none_carries_a_name(
     site: FakeSite, settings: Settings, store: Store
@@ -1647,12 +2181,19 @@ def test_state_for_the_status_panel(site: FakeSite, settings: Settings, store: S
         "search_checked_at": iso(NOW),
         "search_changed_at": iso(NOW),
         "search_ptrs": 512,
+        "search_failures": 0,
+        "search_failed_at": None,
+        "search_error": None,
         "index_checked_at": iso(NOW),
         "index_status": 200,
         "index_refreshed_at": iso(NOW),
         "index_last_modified": INDEX_MODIFIED[2026],
         "index_ptrs": 512,
+        "index_failures": 0,
+        "index_failed_at": None,
+        "index_error": None,
     }
+    assert state["problems"] == [] and empty["problems"] == []
     assert state["years"]["2025"]["every_poll"] is False
     assert (state["years"]["2025"]["search_ptrs"], state["years"]["2025"]["index_ptrs"]) == (514, 515)
     assert state["counts"] == {
@@ -1664,6 +2205,7 @@ def test_state_for_the_status_panel(site: FakeSite, settings: Settings, store: S
         "search_only": 0,
         "index_only": 1,
         "without_filing_date": 0,
+        "held_back": 0,
     }
     json.dumps(state)  # the panel gets plain data
 
@@ -1720,11 +2262,12 @@ def _is_the_site_s_own(kind: str, status: int, content: bytes) -> bool:
 def test_live_search_index_and_one_document(tmp_path: Path):
     """Against disclosures-clerk.house.gov itself: one search, one conditional index request, one PDF.
 
-    The store is first filled from the committed captures through the replayed site, so that the
-    index request is the conditional one and the previous year is not due (in January it is asked
-    about as well). Shapes only are asserted. Every answer is looked at before the next request
-    leaves: one that is not the site's own (an error, a refusal, a challenge page) is handed to
-    the client as a refusal, which stops the run with nothing more sent.
+    The store is first filled from the committed captures through the replayed site, as if 12
+    hours earlier, so that the index is due and its request is the conditional one, and the
+    previous year is not due (in January it is asked about as well). Shapes only are asserted.
+    Every answer is looked at before the next request leaves: one that is not the site's own (an
+    error, a refusal, a challenge page) is handed to the client as a refusal, which stops the run
+    with nothing more sent.
     """
     settings = Settings(db_path=tmp_path / "live.db", price_provider="none")
     store = Store(settings.db_path)
@@ -1736,7 +2279,8 @@ def test_live_search_index_and_one_document(tmp_path: Path):
 
     async def offline():
         async with Http(settings, store, sleep=no_sleep) as http:
-            await HouseClerk(http, settings, store).discover(since)
+            earlier = HouseClerk(http, settings, store, now=lambda: now - house.INDEX_REFRESH)
+            await earlier.discover(since)
 
     async def live():
         async with Http(settings, store) as http:

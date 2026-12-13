@@ -130,14 +130,14 @@ NO_TICKER = "ptr_no_ticker"
 BELOW_MIN = "ptr_below_min_amount"
 BUDGET_WHY = "not looked up: the limit of 40 reference lookups per run was reached"
 
-# Rows the goldens show to be funds, read by hand: the House code HN ("Hedge Funds & Private Equity
-# Funds (non-EIF)" in the Clerk's code list), listed closed-end funds filed as ST stock, and ETFs
-# filed as Senate "Stock". The value is the golden text that says so (the asset type code or words
-# of the asset name). Left out on purpose, a judgement this test shares with the bot: row 2 of
-# 20034579, "Audax Senior Loan Fund ST LP", typed OT (other) and described as a "Pooled Investment
-# Fund": the filer typed it as neither a stock nor a listed fund, so it is a non-equity asset.
+# Rows the goldens show to be funds, read by hand among the rows typed as a stock: listed closed-end
+# funds filed as ST stock, and ETFs filed as Senate "Stock". The value is the golden text that says
+# so (words of the asset name). A row typed as neither a stock nor an option is a non-equity asset
+# before any fund rule (docs/ARCHITECTURE.md orders the two so, and models.KILL_REASONS defines a
+# non-equity asset as "not a stock or option"): row 1 of 20020055, typed HN ("Hedge Funds & Private
+# Equity Funds (non-EIF)" in the Clerk's code list), and row 2 of 20034579, "Audax Senior Loan Fund
+# ST LP", typed OT (other) and described as a "Pooled Investment Fund".
 FUND_ROWS = {
-    ("20020055", "1"): "HN",
     ("20035491", "10"): "Income Fund Inc. Common Stock",
     ("20035491", "31"): "Opportunities Fund Common Shares of Beneficial Interest",
     ("20035491", "94"): "Opportunities Fund Common Shares of Beneficial Interest",
@@ -489,10 +489,10 @@ def expected_reason(report: GoldenReport, row: GoldenRow, min_usd: float) -> str
         return UNREADABLE
     if row.tx_type == TX_EXCHANGE:
         return EXCHANGE
-    if (report.name, row.row) in FUND_ROWS:
-        return FUND  # a fund is said as such, before rule 4 would call it a non-equity asset
     if not row.equity:
         return NON_EQUITY
+    if (report.name, row.row) in FUND_ROWS:
+        return FUND
     if not row.ticker:
         return NO_TICKER
     if row.amount_max is not None and row.amount_max < min_usd:
@@ -843,7 +843,7 @@ def signal_sources(chain: Chain, signal: dict[str, Any]) -> tuple[GoldenReport, 
 
 
 # --- reports -----------------------------------------------------------------------------------------
-def test_every_report_is_stored_once_with_the_outcome_its_golden_implies(chain: Chain):
+def test_every_report_is_stored_once_with_the_outcome_its_golden_implies(chain: Chain) -> None:
     min_usd = chain.settings.congress_min_usd
     assert (min_usd, chain.settings.alert_max_age_hours) == (15_001.0, 48.0)
     assert len(chain.second["filings"]) == len(REPORTS) == 33  # 17 House, 16 Senate
@@ -888,15 +888,15 @@ def test_every_report_is_stored_once_with_the_outcome_its_golden_implies(chain: 
     assert outcomes == {
         (KEPT, None): 7,
         (UNPARSED, "ptr_paper_unparsed"): 3,
-        (KILLED, NON_EQUITY): 14,
+        (KILLED, NON_EQUITY): 15,
         (KILLED, BELOW_MIN): 4,
-        (KILLED, FUND): 2,
+        (KILLED, FUND): 1,
         (KILLED, NO_TICKER): 2,
         (KILLED, EXCHANGE): 1,
     }
 
 
-def test_date_only_stamps_of_both_chambers_are_written_at_midnight_in_washington(chain: Chain):
+def test_date_only_stamps_of_both_chambers_are_written_at_midnight_in_washington(chain: Chain) -> None:
     """docs/ARCHITECTURE.md: a filing known only by its date is stamped 00:00 U.S. Eastern. The House
     source writes that already; the Senate source writes midnight UTC and the bot rewrites it."""
     stamps = {r.name: filing_of(chain, r)["published_at"] for r in REPORTS if r.precision == PRECISION_DATE}
@@ -908,7 +908,7 @@ def test_date_only_stamps_of_both_chambers_are_written_at_midnight_in_washington
 
 
 # --- rows -----------------------------------------------------------------------------------------
-def test_every_row_carries_the_reason_the_rules_give_its_golden(chain: Chain):
+def test_every_row_carries_the_reason_the_rules_give_its_golden(chain: Chain) -> None:
     min_usd = chain.settings.congress_min_usd
     rows = stored_rows(chain)
     reasons: Counter[str | None] = Counter()
@@ -953,11 +953,11 @@ def test_every_row_carries_the_reason_the_rules_give_its_golden(chain: Chain):
             # A trade dated after the filing date: the report contradicts itself, and the row says so.
             assert ("date_problem" in details) is (lag is None and golden.tx_date is not None), where
 
-    assert reasons == {None: 101, NON_EQUITY: 113, BELOW_MIN: 76, NO_TICKER: 10, FUND: 10, EXCHANGE: 4}
+    assert reasons == {None: 101, NON_EQUITY: 114, BELOW_MIN: 76, NO_TICKER: 10, FUND: 9, EXCHANGE: 4}
     assert sum(reasons.values()) == 314  # 223 House rows, 91 Senate rows
 
 
-def test_the_one_self_contradicting_date_is_kept_as_written_and_named(chain: Chain):
+def test_the_one_self_contradicting_date_is_kept_as_written_and_named(chain: Chain) -> None:
     report = BY_NAME["20035563"]  # filed 2026-10-27; its row 32 is dated 2026-10-28
     row = stored_rows(chain)[filing_of(chain, report)["id"]][31]
     assert (row["details"]["row"], row["tx_date"], row["kill_reason"]) == ("32", "2026-10-28", BELOW_MIN)
@@ -971,7 +971,7 @@ def test_the_one_self_contradicting_date_is_kept_as_written_and_named(chain: Cha
 LIVE = {"20036867", "20038015", "ptr_municipal_bonds_self_and_spouse", HELD_BACK}
 
 
-def test_live_reports_and_history_are_kept_apart_from_the_first_poll_on(chain: Chain):
+def test_live_reports_and_history_are_kept_apart_from_the_first_poll_on(chain: Chain) -> None:
     assert {r.name for r in REPORTS if expected_live(r, chain.settings.alert_max_age_hours)} == LIVE
     for report in REPORTS:
         filing = filing_of(chain, report)
@@ -1012,7 +1012,7 @@ def test_live_reports_and_history_are_kept_apart_from_the_first_poll_on(chain: C
     assert third.note == "House: nothing new; Senate: nothing new"
 
 
-def test_convergence_scores_live_signals_on_merit_and_calls_history_stale(chain: Chain):
+def test_convergence_scores_live_signals_on_merit_and_calls_history_stale(chain: Chain) -> None:
     signals = chain.second["signals"]
     by_key = {signal["key"]: signal for signal in signals}
     assert len(signals) == 101
@@ -1042,7 +1042,7 @@ def test_convergence_scores_live_signals_on_merit_and_calls_history_stale(chain:
 
 
 # --- the kept rows against the roster -----------------------------------------------------------------
-def test_every_kept_row_names_the_member_role_committees_and_match_the_roster_implies(chain: Chain):
+def test_every_kept_row_names_the_member_role_committees_and_match_the_roster_implies(chain: Chain) -> None:
     roster = reference_roster()
     levels: Counter[str | None] = Counter()
     for signal in chain.second["signals"]:
@@ -1126,16 +1126,64 @@ def test_every_kept_row_names_the_member_role_committees_and_match_the_roster_im
     assert sorted(asked["pass 2"]) == ["DXCM", "PODD"] and "pass 3" not in asked
 
 
-def test_the_lookups_left_out_are_counted_in_the_run_note(chain: Chain):
+def test_the_lookups_left_out_are_counted_in_the_run_note(chain: Chain) -> None:
     left_out = {
         signal["subject"]
         for signal in chain.second["signals"]
         if signal["details"]["committee_match"]["why"] == BUDGET_WHY
     }
-    assert left_out  # the first pass reads 96 kept rows of history, with more tickers than the budget
+    # A symbol printed in front of the asset name of a row without a ticker is looked up under the
+    # same limit before it may be taken as the ticker.
+    hinted = {
+        row["details"]["source_details"]["ticker_in_name"]
+        for row in chain.second["transactions"]
+        if str(row["details"].get("ticker_why", "")).endswith(BUDGET_WHY)
+    }
+    assert left_out and hinted  # the first pass reads 96 kept rows of history, more tickers than the budget
     assert chain.radar["pass 1"].note.endswith(
-        f"reference data: the limit of 40 lookups per run was reached, {len(left_out)} tickers not looked up"
+        f"reference data: the limit of 40 lookups per run was reached, {len(left_out | hinted)} tickers not "
+        "looked up"
     )
+
+
+def test_a_symbol_printed_in_front_of_an_asset_name_is_looked_up_and_the_row_says_why_it_was_not_taken(
+    chain: Chain,
+) -> None:
+    """docs/sources/senate.md 6.3: four Senate stock rows print the symbol in front of the name and
+    leave the ticker column empty; the Senate source offers it as ``ticker_in_name``. The bot takes
+    it as the ticker only when the reference data confirms it under a registered name that agrees
+    with the rest of the name. This test's reference data answers with industry codes only
+    (SIC_TEST_INPUTS), so no symbol is confirmed, and every such row says why."""
+    why = {
+        row["details"]["source_details"]["ticker_in_name"]: (row["kill_reason"], row["details"]["ticker_why"])
+        for row in chain.second["transactions"]
+        if "ticker_in_name" in (row["details"].get("source_details") or {})
+    }
+    start = "the asset name begins with {0}, which the reference data does not confirm as a ticker: "
+    assert why == {
+        "ORCL": (NO_TICKER, start.format("ORCL") + "not looked up: the row is not kept, so no reference "
+                 "request was spent on it"),  # below the minimum
+        "GOOGL": (NO_TICKER, start.format("GOOGL") + BUDGET_WHY),
+        "AAPL": (NO_TICKER, start.format("AAPL") + "its answer for AAPL names no registrant (no CIK, no "
+                 "registered name)"),
+        "EA": (NO_TICKER, start.format("EA") + BUDGET_WHY),
+    }
+
+
+def test_the_rows_of_an_amendment_whose_original_is_not_on_file_are_never_alerted(chain: Chain) -> None:
+    """ptr_amendment_2 amends a report the look-back window does not reach (docs/sources/senate.md:
+    most Senate amendments do): its rows cannot be compared with the original, so they are kept as
+    history whatever the clock says."""
+    report = BY_NAME["ptr_amendment_2"]
+    assert report.amendment > 0
+    kept = [row for row in stored_rows(chain)[filing_of(chain, report)["id"]] if row["disposition"] == KEPT]
+    assert kept and {row["details"]["history_why"] for row in kept} == {
+        "a row of an amendment that matches no kept row on file: whether it is a new trade cannot be "
+        "told, so it is kept as history and never alerted"
+    }
+    keys = {f"{SRC_SENATE}:{report.report_id}:{row['details']['row']}" for row in kept}
+    signals = [signal for signal in chain.second["signals"] if signal["key"] in keys]
+    assert len(signals) == len(kept) and {signal["is_backfill"] for signal in signals} == {1}
 
 
 # --- briefs --------------------------------------------------------------------------------------------
@@ -1161,7 +1209,7 @@ def expected_lines(signal: dict[str, Any], report: GoldenReport, golden: GoldenR
     ]
 
 
-def test_the_briefs_show_only_values_from_the_source_documents(chain: Chain):
+def test_the_briefs_show_only_values_from_the_source_documents(chain: Chain) -> None:
     briefs: dict[str, list[str]] = {}
     clipped: set[tuple[str, int]] = set()
     for signal in chain.second["signals"]:
@@ -1221,18 +1269,22 @@ def test_the_briefs_show_only_values_from_the_source_documents(chain: Chain):
 
 
 # --- twice -------------------------------------------------------------------------------------------------
-def test_a_second_process_over_the_same_answers_changes_nothing_and_asks_only_for_the_listings(chain: Chain):
+def test_a_second_process_over_the_same_answers_changes_nothing_and_asks_only_for_the_listings(
+    chain: Chain,
+) -> None:
     assert chain.second == chain.first
+    # The House client keeps when it last asked for the index in the store and asks again only
+    # when that answer is 12 hours old (sources/house.py, HouseClerk.discover), so a new process
+    # 40 minutes on asks for the search alone.
     assert [call.label for call in chain.sites.calls if call.phase == "pass 3"] == [
         "house search 2026",
-        "house index 2026 (304)",
         "senate search",
     ]
-    assert chain.radar["pass 3"].requests == 3
+    assert chain.radar["pass 3"].requests == 2
 
 
 # --- requests ---------------------------------------------------------------------------------------------
-def test_the_requests_are_the_listings_documents_and_roster_and_carry_no_name(chain: Chain):
+def test_the_requests_are_the_listings_documents_and_roster_and_carry_no_name(chain: Chain) -> None:
     sites = chain.sites
     assert sites.unexpected == []
     first = Counter(" ".join(call.label.split(" ")[:2]) for call in sites.calls if call.phase == "pass 1")

@@ -21,7 +21,8 @@ Public surface
 * :func:`confirm_fills` - ``rpc_url`` + ``receipts`` + ``confirm``. Never raises for a network or
   RPC failure: confirmation is a check, not a dependency.
 * :class:`RpcError` - every failure above. Its message names the method and the host, never the
-  address: a custom ``POLYGON_RPC_URL`` usually carries an API key.
+  address: a custom ``POLYGON_RPC_URL`` usually carries an API key, so the text a custom endpoint
+  sends back (an error message, a malformed answer) is never quoted, only its JSON-RPC error code.
 
 Verified, and by what
 ---------------------
@@ -288,7 +289,8 @@ async def rpc(http: Http, url: str, calls: Sequence[tuple[str, Sequence[Any]]]) 
 
     Answers are matched by ``id``, whatever order the node uses (the public node kept request
     order on 2026-12-13, spec 8.1). Raises :class:`RpcError` - with the method, the host and, for a
-    JSON-RPC error object, its code and message - for an error object, an HTTP failure, a refusal
+    JSON-RPC error object, its code (and its message from the keyless default endpoint only: a
+    custom endpoint may echo its key) - for an error object, an HTTP failure, a refusal
     or cool-down (:class:`~insiderdesk.http.HostBlocked`), a body that is not JSON, or an answer
     that does not fit the request. The address itself never appears: an address other than
     :data:`DEFAULT_RPC_URL` is registered with :func:`~insiderdesk.http.hide_urls_of`, so the shared
@@ -299,7 +301,8 @@ async def rpc(http: Http, url: str, calls: Sequence[tuple[str, Sequence[Any]]]) 
         return []
     if len(calls) > MAX_BATCH:
         raise ValueError(f"at most {MAX_BATCH} calls per JSON-RPC batch, got {len(calls)}")
-    if url != DEFAULT_RPC_URL:
+    quote = url == DEFAULT_RPC_URL  # the node's own text is quoted from the keyless default only
+    if not quote:
         hide_urls_of(url)
     methods = [method for method, _ in calls]
     label, host = _label(methods), host_of(url) or "the RPC host"
@@ -328,16 +331,15 @@ async def rpc(http: Http, url: str, calls: Sequence[tuple[str, Sequence[Any]]]) 
     except ValueError:
         raise RpcError(f"{label} to {host}: the answer is not JSON", method=label) from None
     if isinstance(answer, dict) and isinstance(answer.get("error"), dict):
-        raise _error_object(label, host, answer["error"])
+        raise _error_object(label, host, answer["error"], quote=quote)
     if not isinstance(answer, list):
         raise RpcError(f"{label} to {host}: the answer is not a JSON-RPC batch response", method=label)
     by_id: dict[int, dict[str, Any]] = {}
     for item in answer:
         number = item.get("id") if isinstance(item, dict) else None
         if not isinstance(number, int) or isinstance(number, bool) or number in by_id:
-            raise RpcError(
-                f"{label} to {host}: the answer does not fit the request (item {_show(item)})", method=label
-            )
+            which = f"item {_show(item)}" if quote else "an item without a usable id"
+            raise RpcError(f"{label} to {host}: the answer does not fit the request ({which})", method=label)
         by_id[number] = item
     if sorted(by_id) != list(range(1, len(calls) + 1)):
         raise RpcError(
@@ -350,17 +352,31 @@ async def rpc(http: Http, url: str, calls: Sequence[tuple[str, Sequence[Any]]]) 
         item = by_id[number]
         if "error" in item:
             error = item["error"]
-            raise _error_object(method, host, error if isinstance(error, dict) else {"message": error})
+            raise _error_object(
+                method, host, error if isinstance(error, dict) else {"message": error}, quote=quote
+            )
         if "result" not in item:
             raise RpcError(f"{method} to {host}: an answer has neither a result nor an error", method=method)
         results.append(item["result"])
     return results
 
 
-def _error_object(method: str, host: str, error: Mapping[str, Any]) -> RpcError:
+def _error_object(method: str, host: str, error: Mapping[str, Any], *, quote: bool) -> RpcError:
+    """The error for a JSON-RPC error object: its code when it is a number, and, when ``quote``, the
+    node's message (at most 200 characters; :class:`RpcError` reduces URLs and remembered secrets in
+    it). The caller quotes only the keyless default endpoint: a custom endpoint may echo its key, and
+    the HTTP layer does not remember every piece of an address (a key given as the user name, or one
+    shorter than 12 characters: review finding F3), so its text is left out."""
     code = error.get("code")
     number = code if isinstance(code, int) and not isinstance(code, bool) else None
-    message = str(error.get("message", ""))[:200]  # RpcError reduces URLs and secrets in it
+    if not quote:
+        shown = number if number is not None else "without a numeric code"
+        return RpcError(
+            f"{method} to {host}: JSON-RPC error {shown} (the message of a custom endpoint is not shown)",
+            method=method,
+            code=number,
+        )
+    message = str(error.get("message", ""))[:200]
     shown = number if number is not None else _show(code)
     return RpcError(f"{method} to {host}: JSON-RPC error {shown}: {message}", method=method, code=number)
 

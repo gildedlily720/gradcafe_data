@@ -310,7 +310,9 @@ def test_people_companies_wallets_and_filings_are_invented(sample):
         accession[:10]
         for accession in column(sample, "SELECT ext_id FROM filings WHERE source = ?", SRC_FORM4)
     ]
-    assert ciks and all(re.fullmatch(r"0000999\d{3}", cik) for cik in ciks), "CIKs stay in 0000999xxx"
+    # EDGAR numbers filers in sequence and has passed 2,000,000; the sample stays far above that.
+    assert ciks and all(re.fullmatch(r"000999\d{4}", cik) for cik in ciks), "CIKs stay in 000999xxxx"
+    assert all(int(cik) > 9_990_000 for cik in ciks)
     addresses = column(sample, "SELECT address FROM whales UNION SELECT address FROM whale_trades")
     assert addresses and all(re.fullmatch(r"0x([0-9a-f]{2})\1{19}", a) for a in addresses)
     members = [
@@ -446,13 +448,13 @@ def test_the_desk_has_been_open_for_about_thirty_hours(sample):
     )
 
 
-def test_fifty_tracked_wallets_with_rank_name_profit_and_volume(sample):
+def test_fifty_tracked_wallets_with_rank_profit_and_volume_and_no_name(sample):
     wallets = rows(sample, "SELECT * FROM whales ORDER BY rank")
     assert len(wallets) == demo.TRACKED_WALLETS == 50
     assert len({w["rank"] for w in wallets}) == 50 and all(
         w["pnl"] > 0 and w["volume"] > w["pnl"] for w in wallets
     )
-    assert sum(1 for w in wallets if w["name"]) >= 40
+    assert all(w["name"] is None for w in wallets), "WHALE TRACKER never stores a profile name"
     assert sorted(w["details"]["list_rank"] for w in wallets) == list(range(1, 51))
 
 

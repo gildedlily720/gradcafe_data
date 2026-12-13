@@ -12,8 +12,9 @@ Public surface
 --------------
 * ``SOURCE = "polymarket"``; :class:`PolymarketError` - a response that is not what the spec
   describes. Nothing is guessed around it.
-* Leaderboard: :class:`BoardRow` ``(rank, address, pnl, volume)``;
-  ``async leaderboard_page(http, *, period, limit, cursor=None, sort_by="PNL") -> (rows, next_cursor)``;
+* Leaderboard: :class:`BoardRow` ``(rank, address, pnl, volume)``, :class:`BoardUnreadable`,
+  :class:`BoardPage`; ``async leaderboard_page(http, *, period, limit, cursor=None, sort_by="PNL")
+  -> BoardPage`` (rows, next cursor, unreadable rows);
   ``async leaderboard(http, *, period, depth, sort_by="PNL") -> list[BoardRow]``.
 * Wallet fills: :class:`Fill`, :class:`Unreadable`, :class:`WalletFills`;
   ``async wallet_fills(http, wallet, *, start, limit=500) -> WalletFills``; the pure helpers
@@ -31,9 +32,10 @@ Public surface
   ``async status(http) -> dict``, ``describe_error(exc) -> str``.
 
 Departures from the proposed surface, and why
-* ``wallet_fills`` returns :class:`WalletFills`, not a bare list: a row the parser does not
-  understand must be reported and counted, never raised and never guessed (the service changes
-  on 2026-12-14), so the result carries the unreadable rows next to the fills.
+* ``wallet_fills`` returns :class:`WalletFills`, not a bare list, and ``leaderboard_page`` a
+  :class:`BoardPage`, not ``(rows, next_cursor)``: a row the parser does not understand must be
+  reported and counted, never raised and never guessed (the service changes on 2026-12-14), so
+  the result carries the unreadable rows next to the rows read.
 * ``leaderboard`` and ``tokens`` take an optional ``sort_by`` / ``store``; :func:`read_fills`,
   :func:`resolutions`, :func:`parse_market` and :func:`describe_error` are extra, so that the bot
   and the tests can use the same parsers without a request.
@@ -86,10 +88,13 @@ Judgements (not measured)
   the served text.
 * :func:`recurring_seconds_of` decodes ``<n>m`` and ``<n>h`` codes beyond the three verified ones
   as minutes and hours.
-* Polymarket cookies (Cloudflare sets ``__cf_bm``) are dropped from the shared cookie jar before
-  every request, so that no cookie is sent back (the recon never sent one either, spec 11.4).
-  Best effort: :class:`~insiderdesk.http.Http` paces a request after the jar was cleared, and a
-  cookie that a concurrent response sets during that pause would still be sent.
+* ``Market.recurring_seconds`` (what rule E of the bot reads) is set only when the market's own
+  window, ``endDate - eventStartTime``, equals its series period: exact for the three short-term
+  markets measured live, false for every league market of the fixtures, whose series are served
+  ``daily`` (the spec has no section on series; see :class:`Market`).
+* No Polymarket cookie is ever sent back (Cloudflare sets ``__cf_bm``; the recon never sent one
+  either, spec 11.4): the shared :class:`~insiderdesk.http.Http` never stores a cookie for the
+  polymarket.com domains, and this module also clears any from the jar before each request.
 
 Privacy: rows and boards carry public profile fields. They are never read, stored or logged; no
 dataclass here has a field for them, and error messages name fields and positions, never values.
@@ -109,7 +114,7 @@ from typing import Any
 from urllib.parse import quote
 
 from ..config import WHALE_PERIODS
-from ..http import Http, HTTPError, Response
+from ..http import HostBlocked, Http, HTTPError, Response
 from ..store import Store
 from ..timeutil import iso
 
@@ -246,8 +251,8 @@ def _utc_from_epoch(seconds: int) -> str | None:
         return None
 
 
-def _utc_text(value: Any) -> str | None:
-    """A served date-time -> ``YYYY-MM-DDTHH:MM:SSZ``; ``None`` when absent or not a served shape.
+def _utc_moment(value: Any) -> datetime | None:
+    """A served date-time as an aware UTC ``datetime``; ``None`` when absent or not a served shape.
 
     Shapes seen on 2026-12-13 (spec 10.4): ``2026-12-13T09:50:00Z``, fractions of 3, 5 or 6 digits
     (``2026-07-30T00:37:27.93058Z``, which Python 3.10's ``fromisoformat`` cannot read), and
@@ -270,7 +275,14 @@ def _utc_text(value: Any) -> str | None:
         digits = offset[1:].replace(":", "")
         shift = timedelta(hours=int(digits[:2]), minutes=int(digits[2:4] or 0))
         moment = moment - shift if offset[0] == "+" else moment + shift
-    return iso(moment)
+    return moment
+
+
+def _utc_text(value: Any) -> str | None:
+    """A served date-time -> ``YYYY-MM-DDTHH:MM:SSZ`` (shapes: :func:`_utc_moment`); ``None`` when
+    absent or not a served shape."""
+    moment = _utc_moment(value)
+    return iso(moment) if moment is not None else None
 
 
 def _token_int(token_id: Any) -> int | None:
@@ -399,31 +411,56 @@ class BoardRow:
     volume: Decimal
 
 
-def _board_row(row: Any, position: int, route: str) -> BoardRow:
+@dataclass(frozen=True)
+class BoardUnreadable:
+    """A leaderboard row the parser does not understand: its position in the page (0-based) and the
+    reason, one of ``not_an_object``, ``bad_rank`` (no positive integer ``rank``), ``bad_address``
+    (``user_id`` is not a wallet address) and ``bad_numbers`` (``pnl`` not a number, or ``volume``
+    not a non-negative number). No value of the row is kept: rows carry profile fields."""
+
+    position: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class BoardPage:
+    """One leaderboard page: the rows read, in served order, the cursor of the next page (``None``
+    on the last) and the rows that could not be read, reported instead of raised or guessed (the
+    service changes on 2026-12-14). Ranks are served per row, so a row left out shifts no other."""
+
+    rows: tuple[BoardRow, ...]
+    next_cursor: str | None
+    unreadable: tuple[BoardUnreadable, ...]
+
+
+def _board_row(row: Any, position: int) -> BoardRow | BoardUnreadable:
+    """One served row -> :class:`BoardRow`, or :class:`BoardUnreadable` naming why it is not read."""
     if not isinstance(row, dict):
-        raise PolymarketError(f"{route}: row {position} is not an object")
+        return BoardUnreadable(position, "not_an_object")
     rank, address = _int(row.get("rank")), row.get("user_id")
     pnl, volume = _decimal(row.get("pnl")), _decimal(row.get("volume"))
     if rank is None or rank < 1:
-        raise PolymarketError(f"{route}: row {position} has no positive integer 'rank'")
+        return BoardUnreadable(position, "bad_rank")
     if not isinstance(address, str) or not _WALLET.fullmatch(address):
-        raise PolymarketError(f"{route}: row {position} has no wallet address in 'user_id'")
+        return BoardUnreadable(position, "bad_address")
     if pnl is None or volume is None or volume < 0:
-        raise PolymarketError(f"{route}: row {position} has no numeric 'pnl' and non-negative 'volume'")
+        return BoardUnreadable(position, "bad_numbers")
     return BoardRow(rank=rank, address=address.lower(), pnl=pnl, volume=volume)
 
 
 async def leaderboard_page(
     http: Http, *, period: str, limit: int, cursor: str | None = None, sort_by: str = "PNL"
-) -> tuple[list[BoardRow], str | None]:
-    """One page of ``GET /v2/leaderboard`` (spec 3.1) -> ``(rows, next_cursor)``.
+) -> BoardPage:
+    """One page of ``GET /v2/leaderboard`` (spec 3.1) -> :class:`BoardPage`.
 
     Without a cursor the request is ``time_period=<period>&sort_by=<sort_by>&limit=<limit>``
     (category ``overall``, the default). With a cursor only ``cursor`` is sent: it stores the
     whole board selection, and restating a different board next to it is a 400 (spec 3.1), so
     ``period``, ``limit`` and ``sort_by`` are not sent then. ``next_cursor`` is ``None`` on the last
     page. An empty first page is a :class:`PolymarketError`: the board ranks millions of wallets,
-    and the API answers 200 with an empty page for selections it does not know (spec 2.2).
+    and the API answers 200 with an empty page for selections it does not know (spec 2.2). A row
+    the parser does not understand is reported in ``unreadable``, never raised: no fixture holds
+    one, the shapes read are those of the captures of 2026-12-13.
     """
     if period not in WHALE_PERIODS:
         raise ValueError(f"period must be one of {', '.join(WHALE_PERIODS)}")
@@ -439,7 +476,12 @@ async def leaderboard_page(
     data, next_cursor = _page(_decode(await _get(http, DATA_API + "/leaderboard", params), route), route)
     if not data and not cursor:
         raise PolymarketError(f"{route}: empty first page for time_period={period} sort_by={sort_by}")
-    return [_board_row(row, i, route) for i, row in enumerate(data)], next_cursor
+    read = [_board_row(row, i) for i, row in enumerate(data)]
+    return BoardPage(
+        rows=tuple(item for item in read if isinstance(item, BoardRow)),
+        next_cursor=next_cursor,
+        unreadable=tuple(item for item in read if isinstance(item, BoardUnreadable)),
+    )
 
 
 async def leaderboard(http: Http, *, period: str, depth: int, sort_by: str = "PNL") -> list[BoardRow]:
@@ -449,7 +491,9 @@ async def leaderboard(http: Http, *, period: str, depth: int, sort_by: str = "PN
     rows or the end of the board. Spec 3.2: boards are offset walks that "can skip or repeat rows"
     across an hourly republication, so a wallet that a later page repeats is kept once, at its
     first (better) rank. ``depth`` counts rows, not ranks. A cursor served twice, or an empty page
-    that says ``has_more``, is a :class:`PolymarketError` instead of a loop.
+    that says ``has_more``, is a :class:`PolymarketError` instead of a loop. Rows the parser does not
+    understand are left out and their number is logged (as :func:`tokens` does); a caller that must
+    report them reads :func:`leaderboard_page`.
     """
     if not isinstance(depth, int) or isinstance(depth, bool) or depth < 1:
         raise ValueError("depth must be a positive integer")
@@ -457,20 +501,27 @@ async def leaderboard(http: Http, *, period: str, depth: int, sort_by: str = "PN
     seen: set[str] = set()
     cursors: set[str] = set()
     cursor: str | None = None
-    for _ in range(MAX_PAGES):
-        page, cursor = await leaderboard_page(
-            http, period=period, limit=min(depth, MAX_LIMIT), cursor=cursor, sort_by=sort_by
-        )
-        for row in page:
-            if row.address not in seen:
-                seen.add(row.address)
-                rows.append(row)
-        if len(rows) >= depth or cursor is None:
-            return rows[:depth]
-        if not page or cursor in cursors:
-            raise PolymarketError("data-api /v2/leaderboard: the cursor walk does not end")
-        cursors.add(cursor)
-    raise PolymarketError(f"data-api /v2/leaderboard: no end after {MAX_PAGES} pages")
+    unreadable = 0
+    try:
+        for _ in range(MAX_PAGES):
+            page = await leaderboard_page(
+                http, period=period, limit=min(depth, MAX_LIMIT), cursor=cursor, sort_by=sort_by
+            )
+            cursor = page.next_cursor
+            unreadable += len(page.unreadable)
+            for row in page.rows:
+                if row.address not in seen:
+                    seen.add(row.address)
+                    rows.append(row)
+            if len(rows) >= depth or cursor is None:
+                return rows[:depth]
+            if not (page.rows or page.unreadable) or cursor in cursors:
+                raise PolymarketError("data-api /v2/leaderboard: the cursor walk does not end")
+            cursors.add(cursor)
+        raise PolymarketError(f"data-api /v2/leaderboard: no end after {MAX_PAGES} pages")
+    finally:
+        if unreadable:
+            log.warning("data-api /v2/leaderboard: %d unreadable leaderboard row(s) left out", unreadable)
 
 
 # --- wallet fills ------------------------------------------------------------------------------------
@@ -795,6 +846,49 @@ async def wallet_fills(http: Http, wallet: str, *, start: int, limit: int = 500)
     )
 
 
+@dataclass(frozen=True)
+class NewestTrade:
+    """The answer to a newest-trade probe (spec 3.4).
+
+    ``traded_at`` is the block time of the wallet's newest TRADE row; ``None`` with ``failed`` empty
+    means the wallet has no TRADE row at all; ``failed`` names why an answer could not be used.
+    """
+
+    traded_at: str | None = None
+    failed: str | None = None
+
+
+async def newest_trade(http: Http, wallet: str) -> NewestTrade:
+    """The newest TRADE row of ``wallet``: ``GET /v2/activity?user=<wallet>&type=TRADE
+    &sort_direction=DESC&limit=1`` (spec 3.4), one request.
+
+    Never raises for an answer it cannot read (``failed`` says why); raises
+    :class:`~insiderdesk.http.HostBlocked` on a refusal or cool-down and ``ValueError`` for an
+    address that is not a wallet.
+    """
+    params = {"user": _wallet(wallet), "type": "TRADE", "sort_direction": "DESC", "limit": "1"}
+    try:
+        response = await _get(http, DATA_API + "/activity", params)
+    except HostBlocked:
+        raise
+    except HTTPError as exc:
+        return NewestTrade(failed=describe_error(exc))
+    try:
+        body = json.loads(response.content, parse_float=_Served)
+    except ValueError:
+        return NewestTrade(failed="the answer is not JSON")
+    rows = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        return NewestTrade(failed="the answer has no 'data' array")
+    if not rows:
+        return NewestTrade()
+    fills, unreadable = read_fills(rows[:1], typed=True)
+    if not fills:
+        reason = unreadable[0].reason if unreadable else "unreadable"
+        return NewestTrade(failed=f"the newest row could not be read ({reason})")
+    return NewestTrade(traded_at=fills[0].traded_at)
+
+
 # --- token lookup ------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class TokenInfo:
@@ -982,7 +1076,16 @@ class Market:
       ``eventStartTime``, or ``gameStartTime`` when that is absent (spec 7.2: two formats of the
       same instant).
     * ``series_slug``, ``recurrence`` come from the market's single event (``seriesSlug`` and the
-      ``recurrence`` of its series); ``recurring_seconds`` = :func:`recurring_seconds_of`.
+      ``recurrence`` of its series), as served. ``recurring_seconds`` is the period with which the
+      market itself recurs, and is known only when the market's own window says so: the series
+      period (:func:`recurring_seconds_of`) when ``endDate - event_start`` is exactly that long,
+      else ``None``. A series' recurrence is its posting cadence, not proof that its markets recur:
+      league series are served ``daily`` while each of their markets is one match (fixtures:
+      ``counter-strike`` with a 21,600 s match window, ``la-liga-2025`` and
+      ``primera-divisin-argentina`` with 0 s, ``endDate`` being the kick-off). The three short-term
+      crypto markets measured live on 2026-12-13 have windows of exactly 300, 900 and 3,600 s, their
+      series periods; that test is the judgement, re-measure it after 2026-12-14. A daily market
+      whose window is shorter than a day (Munich weather: 46,800 s) is not known to recur either.
     """
 
     condition_id: str
@@ -1022,8 +1125,9 @@ def recurring_seconds_of(recurrence: str | None) -> int | None:
     the same request: ``"daily"`` (Munich weather), ``"weekly"`` (BTC multi strikes, Elon tweets),
     ``"monthly"`` (best AI company); in the fixtures ``"daily"`` (three football and esports
     leagues) and ``"monthly"`` (FOMC). The first 50 series of ``GET /series`` held ``daily``,
-    ``weekly``, ``monthly``, ``annual`` and no recurrence at all. So ``recurrence`` alone does not
-    mean "intraday": the bot compares the period with its window.
+    ``weekly``, ``monthly``, ``annual`` and no recurrence at all. So a series period alone does not
+    say that a market recurs: :func:`parse_market` keeps it as ``Market.recurring_seconds`` only
+    when the market's own window is exactly that long (see :class:`Market`).
 
     Decoded: ``5m``, ``15m``, ``hourly``, ``daily`` (86,400), ``weekly`` (604,800); any other
     ``<n>m`` / ``<n>h`` as n minutes / hours (judgement: the grammar of ``5m`` and ``15m``). ``monthly``
@@ -1060,6 +1164,15 @@ def _series(event: Mapping[str, Any] | None) -> tuple[str | None, str | None]:
     return slug, recurrence
 
 
+def _own_period(recurrence: str | None, start: datetime | None, end: datetime | None) -> int | None:
+    """The period with which a market itself recurs: its series period when the market's own window
+    ``[start, end]`` is exactly that long, else ``None`` (the rule and its evidence: :class:`Market`)."""
+    period = recurring_seconds_of(recurrence)
+    if period is None or start is None or end is None:
+        return None
+    return period if int((end - start).total_seconds()) == period else None
+
+
 def parse_market(obj: Any) -> Market:
     """One Gamma market object -> :class:`Market`; pure. Raises :class:`PolymarketError` without a
     well-formed ``conditionId``. ``events`` is present on ``/markets/keyset`` and ``/markets/slug``
@@ -1075,12 +1188,14 @@ def parse_market(obj: Any) -> Market:
     if status is None:
         status = obj.get("umaResolutionStatus")
     gamma_id = obj.get("id")
+    start = _utc_moment(obj.get("eventStartTime")) or _utc_moment(obj.get("gameStartTime"))
+    end = _utc_moment(obj.get("endDate"))
     return Market(
         condition_id=condition.lower(),
         question=_opt_text(obj.get("question")) or "",
         market_slug=_opt_text(obj.get("slug")) or "",
         event_slug=(_opt_text(event.get("slug")) or "") if event is not None else "",
-        end_date=_utc_text(obj.get("endDate")),
+        end_date=iso(end) if end is not None else None,
         closed=_flag(obj.get("closed")),
         accepting_orders=_flag(obj.get("acceptingOrders")),
         liquidity=_decimal(obj.get("liquidity")),
@@ -1089,12 +1204,12 @@ def parse_market(obj: Any) -> Market:
         version=_opt_text(obj.get("version")),
         start_date=_utc_text(obj.get("startDate")),
         created_at=_utc_text(obj.get("createdAt")),
-        event_start=_utc_text(obj.get("eventStartTime")) or _utc_text(obj.get("gameStartTime")),
+        event_start=iso(start) if start is not None else None,
         closed_time=_utc_text(obj.get("closedTime")),
         resolution_status=_opt_text(status),
         series_slug=series_slug,
         recurrence=recurrence,
-        recurring_seconds=recurring_seconds_of(recurrence),
+        recurring_seconds=_own_period(recurrence, start, end),
         gamma_id=str(gamma_id) if isinstance(gamma_id, str) or _int(gamma_id) is not None else None,
     )
 

@@ -211,7 +211,8 @@ class Service:
 
     A poll answers the TRADE rows of ``trades[wallet]`` at or after ``start``, oldest first;
     ``pages`` replaces that answer with a raw page. The activity probe (``sort_direction=DESC``)
-    answers ``probe[wallet]`` when set, else the wallet's newest TRADE row. Gamma answers ``markets``
+    answers ``probe_status[wallet]`` when set, else ``probe[wallet]`` when set, else the wallet's
+    newest TRADE row. Gamma answers ``markets``
     (every raw capture by default); the CLOB answers ``books`` or the documented 404; the node
     answers ``receipts`` (``None`` for a transaction it does not know)."""
 
@@ -222,6 +223,7 @@ class Service:
         self.trades: dict[str, list[dict[str, Any]]] = {}
         self.pages: dict[str, str] = {}
         self.probe: dict[str, str] = {}
+        self.probe_status: dict[str, int] = {}
         self.poll_status: dict[str, int] = {}
         self.token_rows: list[dict[str, Any]] = []
         self.markets = raw_markets()
@@ -260,6 +262,8 @@ class Service:
         if params.get("sort_direction") == "DESC":
             self.count["probe"] += 1
             self.probes.append(wallet)
+            if self.probe_status.get(wallet, 200) != 200:
+                return httpx.Response(self.probe_status[wallet], text="not now")
             if wallet in self.probe:
                 return httpx.Response(200, text=self.probe[wallet])
             rows = sorted(self._typed(wallet, params), key=lambda row: row["timestamp"], reverse=True)
@@ -588,6 +592,60 @@ def test_a_build_cut_short_by_its_probe_budget_is_continued_at_the_next_run(sett
     assert service.count["board"] == 2
 
 
+def test_a_refresh_out_of_probe_budget_keeps_its_partial_list_until_the_next_refresh(
+    settings, store, service
+):
+    """Hand-built: a first build of five wallets (WHALE_TOP_N 150: the board runs out); an hour later
+    the board holds 200 active wallets never probed. The refresh asks 60 probes and keeps a partial
+    list; the runs that follow within the hour fetch no board and send no probe; the next hourly
+    refresh asks 60 more (rule A: at most 60 probes per refresh after the first build)."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_top_n = 150
+    first = [addr(1000 + n) for n in range(5)]
+    service.board = board_of(*first)
+    service.add(*(fill(w, T0S - 2 * DAY) for w in first))
+    desk = Desk(settings, store, service)
+    desk.run()
+    newcomers = [addr(2000 + n) for n in range(200)]
+    service.board = board_of(*newcomers)
+    service.add(*(fill(w, T0S - 2 * DAY) for w in newcomers))
+    stats = desk.run(after=3600)
+    build = store.kv_get(KV_BUILD)
+    assert (service.count["board"], service.count["probe"]) == (2, 5 + 60)
+    assert (build["tracked"], build["complete"], build["skipped"]["not_probed"]) == (60, False, 140)
+    assert "incomplete (probe budget reached): continued at the next refresh" in stats.note
+    desk.run(after=60)
+    desk.run(after=60)
+    assert (service.count["board"], service.count["probe"]) == (2, 65)
+    assert len(store.tracked_whales()) == 60
+    desk.run(after=3600 - 120)  # an hour after the last refresh
+    desk.close()
+    assert (service.count["board"], service.count["probe"]) == (3, 125)
+    assert store.kv_get(KV_BUILD)["tracked"] == 120
+
+
+def test_a_refusal_during_the_probes_keeps_the_answers_already_received(settings, store, service):
+    """Hand-built: ten active wallets; the seventh probe of the first build answers 429 (a refusal:
+    the round stops). The six answers received are kept, so the bot restarted after the cool-down
+    probes only the four wallets still unanswered."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_top_n = 10
+    wallets = [addr(100 + n) for n in range(10)]
+    service.board = board_of(*wallets)
+    service.add(*(fill(w, T0S - 2 * DAY) for w in wallets))
+    service.probe_status[wallets[6]] = 429
+    desk = Desk(settings, store, service)
+    first = desk.run()
+    assert "refused a request" in first.note and store.tracked_whales() == []
+    assert sorted(store.kv_get("whales:probes")) == sorted(wallets[:6])
+    del service.probe_status[wallets[6]]
+    desk.restart()
+    desk.run(after=130)
+    desk.close()
+    assert service.probes == wallets[:7] + wallets[6:]  # nobody answered is asked twice
+    assert [w["address"] for w in store.tracked_whales()] == wallets
+
+
 def test_a_change_of_a_list_setting_rebuilds_the_list_at_once(desk):
     """Hand-built board of three wallets."""
     started(desk)
@@ -630,6 +688,39 @@ def test_a_refused_leaderboard_stops_the_run_before_polling(desk):
     assert [w["address"] for w in desk.store.tracked_whales()] == [A, B, C]
 
 
+def test_a_board_row_the_parser_cannot_read_is_counted_and_the_list_is_built_from_the_others(
+    settings, store, service
+):
+    """Raw fixture: the all-time profit board with its rank-3 row's pnl changed by hand to null. The
+    row is reported and counted, never raised; the list is built from the other rows, whose served
+    ranks do not move."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_active_days = 0
+    body = load("dataapi_leaderboard_all_pnl_top50.json")
+    assert body["data"][2]["rank"] == 3
+    body["data"][2]["pnl"] = None
+    service.board_text = dumps(body)
+    board = board_rows("dataapi_leaderboard_all_pnl_top50.json")
+    below = {row.rank for row in board if row.pnl / row.volume < Decimal("0.02")}
+    desk = Desk(settings, store, service)
+    stats = desk.run()
+    desk.close()
+    build = store.kv_get(KV_BUILD)
+    assert (build["board_rows"], build["board_unreadable"], build["rows_scanned"]) == (50, 1, 49)
+    assert [w["rank"] for w in store.tracked_whales()] == [r.rank for r in board if r.rank not in below | {3}]
+    assert stats.unparsed == 1 and stats.errors == 0 and "1 unreadable board row left out" in stats.note
+
+
+def test_a_board_without_one_readable_row_keeps_the_previous_list(desk):
+    """Hand-built: at the hourly refresh every board row has a null pnl."""
+    started(desk)
+    desk.service.board_text = page([dict(row, pnl=None) for row in board_of(D, E)]).text
+    stats = desk.run(after=3600)
+    assert stats.errors == 1 and "leaderboard not readable (2 of 2 rows unreadable)" in stats.note
+    assert "the previous list is kept" in stats.note
+    assert [w["address"] for w in desk.store.tracked_whales()] == [A, B, C]
+
+
 def test_profile_fields_are_never_stored(desk):
     """Hand-built: board rows and fills whose profile fields all hold a marker value."""
     profile = dict.fromkeys(("name", "pseudonym", "bio", "profile_image", "profile_image_optimized"), MARKER)
@@ -652,7 +743,7 @@ def test_a_cold_poll_stores_history_and_a_warm_poll_stores_live_rows(desk):
     first = desk.run()
     assert desk.service.polls == [(w, T0S - 900) for w in (A, B, C)]  # cold: one window back
     assert [row["is_backfill"] for row in desk.rows()] == [1, 1] and first.scanned == 0
-    assert "2 new fills (0 live, 2 history)" in first.note
+    assert "2 new fills (0 live, 2 history)" in first.note and "polled cold" not in first.note
 
     desk.service.add(fill(A, T0S + 40))
     second = desk.run(after=60)
@@ -665,6 +756,7 @@ def test_a_cold_poll_stores_history_and_a_warm_poll_stores_live_rows(desk):
     third = desk.run(after=1060)  # the last poll is older than the window: cold again
     assert desk.service.polls[-1] == (C, desk.ts - 900)
     assert desk.rows(address=C)[0]["is_backfill"] == 1 and third.scanned == 0
+    assert "3 polled cold: last polled more than the 900 s window ago" in third.note
 
 
 def test_a_999_row_is_resolved_by_the_token_lookup_or_deferred_never_stored_as_999(desk):
@@ -700,6 +792,32 @@ def test_a_999_row_is_resolved_by_the_token_lookup_or_deferred_never_stored_as_9
     assert [(row["address"], row["outcome_index"]) for row in desk.rows()] == [(A, 1), (B, 0)]
     assert desk.rows(address=B)[0]["is_backfill"] == 0 and again.scanned == 1
     assert desk.store.scalar("SELECT COUNT(*) FROM whale_trades WHERE outcome_index = 999") == 0
+
+
+def test_a_row_deferred_by_a_cold_poll_stays_history_when_a_warm_poll_stores_it(desk):
+    """Hand-built (review finding R8): A and B bought before the desk's first poll, and C five seconds
+    before it, served with 999 for a CTF token the lookup does not know yet. Rule B: every row of a
+    cold poll is history, also when the next poll is the one that can store it."""
+    tokens = load("dataapi_tokens_for_ctf_rows_with_outcome_index_999.json")["data"]
+    unknown = "123456789012345678901234567890"
+    late = fill(C, T0S - 5, token=unknown, index=999, outcome="", event_slug="")
+    desk.service.add(fill(A, T0S - 300), fill(B, T0S - 200), late)
+    first = desk.run()  # cold
+    assert [(row["address"], row["is_backfill"]) for row in desk.rows()] == [(A, 1), (B, 1)]
+    assert "1 waiting for their outcome index" in first.note
+    record = desk.store.kv_get(KV_POLLS)[C]
+    assert record["resume_from"] == late["timestamp"] and len(record["cold_rows"]) == 1
+    assert record["cold_rows"][0].startswith(late["transaction_hash"])
+
+    desk.service.token_rows.append(
+        dict(tokens[0], token_id=unknown, condition_id=OPEN, outcome_index=0, opposite_token_id=None)
+    )
+    second = desk.run(after=60)  # warm: C's row is read again and its outcome is known now
+    assert [(row["address"], row["is_backfill"]) for row in desk.rows()] == [(A, 1), (B, 1), (C, 1)]
+    assert second.scanned == 0 and "1 new fill (0 live, 1 history)" in second.note
+    [signal] = desk.signals()  # completed by C's fill, which happened before the desk was watching
+    assert signal["is_backfill"] == 1 and signal["published_at"] == at(T0S - 5)
+    assert desk.store.kv_get(KV_POLLS)[C] == {"at": iso(desk.clock.now), "resume_from": None}
 
 
 def test_a_row_whose_outcome_stays_unknown_past_the_window_is_counted_not_stored(desk):
@@ -890,13 +1008,51 @@ def test_net_sellers_and_buyers_of_the_other_outcome_are_opposing():
         rec(A, T0S),
         rec(B, T0S + 100),
         rec(C, T0S + 200),
-        rec(D, T0S + 300, side="SELL", shares="400"),  # 400 x 0.55 (the entry price) = 220 dollars
-        rec(E, T0S + 400, index=1, shares="300", price="0.45"),  # 300 x 0.55 = 165 dollars
+        rec(D, T0S + 300, side="SELL", shares="400"),  # sold at 0.55: 220 dollars
+        rec(E, T0S + 400, index=1, shares="300", price="0.45"),  # No bought at 0.45: 135 dollars paid
         rec(addr(6), T0S + 500, side="SELL", shares="100"),  # 55 dollars: below the minimum
     ]
     (cluster,) = find_clusters(fills, RULES)
-    assert [w.address for w in cluster.opposing] == [D, E] and cluster.opposing_usd == Decimal("385.00")
+    assert [w.address for w in cluster.opposing] == [D, E] and cluster.opposing_usd == Decimal("355.00")
     assert [w.address for w in cluster.counting] == [A, B, C]
+
+
+def test_the_entry_price_is_the_price_of_the_net_position_the_signal_reports():
+    """Hand-built fill records: A buys 1,000 at 0.50 and sells 700 of them at 0.52 inside the window;
+    B and C buy 200 at 0.90. The counting wallets hold 300 + 200 + 200 net shares bought for
+    150 + 180 + 180 dollars: the entry price is those 510 dollars over 700 shares, the figure printed
+    next to them, not the 0.614 of every gross buy."""
+    fills = [
+        rec(A, T0S, shares="1000", price="0.50"),
+        rec(A, T0S + 50, side="SELL", shares="700", price="0.52"),
+        rec(B, T0S + 100, price="0.90"),
+        rec(C, T0S + 200, price="0.90"),
+    ]
+    (cluster,) = find_clusters(fills, RULES)
+    assert (cluster.net_usd, cluster.net_shares) == (Decimal("510.00"), Decimal("700"))
+    assert cluster.entry_price == Decimal("510.00") / Decimal("700")
+    assert round(cluster.entry_price, 4) == Decimal("0.7286")
+
+
+def test_an_opposing_wallet_is_valued_at_the_dollars_it_traded_against_the_outcome():
+    """Hand-built fill records: Yes trades at 0.95. D buys 2,100 No at 0.05 (105 dollars paid); E buys
+    1,000 No at 0.05 (50 dollars: below the minimum); a sixth wallet sells 200 Yes at 0.95 (190
+    dollars received); a seventh buys 100 Yes at 0.95 and 1,000 No at 0.10 (net 900 short, made by
+    No bought at 0.10: 90 dollars, below the minimum). Not this outcome's price: what was traded."""
+    fills = [
+        rec(A, T0S, price="0.95"),
+        rec(B, T0S + 100, price="0.95"),
+        rec(C, T0S + 200, price="0.95"),
+        rec(D, T0S + 300, index=1, shares="2100", price="0.05"),
+        rec(E, T0S + 400, index=1, shares="1000", price="0.05"),
+        rec(addr(6), T0S + 500, side="SELL", shares="200", price="0.95"),
+        rec(addr(7), T0S + 600, shares="100", price="0.95"),
+        rec(addr(7), T0S + 610, index=1, shares="1000", price="0.10"),
+    ]
+    (cluster,) = find_clusters(fills, RULES)
+    assert [w.address for w in cluster.counting] == [A, B, C]
+    assert [w.address for w in cluster.opposing] == [D, addr(6)]
+    assert cluster.opposing_usd == Decimal("105.00") + Decimal("190.00")
 
 
 def test_a_fill_belongs_to_one_cluster_and_a_later_cluster_gets_its_own_key():
@@ -933,6 +1089,18 @@ def test_market_rejections():
     unknown = replace(opened, closed=None, accepting_orders=None, end_date=None)
     assert market_rejection(unknown, T0S, 900) is None  # only a served value rejects
     assert market_rejection(replace(opened, accepting_orders=False), T0S, 900)[0] == "pm_resolved"
+
+
+def test_an_open_match_of_a_daily_league_series_is_not_a_recurring_intraday_market():
+    """Raw fixture: the open CS2 match of gamma_markets_by_two_condition_ids.json. Its series
+    (``counter-strike``) is served with recurrence ``daily``, the posting cadence of a league; the
+    match itself does not recur, so a cluster completed four hours before its end is not rejected."""
+    raw = next(m for m in load("gamma_markets_by_two_condition_ids.json") if m["slug"].startswith("cs2-"))
+    match = pm.parse_market(raw)
+    assert (match.closed, match.accepting_orders, match.recurrence) == (False, True, "daily")
+    assert match.recurring_seconds is None and market_rejection(match, T0S, 900) is None
+    end = int(datetime.fromisoformat(match.end_date.replace("Z", "+00:00")).timestamp())
+    assert market_rejection(match, end - 899, 900)[0] == "pm_excluded_market"  # the end rule still holds
 
 
 # --- clusters and signals (rules C, D, G) ----------------------------------------------------------
@@ -1077,6 +1245,34 @@ def test_new_buys_of_a_run_cut_short_are_searched_at_the_next_run(desk, monkeypa
     assert stats.signals == 1 and len(desk.signals()) == 1
 
 
+def test_buys_stored_just_before_a_crash_are_searched_after_the_restart(desk, monkeypatch):
+    """Hand-built fills: A's and B's buys are stored and searched (no cluster yet); C's buy is stored
+    and the process dies at once, before anything else is written. The restarted bot still finds the
+    cluster: what to search comes from the stored rows, not from a second write."""
+    started(desk)
+    desk.service.add(fill(A, desk.ts + 10), fill(B, desk.ts + 20))
+    desk.run(after=60)
+    assert desk.signals() == [] and len(desk.rows()) == 2
+    desk.service.add(fill(C, desk.ts + 30))
+    save = type(desk.store).save_whale_trades
+
+    def dies(self: Any, trades: Any) -> list[int]:
+        ids = save(self, trades)
+        if ids:
+            raise SystemExit("killed right after the rows were committed")
+        return ids
+
+    monkeypatch.setattr(type(desk.store), "save_whale_trades", dies)
+    with pytest.raises(SystemExit):
+        desk.run(after=60)
+    monkeypatch.undo()
+    assert len(desk.rows()) == 3 and desk.signals() == []
+    desk.restart()
+    stats = desk.run(after=60)  # C's buy is not new to this poll: it is found by the search
+    assert stats.signals == 1 and desk.signals()[0]["actor"] == "3 of 3 tracked wallets"
+    assert desk.run(after=60).signals == 0  # searched once: nothing is built twice
+
+
 def test_a_later_cluster_on_the_same_outcome_gets_its_own_key(desk):
     """Hand-built fills: the same three wallets buy again after the first cluster closed."""
     started(desk)
@@ -1131,6 +1327,33 @@ def test_a_cluster_that_falls_below_the_minimum_keeps_its_signal_with_the_new_nu
     assert desk.rows(side="SELL")[0]["kill_reason"] == "pm_not_buy"
     score = score_signal(signal, Evidence(), load_rubric())
     assert next(c.points for c in score.components if c.code == "dissolved") == -100
+
+
+def test_a_late_row_before_the_completing_fill_leaves_publication_and_history_flag_as_found(desk):
+    """Hand-built (review finding R9; kept by design, see the module docstring): D joins the list at a
+    refresh and its cold poll stores, as history, a buy made before C's. In time order D's row now
+    completes the cluster, but the desk saw the cluster complete live with C's buy: ``published_at``
+    and ``is_backfill`` stay as they were when it was found, and a live signal never turns history."""
+    started(desk)
+    start = desk.ts
+    desk.service.add(fill(A, start + 10), fill(B, start + 20), fill(D, start + 50), fill(C, start + 200))
+    desk.run(after=240)  # A, B and C are polled: C's buy completes the cluster
+    (found,) = desk.signals()
+    assert (found["actor"], found["published_at"], found["is_backfill"]) == (
+        "3 of 3 tracked wallets",
+        at(start + 200),
+        0,
+    )
+    desk.service.board = board_of(A, B, C, D)
+    desk.settings.whale_top_n = 4  # a list setting: the list is rebuilt at once, with D
+    desk.run(after=60)
+    assert desk.rows(address=D)[0]["is_backfill"] == 1  # D's first poll is cold
+    (signal,) = desk.signals()
+    assert (signal["actor"], signal["published_at"], signal["is_backfill"]) == (
+        "4 of 4 tracked wallets",
+        at(start + 200),
+        0,
+    )
 
 
 # --- dispositions (rule C) -------------------------------------------------------------------------
@@ -1322,6 +1545,72 @@ def test_a_cluster_the_chain_contradicts_is_not_emitted_until_the_chain_agrees(d
     assert all(row["details"]["cluster_note"] is None for row in desk.rows())
 
 
+def test_a_signal_emitted_unconfirmed_and_then_contradicted_is_marked_false_not_left_unconfirmed(desk):
+    """Hand-built fills; the node answers 503 first (signal emitted, not checked), then serves
+    receipts constructed from the raw taker receipt with B's at 190 shares. A signal cannot be
+    withdrawn, so it is refreshed with onchain_verified false and its rows become errors."""
+    desk.settings.polygon_rpc_url = ""
+    started(desk)
+    rows = three_buys(desk, desk.ts + 10)
+    desk.service.rpc_status = 503
+    desk.run(after=150)
+    (first,) = desk.signals()
+    assert first["details"]["onchain_verified"] is None
+    desk.service.rpc_status = 200
+    desk.service.receipts = {row["transaction_hash"]: receipt(row) for row in rows}
+    desk.service.receipts[rows[1]["transaction_hash"]] = receipt(rows[1], shares="190")
+    stats = desk.run(after=60)
+    (signal,) = desk.signals()
+    assert (signal["id"], signal["rescore"], stats.signals, stats.errors) == (first["id"], 1, 0, 1)
+    assert signal["details"]["onchain_verified"] is False
+    assert signal["details"]["onchain_reason"].startswith("the chain contradicts 1 of 3 fill(s)")
+    assert [row["disposition"] for row in desk.rows()] == [ERROR] * 3
+
+
+def test_a_contradicted_cluster_that_grows_is_never_published_with_its_new_numbers(desk):
+    """Hand-built fills; receipts constructed from the raw taker receipt. The signal is emitted
+    unconfirmed (node 503); then the chain contradicts B's fill while three more wallets join with
+    200,000 shares each. The contradicted cluster is not emitted: the stored signal keeps the numbers
+    it was emitted with and only records the contradiction, so the real CONVERGENCE decides as it did
+    before and BRIEF alerts nothing. The same contradiction at the next run writes nothing."""
+    desk.settings.polygon_rpc_url = ""
+    wallets = (A, B, C, D, E, addr(6))
+    desk.service.board = board_of(*wallets)
+    started(desk)
+    small = three_buys(desk, desk.ts + 10, wallets=wallets[:3], gap=10)
+    desk.service.rpc_status = 503
+    desk.run(after=60)
+    (first,) = desk.signals()
+    convergence = Convergence(desk.ctx)
+    run(convergence.run_once())
+    scored = desk.store.get_signal(first["id"])
+    desk.service.rpc_status = 200
+    big = [fill(w, small[0]["timestamp"] + 60 + 10 * i, shares="200000") for i, w in enumerate(wallets[3:])]
+    desk.service.add(*big)
+    desk.service.receipts = {row["transaction_hash"]: receipt(row) for row in (*small, *big)}
+    desk.service.receipts[small[1]["transaction_hash"]] = receipt(small[1], shares="190")
+    stats = desk.run(after=60)
+    (signal,) = desk.signals()
+    assert (stats.signals, stats.errors, signal["rescore"]) == (0, 1, 1)
+    assert (signal["actor"], signal["amount_usd"], signal["quantity"]) == (
+        "3 of 6 tracked wallets",
+        330.0,
+        600.0,
+    )
+    facts = ("wallets", "wallet_count", "opposing", "price_now", "last_trade_at", "tx_hashes")
+    assert {k: signal["details"][k] for k in facts} == {k: first["details"][k] for k in facts}
+    assert signal["details"]["onchain_verified"] is False and first["details"]["onchain_verified"] is None
+    assert signal["details"]["onchain_reason"].startswith("the chain contradicts 1 of 6 fill(s)")
+    assert [row["disposition"] for row in desk.rows()] == [ERROR] * 6
+    run(convergence.run_once())
+    again = desk.store.get_signal(first["id"])
+    assert (again["score"], again["status"]) == (scored["score"], scored["status"])
+    run(Brief(desk.ctx).run_once())
+    assert desk.store.recent_alerts() == []
+    later = desk.run(after=60)  # still contradicted, nothing new: the signal is not written again
+    assert later.errors == 1 and desk.store.get_signal(first["id"])["rescore"] == 0
+
+
 # --- history ---------------------------------------------------------------------------------------
 def test_a_cluster_completed_by_history_rows_is_a_history_signal_that_brief_never_sees(desk, capsys):
     """Hand-built fills already there at the first (cold) poll; the real CONVERGENCE and BRIEF run
@@ -1429,6 +1718,7 @@ def test_doctor_checks_the_source_the_board_the_node_and_the_build_without_writi
         ("leaderboard", True),
         ("on-chain confirmation", None),
         ("tracked list", None),
+        ("settings", True),
     ]
     assert checks[0].detail == "serving 3 s behind the chain"
     assert checks[1].detail == (
@@ -1436,6 +1726,7 @@ def test_doctor_checks_the_source_the_board_the_node_and_the_build_without_writi
         "13 below the profit-per-share minimum"
     )
     assert checks[2].detail.startswith("off (POLYGON_RPC_URL=none)") and checks[3].detail == "not built yet"
+    assert checks[4].detail == "polls stay warm while a run takes less than 840 s (pause 60 s, window 900 s)"
     assert desk.service.count["rpc"] == 0 and desk.service.count["probe"] == 0
     assert desk.signals() == [] and desk.store.query("SELECT key FROM kv WHERE key LIKE 'whales:%'") == []
 
@@ -1451,3 +1742,52 @@ def test_doctor_checks_the_source_the_board_the_node_and_the_build_without_writi
     desk.service.rpc_status = 503
     checks = run(desk.bot.doctor())
     assert checks[2].ok is False and "polygon-bor-rpc.publicnode.com" in checks[2].detail
+
+
+def test_settings_that_make_every_poll_cold_or_a_cluster_impossible_are_named(desk):
+    """Hand-built board (review finding R5). The engine pauses interval() after a run ends and rule B
+    makes a poll cold when the last one is older than the window: with the window at its minimum (60 s)
+    and the default poll (60 s) every poll is cold. A list of one wallet never holds the two a cluster
+    needs. describe() and doctor() name such settings; the doctor also compares the window with the
+    length of the last run in the engine's run log."""
+    started(desk)
+    assert desk.bot.describe()["warnings"] == ""
+    desk.settings.whale_window_seconds = 60
+    desk.settings.whale_top_n = 1
+    desk.settings.whale_min_wallets = 2
+    warnings = desk.bot.describe()["warnings"]
+    assert warnings == (
+        "WHALE_WINDOW_SECONDS (60) is not longer than the 60 s pause between runs: every poll is cold, "
+        "every row history, and no live signal can appear; "
+        "WHALE_TOP_N (1) is below WHALE_MIN_WALLETS (2): the tracked list alone can never make a cluster"
+    )
+    checks = {check.name: check for check in run(desk.bot.doctor())}
+    assert (checks["settings"].ok, checks["settings"].detail) == (False, warnings)
+
+    stats = desk.run(after=61)  # the list is rebuilt (WHALE_TOP_N changed); B and C left it, still polled
+    assert "polled 3 of 3 wallets" in stats.note
+    assert "3 polled cold: last polled more than the 60 s window ago" in stats.note
+    checks = {check.name: check for check in run(desk.bot.doctor())}
+    assert checks["tracked list"].ok is False
+    assert checks["tracked list"].detail.endswith("; fewer than the 2 wallets a cluster needs")
+
+    desk.settings.whale_window_seconds = 120
+    desk.settings.whale_top_n = 50
+    desk.store.execute(
+        "INSERT INTO bot_runs(bot, started_at, finished_at, ok) VALUES(?, ?, ?, 1)",
+        (BOT_WHALES, "2026-12-13T12:05:00Z", "2026-12-13T12:06:15Z"),
+    )
+    assert desk.bot.describe()["warnings"] == ""
+    check = {check.name: check for check in run(desk.bot.doctor())}["settings"]
+    assert (check.ok, check.detail) == (
+        False,
+        "the last run took 75 s, more than the 60 s that WHALE_WINDOW_SECONDS (120) leaves after the 60 s "
+        "pause between runs: polls go cold and their rows are history",
+    )
+    desk.settings.whale_window_seconds = 900
+    check = {check.name: check for check in run(desk.bot.doctor())}["settings"]
+    assert (check.ok, check.detail) == (
+        True,
+        "polls stay warm while a run takes less than 840 s (pause 60 s, window 900 s); the last run took 75 s",
+    )
+    assert desk.signals() == []

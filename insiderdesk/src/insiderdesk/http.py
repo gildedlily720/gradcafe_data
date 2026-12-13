@@ -10,9 +10,14 @@ Every network call a bot makes goes through :class:`Http`, which guarantees:
   requests/second; the default here stays well under it).
 * **Conditional requests.** ``conditional=True`` replays stored ``ETag`` / ``Last-Modified``
   validators, so an unchanged index costs one small 304.
-* **Backing off.** 429/5xx and transport errors are retried with jittered exponential backoff and
-  ``Retry-After``. A refusal (403, or 429 after retries) puts the host in a cool-down instead of
-  being hammered: SEC, for one, blocks an address for ten minutes when it is pushed.
+* **Backing off.** 5xx and transport errors are retried with jittered exponential backoff and
+  ``Retry-After``. A refusal (403 or 429) puts the host in a cool-down at once instead of being
+  asked again: SEC, for one, blocks an address for ten minutes when it is pushed, and a 429's
+  ``Retry-After`` lengthens the cool-down. Discord is the one exception: a 429 with
+  ``Retry-After`` is its documented rate limit for webhooks, so that wait is honoured and the
+  message is sent again.
+* **No tracking cookies from data APIs.** Polymarket's hosts (behind Cloudflare, which sets
+  ``__cf_bm``) never get a cookie stored or sent back; the Senate eFD session cookies are kept.
 
 * **No credentials in logs.** Addresses that are credentials in themselves (a Discord webhook, a
   keyed RPC endpoint) and credential-like query parameters are redacted in every log line and
@@ -24,6 +29,7 @@ Tests mock the network with ``respx``; nothing here needs the real internet.
 from __future__ import annotations
 
 import asyncio
+import http.cookiejar
 import json
 import logging
 import random
@@ -44,14 +50,24 @@ log = logging.getLogger("insiderdesk.http")
 for _noisy in ("httpx", "httpcore"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
-RETRY_STATUSES = {429, 500, 502, 503, 504}
+RETRY_STATUSES = {500, 502, 503, 504}
+# Hosts whose 429 is a rate limit to wait out (Discord webhooks document 429 + Retry-After as normal
+# flow control). Anywhere else a 429 is a refusal: the host is paused, not asked again.
+RETRY_429_SUFFIXES = ("discord.com", "discordapp.com")
+# Hosts that never get a cookie stored or sent back (cookiejar block-list syntax: a leading dot
+# matches every subdomain).
+NO_COOKIE_DOMAINS = (".polymarket.com", "polymarket.com")
+# Longest cool-down a server's Retry-After can ask for.
+MAX_RETRY_AFTER_COOLDOWN = 3600.0
 
 # Minimum seconds between requests to a host (suffix match). Deliberately conservative.
 HOST_MIN_INTERVAL: dict[str, float] = {
     "sec.gov": 0.25,  # 4 requests/second across www/data/efts; SEC's published ceiling is 10
     "disclosures-clerk.house.gov": 1.0,
     "efdsearch.senate.gov": 2.0,
-    "polymarket.com": 0.2,
+    # At least 0.25 s between requests to one Polymarket host; asyncio timers can wake about 1 ms
+    # early, so the slot is 0.26 s.
+    "polymarket.com": 0.26,
     "discord.com": 0.5,
     "discordapp.com": 0.5,
     "finance.yahoo.com": 1.0,
@@ -71,7 +87,13 @@ class HTTPError(RuntimeError):
     """A request failed. ``str(exc)`` is safe to log or store; ``url`` and ``body`` are the raw values."""
 
     def __init__(self, status: int, url: str, body: str = ""):
-        super().__init__(f"HTTP {status} for {redact_url(url)}: {scrub(body[:200])!r}")
+        if host_of(url) in _SECRET_HOSTS:
+            # A user-supplied endpoint (a keyed RPC node) may echo its own address or key in any
+            # message, whatever its length, so nothing it said is quoted.
+            shown = "the text of a custom endpoint is not shown"
+        else:
+            shown = repr(scrub(body[:200]))
+        super().__init__(f"HTTP {status} for {redact_url(url)}: {shown}")
         self.status = status
         self.url = url
         self.body = body
@@ -128,33 +150,47 @@ _SECRET_TEXT: set[str] = set()
 _MIN_SECRET_LENGTH = 12
 
 
-def remember_secret_url(url: str) -> None:
-    """Never let the long path or query pieces of ``url`` (tokens, API keys) through :func:`scrub`."""
+def remember_secret_url(url: str, *, whole: bool = False) -> None:
+    """Never let the secret pieces of ``url`` (tokens, API keys) through :func:`scrub`.
+
+    Every path segment, query value, user name and password of 12 or more characters is remembered
+    (a shorter piece would blank common words out of every message). With ``whole=True`` - an
+    address that is a credential in itself - the full address, its path, its query and its
+    ``user:password`` part are also remembered whatever their length, so an echo of any of them is
+    caught even when the key inside is short.
+    """
     try:
         parts = urlsplit(url)
+        username, password = parts.username, parts.password
     except ValueError:
         return
     pieces = [piece for piece in parts.path.split("/") if piece]
     for pair in parts.query.split("&"):
         pieces.append(pair.partition("=")[2])
-    if parts.password:
-        pieces.append(parts.password)
+    pieces += [piece for piece in (username, password) if piece]
     for piece in pieces:
         if len(piece) >= _MIN_SECRET_LENGTH:
             _SECRET_TEXT.add(piece)
+    if whole:
+        userinfo = parts.netloc.rpartition("@")[0]
+        for text in (url, parts.path, parts.query, userinfo):
+            if text and text != "/":
+                _SECRET_TEXT.add(text)
 
 
 def hide_urls_of(url: str) -> None:
-    """Treat every address on the host of ``url`` as a credential: logs and errors name only the host."""
+    """Treat every address on the host of ``url`` as a credential: logs and errors name only the host,
+    and an error from that host never quotes its body (:class:`HTTPError`)."""
     host = host_of(url)
     if host:
         _SECRET_HOSTS.add(host)
-        remember_secret_url(url)
+        remember_secret_url(url, whole=True)
 
 
 def scrub(text: str) -> str:
     """Blank out any remembered secret that a server echoed back in an error body."""
-    for secret in _SECRET_TEXT:
+    # Longest first, so a remembered address is blanked whole before a piece of it is.
+    for secret in sorted(_SECRET_TEXT, key=len, reverse=True):
         if secret in text:
             text = text.replace(secret, "<redacted>")
     return text
@@ -276,6 +312,11 @@ class Http:
             limits=httpx.Limits(max_connections=24, max_keepalive_connections=12),
             headers={"Accept-Encoding": "gzip, deflate"},
         )
+        # Data APIs get no cookie stored or sent back (Cloudflare's __cf_bm would otherwise link
+        # every request of a run); other hosts keep the standard policy.
+        self._client.cookies.jar.set_policy(
+            http.cookiejar.DefaultCookiePolicy(blocked_domains=list(NO_COOKIE_DOMAINS))
+        )
         self._locks: dict[str, asyncio.Lock] = {}
         self._next_slot: dict[str, float] = {}
         self.stats: dict[str, HostStats] = {}
@@ -340,8 +381,8 @@ class Http:
         )
         return max(0.0, until - time.time())
 
-    def _block(self, host: str) -> float:
-        cooldown = _suffix_lookup(host, HOST_COOLDOWN, DEFAULT_COOLDOWN)
+    def _block(self, host: str, at_least: float = 0.0) -> float:
+        cooldown = max(_suffix_lookup(host, HOST_COOLDOWN, DEFAULT_COOLDOWN), at_least)
         self._stats(host).blocked_until = time.time() + cooldown
         return cooldown
 
@@ -424,10 +465,11 @@ class Http:
                     self.store.cache_store(cache_key, None, None, changed=False)
                 return Response(status, str(resp.url), resp.headers, b"", not_modified=True)
 
-            if status in RETRY_STATUSES and attempt <= max_retries:
+            retry_after = resp.headers.get("Retry-After", "").strip()
+            waits_out_429 = status == 429 and host.endswith(RETRY_429_SUFFIXES)
+            if (status in RETRY_STATUSES or waits_out_429) and attempt <= max_retries:
                 stats.errors += 1
                 delay = self.backoff**attempt + random.random()
-                retry_after = resp.headers.get("Retry-After", "")
                 if retry_after.isdigit():
                     delay = min(float(retry_after), 120.0)
                 log.debug("retry %s %s in %.1fs (status %s)", method, redact_url(url), delay, status)
@@ -438,7 +480,8 @@ class Http:
                 stats.errors += 1
                 body = resp.text[:500]
                 if status in (403, 429) and not host.endswith(("discord.com", "discordapp.com")):
-                    cooldown = self._block(host)
+                    asked = float(retry_after) if status == 429 and retry_after.isdigit() else 0.0
+                    cooldown = self._block(host, at_least=min(asked, MAX_RETRY_AFTER_COOLDOWN))
                     log.warning(
                         "%s refused the request (HTTP %s); pausing that host for %.0fs",
                         host,

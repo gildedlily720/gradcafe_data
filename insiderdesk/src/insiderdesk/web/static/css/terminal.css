@@ -455,14 +455,25 @@ body.is-refetching .windows .seg-control {
   border: 2px solid var(--ink-3);
 }
 
+/* Connected: an ink ring. The ring fills only when an engine is attached and runs the bots. */
 .conn[data-state="live"] .conn-glyph {
-  border-color: var(--kept);
-  background: var(--kept);
-  box-shadow: 0 0 0 3px var(--kept-wash);
+  border-color: var(--ink-2);
 }
 
-.conn[data-state="live"] .conn-label {
-  color: var(--kept-ink);
+.conn[data-state="live"][data-mode="live"] .conn-glyph {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+
+/* Connected, but a view did not refresh: an attn ring and the detail in attn ink. */
+.conn[data-state="partial"] .conn-glyph {
+  border-color: var(--attn);
+}
+
+.conn[data-state="partial"] .conn-detail {
+  max-width: 22rem;
+  white-space: normal;
+  color: var(--attn-ink);
 }
 
 .conn[data-state="stale"] .conn-glyph {
@@ -567,7 +578,7 @@ body.is-refetching .windows .seg-control {
 .sample strong {
   padding: 1px 8px;
   background: var(--attn);
-  color: var(--ink-on-fill);
+  color: var(--ink-on-attn);
   font-size: var(--fs-sm);
   font-weight: 800;
   font-stretch: var(--wd-mark);
@@ -703,6 +714,23 @@ body[data-conn="offline"] .connbar {
   padding: var(--pad);
 }
 
+/* One plain line under a panel's head: waiting for the first answer, or why the panel did not
+   load or refresh. */
+.pnote {
+  padding: 8px var(--pad);
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--fs-xs);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.pnote.is-attn {
+  padding-left: calc(var(--pad) - 3px);
+  border-left: 3px solid var(--attn);
+  background: var(--attn-wash);
+  color: var(--ink);
+}
+
 /* --- filters ------------------------------------------------------------------------------------ */
 .filters {
   display: flex;
@@ -756,6 +784,24 @@ body[data-conn="offline"] .connbar {
   color: var(--ink-3);
 }
 
+.filters :disabled,
+.filters :disabled + span {
+  cursor: not-allowed;
+}
+
+.filters select:disabled,
+.filters input[type="search"]:disabled,
+.filters :disabled + span {
+  border-style: dashed;
+  background: transparent;
+  color: var(--ink-3);
+}
+
+.seg-control label:hover input:disabled + span {
+  background: transparent;
+  color: var(--ink-3);
+}
+
 .f-search {
   flex: 1 1 10rem;
 }
@@ -801,6 +847,19 @@ body[data-conn="offline"] .connbar {
 
 .scroller-short {
   max-height: 22rem;
+}
+
+@media (max-width: 640px) {
+  .scroller {
+    overscroll-behavior: auto;
+  }
+}
+
+/* "Show more" under a paged list. */
+.more-row {
+  padding: 10px var(--pad) 12px;
+  border-top: 1px solid var(--rule);
+  font-size: var(--fs-sm);
 }
 
 .scroller:focus-visible {
@@ -882,7 +941,6 @@ body[data-conn="offline"] .connbar {
 .pos-sub,
 .pstatus-note,
 .px-when,
-.w-addr,
 .row-why {
   display: block;
   font-size: var(--fs-xs);
@@ -896,6 +954,34 @@ body[data-conn="offline"] .connbar {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
+}
+
+/* Text from the sources can hold long unbroken strings (URLs, hashes, error dumps): it wraps
+   anywhere rather than widen its box, and flex and grid children may shrink below it. */
+.ph-meta,
+.bot-title,
+.bot-reason,
+.bot-hint,
+.bot-facts,
+.src-why,
+.bot-about dd,
+.kill-cap,
+.k-label,
+.kill-group dt,
+.wf-why,
+.mini th,
+.mini td,
+.pos-label,
+.pos-sub,
+.pstatus-note,
+.w-addr,
+.dt-why,
+.dt-code,
+.connbar,
+.brief-head,
+.delivery {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .c-reason {
@@ -1002,9 +1088,10 @@ body[data-conn="offline"] .connbar {
   border: 2px dotted var(--ink-3);
 }
 
-/* Rows that arrived while the page was open: a bar, a wash and the word "new", for six seconds. */
+/* Rows that arrived while the page was open: an ink bar, a wash and the word "new", for six
+   seconds. Arrival is neutral: a killed record arrives the same way as a kept one. */
 .is-new > :first-child {
-  box-shadow: inset 3px 0 0 var(--kept);
+  box-shadow: inset 3px 0 0 var(--ink-2);
 }
 
 tr.is-new,
@@ -1017,20 +1104,20 @@ li.is-new .brief-head::after {
   content: "new";
   margin-left: 6px;
   padding: 0 4px;
-  border: 1px solid var(--kept);
+  border: 1px solid var(--ink-2);
   font-size: 9px;
   font-weight: 700;
   font-stretch: var(--wd-cap);
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--kept-ink);
+  color: var(--ink);
   vertical-align: 1px;
 }
 
 @keyframes arrive {
   0%,
   60% {
-    background-color: var(--kept-wash);
+    background-color: var(--mark-wash);
   }
   100% {
     background-color: transparent;
@@ -1058,23 +1145,23 @@ tr.is-history > * {
 
 /* Fixed layout reads column widths from the header row only; "what" takes the rest. */
 .tape-table thead .c-seen {
-  width: 4.75rem;
+  width: 5.75rem;
 }
 
 .tape-table thead .c-src {
-  width: 5.25rem;
-}
-
-.tape-table thead .c-who {
-  width: 18%;
-}
-
-.tape-table thead .c-verdict {
   width: 6.25rem;
 }
 
-.tape-table thead .c-reason {
+.tape-table thead .c-who {
   width: 17%;
+}
+
+.tape-table thead .c-verdict {
+  width: 7rem;
+}
+
+.tape-table thead .c-reason {
+  width: 16%;
 }
 
 .tape-table thead .c-link {
@@ -1089,13 +1176,26 @@ tr.is-history > * {
   display: block;
   font-size: var(--fs-xs);
   color: var(--ink-3);
+  white-space: nowrap;
 }
 
-.tape-table .who {
+.tape-table .src-name {
+  white-space: nowrap;
+}
+
+/* Who and What show up to three lines; a row that holds focus shows them in full (D11). */
+.tape-table .who,
+.tape-table .what-sub {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   overflow: hidden;
+}
+
+.tape-table tr:focus-within .who,
+.tape-table tr:focus-within .what-sub {
+  display: block;
+  overflow: visible;
 }
 
 .what-main {
@@ -1154,6 +1254,9 @@ tr.is-history > * {
   color: var(--ink-3);
 }
 
+/* A score meter: a recessed track from 0 to 100 with a 1px outline, a fill in the candidate's fate
+   tone (the funnel's tones, set further down) and the threshold as a solid ink line with a panel
+   halo, so it shows over any fill. Unscored: a dashed outline and no fill. */
 .meter {
   position: relative;
   display: inline-block;
@@ -1161,6 +1264,7 @@ tr.is-history > * {
   height: 8px;
   vertical-align: middle;
   background: var(--track);
+  box-shadow: 0 0 0 1px var(--track-edge);
 }
 
 .m-fill {
@@ -1169,24 +1273,19 @@ tr.is-history > * {
   border-radius: 0 2px 2px 0;
 }
 
-.meter[data-band="pass"] .m-fill {
-  background: var(--kept);
-}
-
-.meter[data-band="fail"] .m-fill {
-  background: var(--killed);
-}
-
-.meter[data-band="none"] {
-  background: repeating-linear-gradient(90deg, var(--track) 0 3px, transparent 3px 6px);
+.meter[data-tone="none"] {
+  background: transparent;
+  box-shadow: none;
+  outline: 1px dashed var(--track-edge);
 }
 
 .m-thr {
   position: absolute;
   top: -3px;
   bottom: -3px;
-  width: 0;
-  border-left: 2px dotted var(--ink-2);
+  width: 2px;
+  background: var(--ink);
+  box-shadow: 0 0 0 1px var(--panel);
   transform: translateX(-1px);
 }
 
@@ -1337,6 +1436,10 @@ button.open:hover {
   color: var(--ink-3);
 }
 
+.stages.is-empty .stage {
+  border-top-color: var(--rule-2);
+}
+
 .flows {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1402,30 +1505,37 @@ button.open:hover {
   color: var(--ink-3);
 }
 
-/* Tones for parts of a whole. Labels inside a fill use the ink that clears 4.5:1 on that fill. */
-.tone-kept {
+/* Tones for parts of a whole, shared by the funnel bars, their swatches and the score meters.
+   Labels inside a fill use the ink that clears 4.5:1 on that fill. The dim tones are textured
+   (ruled for "passed, waiting", hatched for "held back"), so they never differ by lightness alone. */
+.tone-kept,
+.meter[data-tone="kept"] .m-fill {
   background: var(--kept);
   color: var(--ink-on-fill);
 }
 
-.tone-kept-dim {
-  background: var(--kept-dim);
+.tone-kept-dim,
+.meter[data-tone="kept-dim"] .m-fill {
+  background: repeating-linear-gradient(-45deg, transparent 0 4px, var(--panel) 4px 5px) var(--kept-dim);
   color: var(--ink);
 }
 
-.tone-killed {
+.tone-killed,
+.meter[data-tone="killed"] .m-fill {
   background: var(--killed);
   color: var(--ink);
 }
 
-.tone-killed-dim {
-  background: var(--killed-dim);
+.tone-killed-dim,
+.meter[data-tone="killed-dim"] .m-fill {
+  background: repeating-linear-gradient(-45deg, var(--killed) 0 3px, transparent 3px 6px);
+  box-shadow: inset 0 0 0 1px var(--killed);
   color: var(--ink);
 }
 
 .tone-attn {
   background: var(--attn);
-  color: #1a1a17;
+  color: var(--ink-on-attn);
 }
 
 .tone-attn-alt {
@@ -1573,7 +1683,6 @@ button.open:hover {
   display: flex;
   gap: 6px;
   font-size: var(--fs-xs);
-  white-space: nowrap;
 }
 
 .r-n {
@@ -1583,18 +1692,30 @@ button.open:hover {
 }
 
 .r-label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   color: var(--ink-2);
 }
 
 .reasons .r-more {
   display: block;
-  overflow: hidden;
   padding-left: calc(2.2em + 6px);
-  text-overflow: ellipsis;
   color: var(--ink-3);
+}
+
+.r-link {
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-decoration-color: var(--rule-2);
+  text-underline-offset: 2px;
+}
+
+.r-link:hover {
+  text-decoration-color: currentColor;
 }
 
 /* --- bots --------------------------------------------------------------------------------------- */
@@ -1609,6 +1730,22 @@ button.open:hover {
 .botlist {
   display: grid;
   border-top: 1px solid var(--rule);
+}
+
+.bots-scroll:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Beside the funnel (1280 px and wider) the cards scroll inside the panel past a fixed height, so a
+   long engine report can neither leave a void under the funnel nor push the tape and signals down. */
+@media (min-width: 1280px) {
+  .bots-scroll {
+    max-height: 35rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rule-2) transparent;
+  }
 }
 
 .bot {
@@ -1662,20 +1799,22 @@ button.open:hover {
 }
 
 .bot[data-state="running"] .bot-state,
-.bot[data-state="idle"] .bot-state,
-.bot[data-state="recorded"] .bot-state {
-  color: var(--kept-ink);
+.bot[data-state="idle"] .bot-state {
+  color: var(--ink);
 }
 
 .bot[data-state="running"] .glyph {
-  border-color: var(--kept);
-  background: var(--kept);
+  border-color: var(--ink);
+  background: var(--ink);
   animation: breathe 1.2s var(--ease) infinite;
 }
 
-.bot[data-state="idle"] .glyph,
+.bot[data-state="idle"] .glyph {
+  border-color: var(--ink);
+}
+
 .bot[data-state="recorded"] .glyph {
-  border-color: var(--kept);
+  border-color: var(--ink-2);
 }
 
 .bot[data-state="off"] .glyph,
@@ -1738,11 +1877,47 @@ button.open:hover {
 }
 
 .bot-totals {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 10px;
   font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.bot-totals .tot {
+  white-space: nowrap;
+}
+
+.tot-sep {
+  color: var(--ink-3);
+}
+
+/* One line of worded facts per bot, then every other setting folded away. */
+.bot-facts {
+  font-size: var(--fs-xs);
+  color: var(--ink-2);
+}
+
+.bot-settings > summary {
+  width: max-content;
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.bot-settings > summary:hover {
+  color: var(--ink);
+}
+
+.bot-settings[open] > summary {
+  margin-bottom: 4px;
+}
+
+.bot-about > div {
+  display: grid;
+  grid-template-columns: minmax(8rem, 40%) minmax(0, 1fr);
+  gap: 0 var(--s3);
+}
+
+.bot-about dt {
   color: var(--ink-3);
 }
 
@@ -1777,17 +1952,17 @@ button.open:hover {
 }
 
 .src-state.is-on {
-  border-color: var(--kept);
-  color: var(--kept-ink);
+  border-color: var(--ink-2);
+  color: var(--ink);
+}
+
+.src-state.is-off {
+  border-style: dashed;
 }
 
 .src-why {
   display: block;
   margin-left: calc(2.4em + 12px);
-}
-
-.ab-key {
-  color: var(--ink-3);
 }
 
 /* --- briefs: the message as sent, on a slip of paper ------------------------------------------- */
@@ -2076,7 +2251,7 @@ button.open:hover {
 
 .ls-track {
   height: 2px;
-  background: var(--track);
+  background: var(--rule-2);
   transform: translateY(-50%);
 }
 
@@ -2084,8 +2259,21 @@ button.open:hover {
   height: 8px;
   min-width: 2px;
   border-radius: 2px;
-  background: var(--killed-dim);
+  background: var(--killed);
   transform: translateY(-50%);
+}
+
+.lag.has-beyond .ls-range {
+  border-radius: 2px 0 0 2px;
+}
+
+/* The longest lags run past the end of the axis: an arrowhead just past the end says so. */
+.ls-beyond {
+  width: 7px;
+  height: 12px;
+  background: var(--ink-2);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  transform: translate(2px, -50%);
 }
 
 .ls-p90 {
@@ -2279,12 +2467,20 @@ button.open:hover {
   color: var(--ink-2);
 }
 
-.w-name {
-  display: block;
-}
-
 .whale-table td.num {
   white-space: nowrap;
+}
+
+.w-addr {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+}
+
+.th-unit {
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 @container (max-width: 380px) {
@@ -2488,6 +2684,20 @@ button.open:hover {
   color: var(--ink-3);
 }
 
+.dt-sample {
+  margin-right: 8px;
+  padding: 1px 6px;
+  background: var(--attn);
+  color: var(--ink-on-attn);
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+
+.detail[data-sample="yes"] .dt-head {
+  border-top: 2px solid var(--attn);
+  background-image: repeating-linear-gradient(-45deg, var(--attn-stripe) 0 10px, transparent 10px 20px);
+}
+
 .dt-title {
   margin-top: 2px;
   font-size: var(--fs-lg);
@@ -2623,7 +2833,7 @@ button.open:hover {
   color: var(--ink-3);
 }
 
-/* Waterfall: each component moves the running total; dotted line = threshold. */
+/* Waterfall: each component moves the running total; the solid ink line is the threshold. */
 .wf-wrap {
   overflow-x: auto;
 }
@@ -2721,8 +2931,10 @@ button.open:hover {
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 0;
-  border-left: 2px dotted var(--ink-2);
+  width: 2px;
+  background: var(--ink);
+  box-shadow: 0 0 0 1px var(--panel);
+  transform: translateX(-1px);
 }
 
 .wf-zero {
@@ -3396,15 +3608,15 @@ button.open:hover {
   .sig-table .c-fate {
     grid-area: fate;
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 8px;
+    gap: 0 8px;
   }
 
+  /* The fate's note takes a second line rather than be cut. */
   .sig-table .fate-note {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .sig-table .c-when {
@@ -3457,15 +3669,38 @@ button.open:hover {
     display: none;
   }
 
-  /* Waterfall rows stack: name and points, then the bar, then the explanation. */
-  .wf thead {
-    display: none;
-  }
-
+  /* Waterfall rows stack: name and points, then the bar, then the explanation. The head keeps
+     only its axis (0, the threshold, 100), full width above the bars. */
   .wf,
+  .wf thead,
   .wf tbody,
   .wf tfoot {
     display: block;
+  }
+
+  .wf thead tr {
+    display: block;
+    padding: 2px 0 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .wf thead th:not(.wf-axis) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .wf thead .wf-axis {
+    width: auto;
+    min-width: 0;
+    height: 18px;
+  }
+
+  .wf thead .wf-axis .ax {
+    bottom: 3px;
   }
 
   .wf tr {
@@ -3561,18 +3796,6 @@ button.open:hover {
   }
 }
 
-/* Narrow signal rows: the fate's note may take a second line rather than be cut. */
-@container (max-width: 480px) {
-  .sig-table .c-fate {
-    flex-wrap: wrap;
-    row-gap: 0;
-  }
-
-  .sig-table .fate-note {
-    white-space: normal;
-  }
-}
-
 /* --- motion and forced colours ------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -3586,7 +3809,7 @@ button.open:hover {
   tr.is-new,
   li.is-new {
     animation: none;
-    background-color: var(--kept-wash);
+    background-color: var(--mark-wash);
   }
 }
 

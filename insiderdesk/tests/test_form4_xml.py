@@ -827,6 +827,13 @@ def officer(title: str | None, **boxes: bool) -> ReportingOwner:
         # stated at company level
         ("Chief Executive Officer for the General Partner", "ceo"),
         ("CFO at the Company", "cfo"),
+        # a bracket that only dates the office, or a footnote mark, does not scope it
+        ("Chief Executive Officer (effective December 1, 2026)", "ceo"),
+        ("CEO (until 12/31/2026)", "ceo"),
+        ("Chief Executive Officer (since 2019)", "ceo"),
+        ("Chief Executive Officer *", "ceo"),
+        ("Chief Financial Officer (1)", "cfo"),
+        ("Chief Executive Officer (Retired)", "officer"),
     ],
 )
 def test_role_class_from_officer_title(title: str | None, expected: str) -> None:
@@ -868,9 +875,37 @@ def test_role_class_from_the_relationship_boxes() -> None:
     assert (
         role_class(officer("Chief Executive Officer", is_director=True, is_ten_percent_owner=True)) == "ceo"
     )
-    # the officer box decides whether the title counts at all
+    # the officer box decides whether the title counts at all, and the title shown agrees with the class
     stray_title = ReportingOwner("0000999101", "DOE JANE Q", is_director=True, officer_title="CEO")
     assert role_class(stray_title) == "director"
+    assert role_title(stray_title) == "Director"
+
+
+def test_other_text_names_a_chief_office_without_the_officer_box() -> None:
+    chair = ReportingOwner(
+        "0000999101", "DOE JANE Q", is_director=True, is_other=True, other_text="Chairman of the Board"
+    )
+    assert (role_class(chair), role_title(chair)) == ("chair", "Director, Chairman of the Board")
+    # other text that names no chief office leaves the boxes in charge, and is shown after them
+    group = ReportingOwner(
+        "0000999120",
+        "Example Fund LP",
+        is_ten_percent_owner=True,
+        is_other=True,
+        other_text="Member of group",
+    )
+    assert (role_class(group), role_title(group)) == ("ten_percent_owner", "10% Owner, Member of group")
+    # nor does text that points at the remarks, which describe somebody else's offices
+    pointer = ReportingOwner(
+        "0000999121", "EXAMPLE LLC", is_ten_percent_owner=True, is_other=True, other_text="See Remark 1"
+    )
+    remarks = "Remark 1: Jane Doe is the Chairman and Chief Executive Officer of Example LLC."
+    assert (role_class(pointer, remarks), role_title(pointer, remarks)) == ("ten_percent_owner", "10% Owner")
+    # without the other box the text is not read
+    unticked = ReportingOwner(
+        "0000999101", "DOE JANE Q", is_director=True, other_text="Chairman of the Board"
+    )
+    assert (role_class(unticked), role_title(unticked)) == ("director", "Director")
 
 
 def test_role_class_reads_the_remarks_only_when_the_title_points_there() -> None:
@@ -1054,6 +1089,16 @@ def test_entity_tokens_mark_an_entity_in_any_case(token: str) -> None:
         "EXAMPLE INDUSTRIAS S.A.B. DE C.V.",  # a dotted form that is not the last word
         "Example Holdings, Inc.",
         "EXAMPLE & CO",
+        "EXAMPLE BANCORP",
+        "US BANCORP \\DE\\",  # EDGAR's tag with backslashes
+        "Example S.p.A.",
+        "Example SE",
+        "Example K.K.",
+        "BOEING CO",
+        "A.P. Moller - Maersk A/S",
+        "Example Stichting",
+        "Stichting Example Pensioenfonds",
+        "EXAMPLE BANCSHARES INC /TX/",
     ],
 )
 def test_entity_names(name: str) -> None:
@@ -1081,6 +1126,11 @@ def test_entity_names(name: str) -> None:
         "QUILLFEATHER MARTA J",
         "Smith",
         "",
+        # a short company suffix counts in a mixed-case name only when typed in capitals
+        "Lee Sa",
+        "Kim Ag",
+        "Mendes Da Costa Ana Sa",
+        "Park Se",
     ],
 )
 def test_person_names(name: str) -> None:

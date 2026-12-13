@@ -1657,3 +1657,163 @@ wrong, silent or overtaken, this section says so and says what the code does.
   four source anomalies listed in section 4.9 (DocID 20035563 row 32, DocID 20035776 row 126,
   DocID 20030977 rows 187 and 195), each printed as parsed, and nothing in the four new documents.
   They are passed through unchanged, as section 4.9 asks.
+
+### 12.3 Corrections after the review of 2026-12-13
+
+Two read-only reviews of the finished modules (one of the parsers, one of the poller) reported 13
+findings. Each was reproduced on the code as it stood before it was changed. This section says what
+the code does now, and with what evidence. Points 8 and 9 of 12.1 are replaced by points 4 and 5
+below; the rest of 12.1 stands.
+
+1. **A damaged PDF read as a shorter one (HOUSE-DATA-1).** Reproduced: with the tail of one content
+   stream of DocID 20035491 zeroed (same length, same cross-reference table), the parser returned
+   92, 94 or 96 of 99 rows with no warning, and with every content stream damaged it returned a
+   paper report. The self-check could not see it, because both counts read the same decoded text.
+   The cause is in pdfminer.six 20260107: outside its process-wide strict mode, `PDFStream.decode`
+   keeps whatever inflates before a damaged byte and raises nothing, an object whose cross-reference
+   entry points elsewhere resolves to `None`, and a page whose content is missing is a blank page.
+   `house_pdf` now checks the file before pdfplumber lays out a page: it refuses a file that
+   pdfminer could only read from recovered fragments, a page count that differs from the page tree's
+   `/Count`, an object of the cross-reference data that cannot be read or is not where its entry
+   says, a stream whose `/Length` is not a number followed by `endstream`, a font, XObject or
+   content stream that a page names but the file lacks, and a filter that no PTR uses (only
+   FlateDecode, DCTDecode and CCITTFaxDecode were seen) or more than one. It inflates every
+   FlateDecode stream except images itself, to its end, so that zlib checks the Adler-32 sum, and
+   refuses a stream that does not inflate, stops early or is followed by other bytes. After reading,
+   it refuses text drawn by content it could not verify, and a document without text unless every
+   page shows an image (the three scans show one per page). The table lines that the parser cannot
+   place are now errors instead of warnings: an unknown small-caps line, a line of an unexpected
+   size, words outside the asset and amount columns, and a label before the first row. None of these
+   occurs in the 36 e-filed documents. `pdfminer.settings.STRICT` was not used, because it is global
+   to the process and its messages quote the document's bytes. Evidence: 3,959 damaged copies of the
+   36 e-filed PDFs (each cut at about 69 points, the tail of every content stream and form zeroed
+   from 30, 70 and 95 %, one byte flipped at 25, 50 and 75 %): 3,850 raise `HouseParseError`, 109
+   give the full result (the cuts that remove only the line end after `%%EOF`), and none gives
+   anything else; the same counts on the final code.
+2. **Container facts and limits (the survey behind points 1 and 3).** Over the 39 PDFs, every PDF
+   has one cross-reference section, every e-filed PTR has a classic cross-reference table, every
+   content stream and form is FlateDecode and inflates to its end with no byte after it, no stream
+   has more than one filter, every `/Length` is a number in the stream's dictionary and is followed
+   by at most 2 bytes of line end and `endstream`, and `/Count` always equals the pages found. The
+   scans use a cross-reference stream and one object stream, which pdfminer decodes while it opens
+   the file; both are read and checked before it does (point 3). The limits of the second group are
+   about 4 times the most seen on a page and 3 times the most seen in a document; those of the first
+   group have wider margins because a file at the limit still costs little (point 3) and an 80-page
+   document would have about 3 times the counts of the 26-page one:
+
+   | What | Most seen | Limit |
+   |---|---|---|
+   | Cross-reference sections | 1 | 8 (`MAX_XREF_SECTIONS`) |
+   | Objects the cross-reference data lists | 146 | 2,000 (`MAX_OBJECTS`) |
+   | Bytes read for one section or object (4 KiB blocks) | 12,288 | 64 KiB (`MAX_OBJECT_SYNTAX`) |
+   | The same, over the document | 627,220 | 8 MiB (`MAX_SYNTAX_BYTES`) |
+   | Tokens of syntax outside the streams, over the document | 3,342 | 100,000 (`MAX_SYNTAX_TOKENS`) |
+   | Arrays and dictionaries inside one another | 3 | 16 (`MAX_NESTING`) |
+   | Filters on one stream | 1 | 1 |
+   | One stream, inflated | 63,794 bytes | 1 MiB (`MAX_STREAM_BYTES`) |
+   | All compressed streams of a document, inflated | 1,574,096 bytes | 16 MiB (`MAX_INFLATED_BYTES`) |
+   | Content one page runs, a form counted once per `Do` | 63,794 bytes | 256 KiB (`MAX_PAGE_CONTENT`) |
+   | The same, over the document | 1,463,688 bytes | 4 MiB (`MAX_DOC_CONTENT`) |
+   | Bytes of text shown, page / document | 3,392 / 73,082 | 16,384 / 220,000 |
+   | Path segments plus paths painted, page / document | 1,716 / 33,656 | 8,000 / 100,000 |
+   | XObjects drawn, page / document | 2 / 28 | 16 / 160 |
+   | Forms drawn inside forms | 1 | 4 (`MAX_FORM_DEPTH`) |
+
+3. **No bound on parse time or memory (F3).** Reproduced with the reviewer's files: four of them,
+   3,156 to 12,833 bytes, took 3.5 to 23.6 s and 210 to 1,081 MB before the change. Every limit of
+   point 2 is checked before pdfplumber lays out a page, so the cost of a document is bounded before
+   it is paid. The reviewer's six files are now refused in at most 0.03 s with at most 37 MiB of
+   peak RSS, and the hostile files built here (a 64 MiB deflate bomb, a form drawn 64 times, 80
+   pages of text) in at most 0.2 s. Checking this fix found four more gaps, all in what pdfminer
+   does before any check could run. It decodes a cross-reference stream and the object streams while
+   it opens a file, measures a chain of filters only by decoding all of it, and lists every entry a
+   `/Index` declares: a 262 KB file took 547 MB, a 616-byte one 2.3 GB (a `MemoryError` under a 2 GB
+   limit), and a 1,193-byte page compressed twice 3.6 s and 547 MB. And it reads PDF syntax without
+   any bound, which was already true before the review: a 1 MB page resource of opening brackets
+   took 2.2 s and 197 MB with the original code, a 9 MB array of numbers 2.4 s and 182 MB, and with
+   the code that read every object to check it (point 1) a 20 MB string took 27 s and a 20 MB array
+   5.7 s and 372 MB (20 MB of brackets, by extrapolation, about 3 GB). Now `house_pdf` reads, before
+   pdfminer opens the file, the cross-reference sections, the syntax of every object they place in
+   the file and the objects of every object stream, with pdfminer's own parser bounded by the first
+   group of limits of point 2 (`_Syntax`; it takes a stream only where its `/Length` ends at
+   `endstream`, and looks for `startxref` only in the last 1 KiB); it checks every stream pdfminer
+   decodes while opening (one FlateDecode filter at most, inflated to its end within the stream
+   limits) and refuses any stream with more than one filter. Each of those files is now refused in
+   at most 0.16 s with at most 59 MiB of peak RSS, most of it the 20 MB file itself. The costliest
+   file that passes every limit (16,206 bytes, 38 pages) takes 20 to 24 s and 74 MiB of peak RSS
+   before it is refused for its layout. There is no timeout and no child process: Python cannot stop
+   a thread, `asyncio.wait_for` would give up waiting while the parse went on and would release the
+   lock that keeps parses one at a time, and the brief asks for a worker thread. The checks add 35
+   to 65 % to the parse time of a real PTR (best of two runs, each alternated with the old code:
+   2.4 s became 3.3 s for the 26-page document).
+4. **Refusals (F1; replaces 12.1 point 8).** Reproduced: when the search answered 200 and a PTR or
+   the index answered 403 or 429 in the same poll, the 200 deleted the pause record, so every pause
+   was 15 minutes; a `Retry-After` of 7,200 s gave a 15-minute pause. Now the client reads 403, 407
+   and 429 itself (it passes them to `Http.request` as accepted statuses with `retries=0`), so the
+   2-minute cool-down of `Http` no longer starts for this host and `Retry-After` can be read. The
+   pause record (`house:pause`) is cleared only by an answer of the site to the same kind of request
+   that was refused (the search, the yearly index or a PTR). A refusal that comes less than a day
+   after the end of the last pause doubles it, up to a day; after a day without a refusal the next
+   pause is 15 minutes again. A longer `Retry-After` (seconds or an HTTP date) is followed, up to a
+   day. A refused index is also recorded as a failed index read, so it waits for its back-off
+   instead of being asked again after every pause. Evidence: the two cases above now pause 15, 30,
+   60, 120, 240, 480 and 960 minutes, and `Retry-After: 7200` pauses 120 minutes.
+5. **Answers that are not the site's own (F9; replaces 12.1 point 9).** A search answer that cannot
+   be read (or is over the size limit), a PTR answer that is not a PDF, and a redirect of any
+   request are counted per kind of request; the second in a row within a day is handled as a
+   refusal (point 4). Such an answer never clears a pause. The site's own answer of that kind resets
+   the count. An index answer that is not the ZIP stays with the index back-off. What a challenge
+   page from this site looks like is still unknown (section 10, point 8): this rule is inferred.
+6. **Filing dates lost with an index row (F2).** Reproduced: on a new desk whose first index read
+   failed, discover returned 512 undated references instead of 66; an index listing half the PTRs
+   gave 256 undated references, and one unreadable index row turned that old PTR into an undated
+   one. An undated reference is returned whatever the `since` date, and CONGRESS RADAR shows it as
+   new. Now a DocID keeps the filing date of the last index row that listed it: rows that a newer
+   index leaves out are kept in the stored record (`dropped`) with their dates, and one warning per
+   new index names them. While a year's index has never been read (and is not a 404), the DocIDs
+   that only its search lists are held back: they are not returned, `state()` counts them under
+   `held_back` and names them in `problems`, and discover raises `HouseError` when the search
+   answered but the index was never read, so the bot records a failed pass instead of passing old
+   PTRs off as new. Evidence: in the first case discover raises until the index is read and then
+   returns 66 dated references; the other two return 66 dated references, and the DocID whose row
+   was skipped keeps its date. A row that
+   `parse_index` skips on the very first index read of a desk still has no stored date: if the
+   search lists that DocID, it is returned undated.
+7. **The previous year (F4, F5).** The daily look at the previous year is noted whenever its search
+   answered, whatever its index did, so a broken previous-year index no longer makes the search run
+   at every poll (in February 2027 with a 2026 index the parser refuses: 1 search of 2026 a day
+   instead of 144). A failure of a year looked at once a day is a log warning and a `problems` entry;
+   discover raises only when a year watched at every poll could not be read (a new 2027 PTR was
+   returned at none of 144 polls before, at every poll now). A previous-year search that fails is
+   still retried at every poll until it answers.
+8. **Index timing kept in the store (F6).** The time of the last index answer, its status, and the
+   count and time of failures are kept in `house:checks:{year}`, not in the process. A new process
+   asks for the index no sooner than 12 hours after its last answer (a 404 is not trusted longer
+   than that), and the back-off of a failing index survives restarts. This departs from the brief's
+   "first call of a process", because the shipped deployment starts a new process every 15 minutes.
+   Evidence, 96 one-pass runs in 24 hours: a healthy index is asked 2 times (was 96), a broken one 7
+   (was 96), and in January 2 times each for 2027 and 2026 (was 96 each).
+9. **State (F7).** `state()` gives, per year, `search_failures`, `search_failed_at`, `search_error`,
+   `index_failures`, `index_failed_at` and `index_error`, a `problems` list (a search failing in a
+   row, PTRs held back) and `counts.held_back`.
+10. **Logging (F8, F10).** Anomalies are logged once, when a new search or index answer is stored:
+   names outside the verified shape, an address under another year, a DocID in two indexes, rows a
+   newer index leaves out, search rows that link to a PTR under a label other than `PTR Original`,
+   and a search that lists filings but no PTR where the last one listed some. Building references,
+   `discover` and `state()` log nothing.
+11. **pdfminer.six is imported directly (F11)** but only pdfplumber is declared in `pyproject.toml`,
+   which this module does not own; the change was reported. pdfplumber 0.11.10 and 0.11.11 both pin
+   pdfminer.six 20260107, the only version these checks were run with.
+
+Evidence after the changes: `tests/test_house_pdf.py` 215 tests and `tests/test_house.py` 160 (plus
+the live test), all passing under Python 3.13 (pdfplumber 0.11.11) and 3.10 (0.11.10) and in the
+time zones Asia/Tokyo and America/Los_Angeles; 31 of the poller tests fail on the code before the
+change, 23 of the 24 tests of the checks made before opening fail on the parser as committed before
+them (the 24th, a scan that must still be read, passes on both), and each of the 10 bounds of those
+checks, disabled alone, fails at least one test. On the 39 PDFs (35 from the recon and the 4 of
+12.2): 36 e-filed documents and 1,486 rows, a label count equal to the row count in each, no
+warning, 15 of 15 goldens equal, and the three scans read as paper with one warning each. 0.71 s a
+document on average (median 0.33 s, at most 3.3 to 3.8 s for the 23- and 26-page documents), of
+which the checks made before opening take at most 16 ms; at most 6.7 MiB of traced memory, and at
+most 54 MiB of peak RSS for a fresh process that parses one document, 3.6 MiB above what it holds
+after its imports.

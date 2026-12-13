@@ -22,6 +22,19 @@ with pdfplumber 0.11.10 and 0.11.11, which give identical results:
 * A paper PTR is a scan: no text on any page.
 * The ``Last-Modified`` header of an e-filed PDF is its filing instant: converted to U.S. Eastern
   time its date equals the filing date of the index for 444 of 444 documents.
+* The container (surveyed after the review of 2026-12-13, ``docs/sources/house.md`` 12.3): every
+  e-filed PTR has a classic cross-reference table and a page tree whose ``/Count`` is the number of
+  pages, and compresses every content stream and form with FlateDecode; each stream inflates to its
+  end with no byte after it. The scans use a cross-reference stream with object streams and draw
+  one image on each page.
+
+Damage and cost are checked before pdfplumber lays out a page (:func:`_scan_pdf`), and what pdfminer
+reads to open the file is read first by a bounded copy of its own parser (:class:`_Syntax`),
+because pdfminer, outside its process-wide strict mode, reads what it can and raises nothing, and
+has no bound of its own: a file read from recovered fragments, a page count that disagrees with the
+page tree, a stream that does not inflate to its end, a filter no PTR uses, a reference to a
+missing object, and anything over the limits below raise :class:`HouseParseError`, so a damaged
+document never comes back as a shorter one and a hostile one costs little.
 
 Inferred, never observed: a per-row comments label (mapped like the document-level one), an IPO
 answer of Yes (read from the position of the filled dot), amount brackets above
@@ -40,17 +53,18 @@ import zlib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 import pdfplumber
 from pdfminer.pdfcolor import PDFColorSpace
 from pdfminer.pdfdevice import PDFDevice
-from pdfminer.pdfdocument import PDFDocument, PDFXRefFallback
+from pdfminer.pdfdocument import PDFBaseXRef, PDFDocument, PDFXRef, PDFXRefFallback, PDFXRefStream
 from pdfminer.pdfexceptions import PDFObjectNotFound
 from pdfminer.pdfinterp import PDFGraphicState, PDFPageInterpreter, PDFResourceManager, PDFTextState
 from pdfminer.pdfpage import PDFPage
+from pdfminer.pdfparser import PDFParser
 from pdfminer.pdftypes import PDFStream, resolve1
-from pdfminer.psparser import literal_name
+from pdfminer.psparser import KWD, PSEOF, PSBaseParserToken, PSKeyword, literal_name
 from pdfminer.utils import Matrix, PathSegment, Rect
 from pdfplumber.page import Page
 
@@ -78,10 +92,16 @@ __all__ = [
     "LABEL_KEYS",
     "MAX_DOC_CONTENT",
     "MAX_INFLATED_BYTES",
+    "MAX_NESTING",
+    "MAX_OBJECTS",
+    "MAX_OBJECT_SYNTAX",
     "MAX_PAGE_CONTENT",
     "MAX_PDF_BYTES",
     "MAX_PDF_PAGES",
     "MAX_STREAM_BYTES",
+    "MAX_SYNTAX_BYTES",
+    "MAX_SYNTAX_TOKENS",
+    "MAX_XREF_SECTIONS",
     "PAGE_LIMITS",
     "SECTION_KEYS",
     "STATUS_LABEL_KEY",
@@ -108,14 +128,29 @@ MAX_PDF_PAGES = 80
 # page shows at most 3,392 bytes of text (73,082 in one document), paints at most 1,716 path segments
 # (33,656 in one document) and draws at most 2 XObjects. A page may have about 4 times the most seen
 # and a document about 3 times, the margin MAX_PDF_PAGES has over the 26 pages of the longest e-filed
-# PTR. The costliest file that passes every limit took 20 s and 70 MB to be refused for its layout.
+# PTR. The costliest file that passes every limit took 20 to 24 s and 74 MiB of peak RSS to be refused
+# for its layout; the 26-page PTR takes 3 to 4 s and 53 MiB. Every PDF has one cross-reference
+# section listing at most 146 objects (a 28-page scan), and no stream has more than one filter.
 MAX_STREAM_BYTES = 1024 * 1024  # one stream, inflated
 MAX_INFLATED_BYTES = 16 * 1024 * 1024  # every compressed stream of the document, inflated
 MAX_PAGE_CONTENT = 256 * 1024  # content one page runs, each form counted as often as it can be drawn
 MAX_DOC_CONTENT = 4 * 1024 * 1024  # the same, summed over the pages
 MAX_FORM_DEPTH = 4  # forms drawn inside forms; the PTRs nest one (the page 1 form)
+MAX_XREF_SECTIONS = 8  # cross-reference sections (an incremental update adds one); every PTR has 1
+MAX_OBJECTS = 2_000  # objects the cross-reference sections list
+# PDF syntax outside the streams, read before pdfminer opens the file (_Syntax). Measured on the 39
+# PDFs: at most 12,288 bytes read for one section or object, 627,220 for a document (4 KiB blocks,
+# some read twice), 3,342 tokens, and arrays and dictionaries 3 deep.
+MAX_OBJECT_SYNTAX = 64 * 1024  # bytes read for one cross-reference section or object, stream data aside
+MAX_SYNTAX_BYTES = 8 * 1024 * 1024  # the same, over the document
+MAX_SYNTAX_TOKENS = 100_000  # tokens of PDF syntax outside the streams, over the document
+MAX_NESTING = 16  # arrays and dictionaries inside one another
 PAGE_LIMITS: dict[str, int] = {"bytes of text": 16_384, "path segments": 8_000, "XObjects": 16}
-DOC_LIMITS: dict[str, int] = {"bytes of text": 220_000, "path segments": 100_000, "XObjects": 2 * MAX_PDF_PAGES}
+DOC_LIMITS: dict[str, int] = {
+    "bytes of text": 220_000,
+    "path segments": 100_000,
+    "XObjects": 2 * MAX_PDF_PAGES,
+}
 
 # --- the layout, as verified on 2026-12-13 -----------------------------------------------------------
 NUL = "\x00"
@@ -185,6 +220,9 @@ _DO_OPERATOR = re.compile(rb"(?<!" + _NOT_DELIMITER + rb")Do(?!" + _NOT_DELIMITE
 _FLATE = ("FlateDecode", "Fl")
 _KNOWN_FILTERS = frozenset({*_FLATE, "DCTDecode", "DCT", "CCITTFaxDecode", "CCF"})
 _PDF_WHITESPACE = b"\x00\t\n\x0c\r "
+_KEYWORD_OBJ = KWD(b"obj")
+_KEYWORD_XREF = KWD(b"xref")
+_ENDSTREAM = re.compile(rb"[\x00\t\n\x0c\r ]{0,32}endstream")  # after the data of a stream
 
 
 class HouseError(RuntimeError):
@@ -535,7 +573,8 @@ class _Reader:
         row = self._row
         if row is None:
             raise HouseParseError(
-                f"page {page_no}: a label before any row: {_clip(text)!r}; the table is not in the verified layout"
+                f"page {page_no}: a label before any row: {_clip(text)!r}; the table is not in the verified "
+                "layout"
             )
         value = self._visible(value)
         if name not in row.labels:
@@ -588,8 +627,8 @@ def _clip(text: str, limit: int = 160) -> str:
     return text if len(text) <= limit else text[:limit] + "..."
 
 
-def _inflate_checked(raw: bytes, objid: int) -> int:
-    """Inflate one FlateDecode stream to its end and return its size; damage or excess raises.
+def _inflate_checked(raw: bytes, objid: int) -> bytes:
+    """Inflate one FlateDecode stream to its end and return it; damage or excess raises.
 
     zlib checks the Adler-32 sum that ends the stream, so a stream that inflates to its end is the one
     its generator wrote. pdfminer, outside its process-wide strict mode, instead keeps whatever
@@ -602,7 +641,9 @@ def _inflate_checked(raw: bytes, objid: int) -> int:
     try:
         data = inflater.decompress(raw, MAX_STREAM_BYTES + 1)
     except zlib.error as exc:
-        raise HouseParseError(f"stream object {objid} of the PDF is damaged: it does not inflate ({exc})") from exc
+        raise HouseParseError(
+            f"stream object {objid} of the PDF is damaged: it does not inflate ({exc})"
+        ) from exc
     if len(data) > MAX_STREAM_BYTES:
         raise HouseParseError(
             f"stream object {objid} of the PDF inflates to more than {MAX_STREAM_BYTES:,} bytes, "
@@ -618,7 +659,7 @@ def _inflate_checked(raw: bytes, objid: int) -> int:
             f"stream object {objid} of the PDF is damaged: {len(inflater.unused_data):,} bytes follow the "
             "end of its compressed data"
         )
-    return len(data)
+    return data
 
 
 def _in_file(doc: PDFDocument, objid: int) -> bool:
@@ -635,17 +676,389 @@ def _in_file(doc: PDFDocument, objid: int) -> bool:
     return False
 
 
+class _NoDocument:
+    """What pdfminer's parser asks of the document before any is open: no decryption, no object found.
+
+    An indirect reference then resolves to nothing, as it does in pdfminer while it is still reading
+    the cross-reference sections.
+    """
+
+    decipher = None
+
+    def getobj(self, objid: int) -> object:
+        raise PDFObjectNotFound(objid)
+
+
+class _SyntaxBudget:
+    """What the parsers of one document have read: tokens and bytes of PDF syntax outside the streams.
+
+    Against ``MAX_SYNTAX_TOKENS`` and ``MAX_SYNTAX_BYTES``: objects may overlap in the file, so the
+    bytes one object may read (``MAX_OBJECT_SYNTAX``) times ``MAX_OBJECTS`` would allow 128 MiB.
+    """
+
+    def __init__(self) -> None:
+        self.tokens = 0
+        self.bytes = 0
+
+    def token(self) -> None:
+        self.tokens += 1
+        if self.tokens > MAX_SYNTAX_TOKENS:
+            raise HouseParseError(
+                f"the PDF holds more than {MAX_SYNTAX_TOKENS:,} tokens of PDF syntax outside its streams, "
+                "the most this parser accepts for one document"
+            )
+
+    def block(self, size: int) -> None:
+        self.bytes += size
+        if self.bytes > MAX_SYNTAX_BYTES:
+            raise HouseParseError(
+                f"the cross-reference sections and objects of the PDF take more than {MAX_SYNTAX_BYTES:,} "
+                "bytes of reading, the most this parser accepts for one document"
+            )
+
+
+class _Syntax(PDFParser):
+    """pdfminer's own parser, bounded, for everything that is read before pdfminer opens the file.
+
+    pdfminer reads PDF syntax without any bound: a 1 MB object of opening brackets took 197 MB and
+    a 20 MB string 27 s before this parser existed (each opening bracket keeps a list, and a long
+    token or line is joined 4 KiB at a time). This parser counts every token and every 4 KiB block
+    it reads against the budget of the document (:class:`_SyntaxBudget`), refuses arrays and
+    dictionaries nested more than ``MAX_NESTING`` deep, and stops after ``limit`` bytes since
+    :meth:`begin` (one cross-reference section or one object), which also bounds a single token or
+    line; pdfminer later reads the same objects the same way. It takes a stream only when its
+    ``/Length`` is a number in its dictionary and ``endstream`` follows that many bytes after at
+    most a few line ends, so that pdfminer, which looks for ``endstream`` line by line when the
+    length is wrong, never has to. With ``streams=False`` (the objects of an object stream, which
+    are never streams) it refuses the ``stream`` keyword.
+    """
+
+    def __init__(self, data: bytes, budget: _SyntaxBudget, *, streams: bool = True) -> None:
+        self.data = data
+        self.budget = budget
+        self.streams = streams
+        self.what = "the PDF"
+        self.limit = MAX_OBJECT_SYNTAX
+        self.taken = 0
+        super().__init__(io.BytesIO(data))
+        self.set_document(cast(PDFDocument, _NoDocument()))
+
+    def begin(self, what: str, limit: int = MAX_OBJECT_SYNTAX) -> None:
+        """Start reading one section or object: its name for messages, and a fresh byte limit."""
+        self.what, self.limit, self.taken = what, limit, 0
+
+    def fillbuf(self) -> bool:
+        if self.charpos < len(self.buf):
+            return False
+        refilled = super().fillbuf()
+        self.taken += len(self.buf)
+        if self.taken > self.limit:
+            raise HouseParseError(
+                f"{self.what} of the PDF runs to more than {self.limit:,} bytes of PDF syntax, the most "
+                "this parser reads for one"
+            )
+        self.budget.block(len(self.buf))
+        return refilled
+
+    def nexttoken(self) -> tuple[int, PSBaseParserToken]:
+        token = super().nexttoken()
+        self.budget.token()
+        return token
+
+    def start_type(self, pos: int, type: str) -> None:  # the name pdfminer gives the parameter
+        if len(self.context) >= MAX_NESTING:
+            raise HouseParseError(
+                f"{self.what} of the PDF nests arrays and dictionaries more than {MAX_NESTING} deep"
+            )
+        super().start_type(pos, type)
+
+    def do_keyword(self, pos: int, token: PSKeyword) -> None:
+        if token is not self.KEYWORD_STREAM:
+            super().do_keyword(pos, token)
+            return
+        if not self.streams:
+            raise HouseParseError(f"{self.what} of the PDF holds a stream, which an object stream cannot")
+        entries = self.pop(1)
+        attrs = entries[0][1] if entries else None
+        length = attrs.get("Length") if isinstance(attrs, dict) else None
+        if (
+            not isinstance(attrs, dict)
+            or not isinstance(length, int)
+            or isinstance(length, bool)
+            or length < 0
+        ):
+            raise HouseParseError(
+                f"the PDF could not be read: {self.what} is a stream without a /Length number in its "
+                "dictionary; every stream of the PTRs verified on 2026-12-13 has one"
+            )
+        self.seek(pos)
+        _, line = self.nextline()  # the keyword and its line end, read as pdfminer reads them
+        start = pos + len(line)
+        end = _ENDSTREAM.match(self.data, start + length)
+        if end is None:
+            raise HouseParseError(
+                f"{self.what} of the PDF is damaged: endstream does not follow the {length:,} bytes of data "
+                "its /Length gives"
+            )
+        self.seek(end.end())
+        self.push((pos, PDFStream(attrs, self.data[start : start + length])))
+
+
+def _startxref(data: bytes) -> int:
+    """The offset given after the last ``startxref`` line, found as pdfminer finds it, in the last 1 KiB.
+
+    pdfminer searches the whole file backwards, joining 4 KiB blocks while a line goes on, which is
+    quadratic in a file without line ends; every PTR has the line in its last 40 bytes.
+    """
+    tail = data[-1024:]
+    lines = re.split(rb"[\r\n]", tail)
+    if len(tail) < len(data):
+        lines = lines[1:]  # the first line of the tail may be cut
+    previous = b""
+    for line in reversed(lines):
+        line = line.strip()
+        if line == b"startxref":
+            if not previous.isdigit() or int(previous) >= 2**31:
+                raise HouseParseError(
+                    f"the PDF could not be read: its startxref value {_clip(repr(previous), 40)} is not an "
+                    "offset"
+                )
+            return int(previous)
+        if line:
+            previous = line
+    raise HouseParseError("the PDF could not be read: it has no startxref line in its last 1,024 bytes")
+
+
+def _object_at(parser: _Syntax, pos: int, objid: int | None, what: str) -> tuple[int, object]:
+    """The number and the value of the object that starts at byte ``pos`` (``N G obj``), streams not decoded.
+
+    For ``objid`` not None, N must be ``objid``: pdfminer would look further on for an object that is
+    not where its entry says, and what it found there could not be checked here.
+    """
+    parser.begin(what)
+    parser.seek(pos)
+    try:
+        _, number = parser.nexttoken()
+        parser.nexttoken()
+        _, keyword = parser.nexttoken()
+        if (
+            keyword is not _KEYWORD_OBJ
+            or not isinstance(number, int)
+            or isinstance(number, bool)
+            or (objid is not None and number != objid)
+        ):
+            raise HouseParseError(
+                f"the PDF could not be read: {what} is not at byte {pos:,}, where it should start"
+            )
+        _, value = parser.nextobject()
+    except PSEOF as exc:
+        raise HouseParseError(f"the PDF could not be read: {what} runs past the end of the file") from exc
+    return number, value
+
+
+def _decode_checked(number: int, value: object, what: str) -> bytes:
+    """Check a stream that pdfminer decodes while it opens the file, and return it decoded."""
+    if not isinstance(value, PDFStream):
+        raise HouseParseError(f"the PDF could not be read: {what} is not a stream")
+    filters = [literal_name(f) for f, _params in value.get_filters()]
+    if len(filters) > 1 or (filters and filters[0] not in _FLATE):
+        raise HouseParseError(
+            f"{what} of the PDF uses the filters {', '.join(_clip(name, 40) for name in filters)}; every PTR "
+            "verified on 2026-12-13 compresses it with FlateDecode alone or not at all"
+        )
+    raw = value.rawdata or b""
+    return _inflate_checked(raw, number) if filters else raw
+
+
+def _count_entries(section: PDFXRefStream) -> int:
+    """How many entries a decoded cross-reference stream declares; more than its data holds raises."""
+    widths = (section.fl1, section.fl2, section.fl3)
+    if (
+        not all(isinstance(w, int) and not isinstance(w, bool) and 0 <= w <= 8 for w in widths)
+        or not section.entlen
+    ):
+        raise HouseParseError(
+            "the cross-reference stream of the PDF has field widths that are not 0 to 8 bytes: "
+            f"{_clip(repr(widths), 40)}"
+        )
+    declared = 0
+    for start, count in section.ranges:
+        if not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in (start, count)):
+            raise HouseParseError(
+                "the cross-reference stream of the PDF has an /Index that is not pairs of numbers"
+            )
+        declared += count
+    held = len(section.data or b"") // section.entlen
+    if declared > held:
+        raise HouseParseError(
+            f"the cross-reference stream of the PDF declares {declared:,} entries but holds {held:,}"
+        )
+    if declared > MAX_OBJECTS:
+        raise HouseParseError(
+            f"the cross-reference stream of the PDF declares {declared:,} entries, more than the "
+            f"{MAX_OBJECTS:,} objects this parser accepts"
+        )
+    return declared
+
+
+def _read_sections(parser: _Syntax) -> tuple[list[PDFBaseXRef], int]:
+    """Every cross-reference section, read as pdfminer reads them; also the bytes their streams decode to.
+
+    From the last ``startxref`` on, following ``/XRefStm`` and ``/Prev``. A cross-reference stream
+    is checked (:func:`_decode_checked`) before pdfminer's own reader decodes it.
+    """
+    sections: list[PDFBaseXRef] = []
+    decoded = 0
+    pending = [_startxref(parser.data)]
+    seen: set[int] = set()
+    while pending:
+        pos = pending.pop()
+        if pos in seen:
+            raise HouseParseError(
+                "the PDF could not be read: its cross-reference sections point back to each other"
+            )
+        seen.add(pos)
+        if len(seen) > MAX_XREF_SECTIONS:
+            raise HouseParseError(
+                f"the PDF has more than {MAX_XREF_SECTIONS} cross-reference sections, the most this "
+                "parser accepts"
+            )
+        parser.begin(f"the cross-reference section at byte {pos:,}")
+        parser.seek(pos)
+        token_pos, token = parser.nexttoken()
+        section: PDFBaseXRef
+        if isinstance(token, int) and not isinstance(token, bool):
+            what = f"the cross-reference stream at byte {token_pos:,}"
+            number, value = _object_at(parser, token_pos, None, what)
+            if not isinstance(value, PDFStream) or literal_name(value.get("Type")) != "XRef":
+                raise HouseParseError(f"the PDF could not be read: {what} is not a cross-reference stream")
+            decoded += len(_decode_checked(number, value, what))
+            parser.seek(token_pos)
+            section = PDFXRefStream()
+            section.load(parser)
+            _count_entries(section)
+        else:
+            if token is _KEYWORD_XREF:
+                parser.nextline()
+            section = PDFXRef()
+            section.load(parser)
+        sections.append(section)
+        trailer = section.get_trailer()
+        for key in ("Prev", "XRefStm"):  # the last pushed is read first: /XRefStm before /Prev, as pdfminer
+            if key in trailer:
+                offset = trailer[key]
+                if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+                    raise HouseParseError(
+                        f"the PDF could not be read: the /{key} of a cross-reference section is not a "
+                        "byte offset"
+                    )
+                pending.append(offset)
+    return sections, decoded
+
+
+def _read_object_stream(content: bytes, budget: _SyntaxBudget, what: str) -> None:
+    """Read every object of a decoded object stream, as pdfminer does the first time it needs one of them.
+
+    pdfminer reads the whole stream at once (``PDFDocument._get_objects``); this reads the same tokens
+    with :class:`_Syntax`, against the budget of the document. The data is at most
+    ``MAX_STREAM_BYTES`` (:func:`_inflate_checked`), which is the byte limit here.
+    """
+    parser = _Syntax(content, budget, streams=False)
+    parser.begin(what, MAX_STREAM_BYTES + parser.BUFSIZ)
+    try:
+        while True:
+            parser.nextobject()
+    except PSEOF:
+        return
+
+
+def _check_before_opening(data: bytes) -> None:
+    """Read and check, before pdfminer opens the file, everything pdfminer reads to open it and its objects.
+
+    pdfminer decodes a cross-reference stream in full while it opens a file, and an object stream
+    in full the first time it reads an object kept in one; when the cross-reference data is unusable
+    it decodes every object stream it can find, and it reads the syntax of any object without bound
+    (:class:`_Syntax`). All of that happens before :func:`_check_streams` can run: a 262 KB file
+    whose cross-reference stream inflates to 256 MiB took 547 MB, and a 616-byte one whose stream
+    declares 2**31 entries took 2.3 GB, before these checks. So the cross-reference sections are
+    read here first (:func:`_read_sections`), with pdfminer's own parser bounded, then the syntax of
+    every object they place in the file, and every object stream they refer to is checked like a
+    cross-reference stream and its objects read (:func:`_read_object_stream`). A file whose sections
+    cannot be read raises, so pdfminer's recovery never runs. Also refused: more than
+    ``MAX_OBJECTS`` objects or ``MAX_XREF_SECTIONS`` sections, an object that is not where its entry
+    says, and an encrypted file with a cross-reference stream, whose object streams pdfminer would
+    decrypt and decode before they could be checked here.
+
+    Verified 2026-12-13: each of the 39 PDFs has one section. In the 36 e-filed PTRs (24 encrypted)
+    it is a table of at most 76 objects, and nothing is decoded while they open; in the three scans
+    it is a stream of at most 146 objects, and that stream and one object stream are decoded.
+    """
+    budget = _SyntaxBudget()
+    parser = _Syntax(data, budget)
+    try:
+        sections, decoded = _read_sections(parser)
+        if decoded > MAX_INFLATED_BYTES:
+            raise HouseParseError(
+                f"the streams pdfminer decodes while it opens the PDF inflate to more than "
+                f"{MAX_INFLATED_BYTES:,} bytes, the most this parser accepts for one document"
+            )
+        listed = sum(sum(1 for _ in section.get_objids()) for section in sections)
+        if listed > MAX_OBJECTS:
+            raise HouseParseError(
+                f"the cross-reference data of the PDF lists {listed:,} objects, more than the "
+                f"{MAX_OBJECTS:,} this parser accepts"
+            )
+        streams = [section for section in sections if isinstance(section, PDFXRefStream)]
+        if streams and any("Encrypt" in section.get_trailer() for section in sections):
+            raise HouseParseError(
+                "the PDF is encrypted and has a cross-reference stream: its object streams would be "
+                "decrypted and decoded before they could be checked, and no PTR verified on 2026-12-13 "
+                "is built this way"
+            )
+        holders: set[int] = set()
+        for section in streams:
+            for objid in section.get_objids():
+                holder, _index, _generation = section.get_pos(objid)
+                if holder is not None:
+                    holders.add(holder)
+        for section in sections:
+            for objid in section.get_objids():
+                inside, pos, _generation = section.get_pos(objid)
+                if inside is not None:  # kept in an object stream, read with it
+                    continue
+                what = f"object stream {objid}" if objid in holders else f"object {objid}"
+                number, value = _object_at(parser, pos, objid, what)
+                if objid not in holders:
+                    continue
+                content = _decode_checked(number, value, what)
+                decoded += len(content)
+                if decoded > MAX_INFLATED_BYTES:
+                    raise HouseParseError(
+                        f"the streams pdfminer decodes while it opens the PDF inflate to more than "
+                        f"{MAX_INFLATED_BYTES:,} bytes, the most this parser accepts for one document"
+                    )
+                _read_object_stream(content, budget, what)
+    except HouseParseError:
+        raise
+    except Exception as exc:  # pdfminer raises many unrelated types on damaged input
+        raise HouseParseError(
+            f"the PDF could not be read: its cross-reference data is unusable ({type(exc).__name__}: "
+            f"{_clip(str(exc))}); it is not read from recovered fragments"
+        ) from exc
+
+
 def _check_streams(doc: PDFDocument) -> set[int]:
-    """Check every stream object of the file before pdfminer decodes any of them.
+    """Check every stream object of the file before pdfminer decodes it to read a page.
 
     Every object the cross-reference table places in the file must be readable, so that no
-    reference silently resolves to nothing. Every stream must use only filters seen on 2026-12-13
-    (FlateDecode for content, fonts and object streams; DCTDecode and CCITTFaxDecode for images),
-    which also keeps out the decoders that can be made to expand without limit. Every FlateDecode
-    stream except images is inflated to its end (:func:`_inflate_checked`); images are skipped
-    because nothing here decodes them. Returns the object numbers whose bytes were verified this
-    way. A stream that pdfminer decoded while it opened the file (a cross-reference stream, seen
-    only in the scans) can no longer be checked and is not in the result.
+    reference silently resolves to nothing. Every stream must have at most one filter (none of the
+    39 PDFs has more), one seen on 2026-12-13 (FlateDecode for content, fonts and object streams;
+    DCTDecode and CCITTFaxDecode for images), which also keeps out the decoders that can be made to
+    expand without limit. Every FlateDecode stream except images is inflated to its end
+    (:func:`_inflate_checked`); images are skipped because nothing here decodes them. Returns the
+    object numbers whose bytes were verified this way. The streams pdfminer decoded while it opened
+    the file were checked before (:func:`_check_before_opening`); a cross-reference stream is not
+    an object pdfminer can read again, so it is not in the result.
     """
     verified: set[int] = set()
     inflated = 0
@@ -661,6 +1074,11 @@ def _check_streams(doc: PDFDocument) -> set[int]:
         if not isinstance(obj, PDFStream) or obj.rawdata is None:
             continue
         filters = [literal_name(f) for f, _params in obj.get_filters()]
+        if len(filters) > 1:
+            raise HouseParseError(
+                f"stream object {objid} of the PDF has {len(filters)} filters; no PTR verified on 2026-12-13 "
+                "has more than one"
+            )
         unknown = [name for name in filters if name not in _KNOWN_FILTERS]
         if unknown:
             raise HouseParseError(
@@ -672,7 +1090,7 @@ def _check_streams(doc: PDFDocument) -> set[int]:
         raw = obj.rawdata
         if obj.decipher is not None:
             raw = obj.decipher(objid, obj.genno or 0, raw, obj.attrs)
-        inflated += _inflate_checked(raw, objid)
+        inflated += len(_inflate_checked(raw, objid))
         if inflated > MAX_INFLATED_BYTES:
             raise HouseParseError(
                 f"the streams of the PDF inflate to more than {MAX_INFLATED_BYTES:,} bytes, the most this "
@@ -713,13 +1131,17 @@ def _content_cost(
     fonts = resolve1(names.get("Font"))
     for name, value in fonts.items() if isinstance(fonts, dict) else ():
         if not isinstance(resolve1(value), dict):
-            raise HouseParseError(f"{where}: the font {_clip(str(name), 40)} it names is missing from the PDF")
+            raise HouseParseError(
+                f"{where}: the font {_clip(str(name), 40)} it names is missing from the PDF"
+            )
     xobjects = resolve1(names.get("XObject"))
     forms: list[PDFStream] = []
     for name, value in xobjects.items() if isinstance(xobjects, dict) else ():
         xobject = resolve1(value)
         if not isinstance(xobject, PDFStream):
-            raise HouseParseError(f"{where}: the XObject {_clip(str(name), 40)} it names is missing from the PDF")
+            raise HouseParseError(
+                f"{where}: the XObject {_clip(str(name), 40)} it names is missing from the PDF"
+            )
         if literal_name(xobject.get("Subtype")) == "Form":
             forms.append(xobject)
     calls = len(_DO_OPERATOR.findall(data))
@@ -812,7 +1234,7 @@ class _Budget(PDFDevice):
 
 
 def _check_drawing(pages: list[PDFPage]) -> list[int]:
-    """Run pdfminer's interpreter over every page with :class:`_Budget`; return the pages that draw no image."""
+    """Run pdfminer's interpreter over every page with :class:`_Budget`; return the pages without an image."""
     budget = _Budget(PDFResourceManager(caching=True))
     interpreter = PDFPageInterpreter(budget.rsrcmgr, budget)
     without_image: list[int] = []
@@ -825,13 +1247,15 @@ def _check_drawing(pages: list[PDFPage]) -> list[int]:
 
 
 def _scan_pdf(data: bytes) -> _Scan:
-    """Open the PDF, check it and read every page. Any failure of the PDF libraries is a :class:`HouseParseError`.
+    """Open, check and read the PDF; any failure of the PDF libraries becomes a :class:`HouseParseError`.
 
-    Checked before pdfplumber lays out a page: the page count against the page tree, every stream
-    (:func:`_check_streams`), the references and the content cost of every page
-    (:func:`_page_cost`), and what the pages draw (:class:`_Budget`). Checked after: the content of a
-    document with text must all have been verified, and a document without text must show an image
-    on every page, as the three scans verified on 2026-12-13 do (one image on each of 30 pages).
+    Checked before pdfminer opens the file: the cross-reference data and every stream decoded while
+    it opens (:func:`_check_before_opening`). Checked before pdfplumber lays out a page: the page
+    count against the page tree, every stream (:func:`_check_streams`), the references and the
+    content cost of every page (:func:`_page_cost`), and what the pages draw (:class:`_Budget`).
+    Checked after: the content of a document with text must all have been verified, and a document
+    without text must show an image on every page, as the three scans verified on 2026-12-13 do (one
+    image on each of 30 pages).
     """
     if not data:
         raise HouseParseError("the document is empty (0 bytes)")
@@ -843,6 +1267,7 @@ def _scan_pdf(data: bytes) -> _Scan:
         raise HouseParseError("the document is not a PDF (no %PDF- header)")
     if b"%%EOF" not in data[-1024:]:
         raise HouseParseError("the PDF is truncated (no %%EOF marker at its end)")
+    _check_before_opening(data)
     reader = _Reader()
     try:
         with pdfplumber.open(io.BytesIO(data)) as pdf:
@@ -907,9 +1332,9 @@ def _scan_pdf(data: bytes) -> _Scan:
         unchecked = sorted(run - verified)
         if unchecked:
             raise HouseParseError(
-                f"the PDF has text, but its content stream object {unchecked[0]} is not FlateDecode-compressed, "
-                "so it cannot be checked for damage; every e-filed PTR verified on 2026-12-13 compresses all "
-                "of its content"
+                f"the PDF has text, but its content stream object {unchecked[0]} is not "
+                "FlateDecode-compressed, so it cannot be checked for damage; every e-filed PTR verified on "
+                "2026-12-13 compresses all of its content"
             )
     elif without_image:
         raise HouseParseError(
@@ -1109,7 +1534,9 @@ def _check_against_ref(ref: ReportRef, scan: _Scan, signed_date: str | None, war
 def parse_ptr_pdf(data: bytes, ref: ReportRef, *, last_modified: str | None = None) -> PtrReport:
     """Parse the bytes of one PTR PDF into a :class:`~insiderdesk.sources.ptr.PtrReport`.
 
-    Synchronous and CPU-bound (about 75 ms a page): the client runs it in a worker thread.
+    Synchronous and CPU-bound: about 0.15 s a page measured on 2026-12-13, a third of it the checks
+    made before layout, 3 to 4 s for the 26-page PTR, and at most about 24 s for a file built to
+    stay just under every limit. The client runs it in a worker thread.
 
     * E-filed (text) report: one ``PtrRow`` per transaction, numbered ``"1"``, ``"2"`` ... in
       document order. Identical rows are legitimate and are kept. ``filed_at`` is ``last_modified``
@@ -1118,10 +1545,20 @@ def parse_ptr_pdf(data: bytes, ref: ReportRef, *, last_modified: str | None = No
       ``ref.filing_date`` at 00:00 U.S. Eastern when the index gave one. The filer name is then the
       one of ``ref``, because the scan prints none that can be read.
 
-    Raises :class:`HouseParseError` for input over ``MAX_PDF_BYTES`` or ``MAX_PDF_PAGES``, for a
-    damaged or truncated PDF, for a text PDF that is not the verified layout, and when the
-    self-check fails: the rows found by position must be as many as the filing-status labels
-    counted in the flat text. A partial result is never returned.
+    Raises :class:`HouseParseError` for input over ``MAX_PDF_BYTES`` or ``MAX_PDF_PAGES``; for a
+    damaged or truncated PDF (cross-reference data that cannot be read as written or that loops, an
+    object that is not where its entry says, a page count that disagrees with the page tree, an
+    object or stream that cannot be read or does not inflate to its end, a stream whose ``/Length``
+    is not a number followed by ``endstream``, a filter no PTR uses or more than one, text drawn by
+    content that could not be checked); for an encrypted PDF with a cross-reference stream; for a
+    document over the other limits (``MAX_XREF_SECTIONS``, ``MAX_OBJECTS``, ``MAX_OBJECT_SYNTAX``,
+    ``MAX_SYNTAX_BYTES``, ``MAX_SYNTAX_TOKENS``, ``MAX_NESTING``, ``MAX_STREAM_BYTES``,
+    ``MAX_INFLATED_BYTES``, ``MAX_PAGE_CONTENT``, ``MAX_DOC_CONTENT``, ``PAGE_LIMITS``,
+    ``DOC_LIMITS``, forms nested deeper than ``MAX_FORM_DEPTH``); for a document without text that
+    does not show an image on every page; for a text PDF that is not the verified layout, including a
+    table line or a label it cannot place; and when the self-check fails: the rows found by position
+    must be as many as the filing-status labels counted in the flat text. A partial result is never
+    returned.
 
     A cell that cannot be read leaves its field ``None`` and adds a warning naming the row, the
     field and the raw text; the row is kept.

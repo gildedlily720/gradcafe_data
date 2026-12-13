@@ -21,7 +21,8 @@ ws-subscriptions-clob.polymarket.com 1.
 Status codes: 291 x 200, 4 x 307, 14 x 400, 1 x 401, 1 x 403, 6 x 404, 2 x 410. No 429 was seen.
 
 Contents: 107 raw response bodies (1,144,517 bytes as committed; 1,208,648 as received), one derived request log (`exchanges.json`), ten
-golden files in `expected/`. The whole directory is about 1.7 MB.
+golden files in `expected/`, and 2 live answers captured later the same day while the client was built (listed at the end,
+not in `exchanges.json`). The whole directory is about 1.7 MB.
 
 ## Reading rules
 
@@ -335,6 +336,18 @@ Schema of the six receipt files: `fixture`, `note`, `transaction_hash`, `block_n
 `metadata`, then the derived `wallet`, `shares`, `usdc`, `price_10dp`, `fee_usdc`,
 `usdc_size_as_data_api`), `orders_matched[]`, `fees_charged[]`, `data_api_rows[]` (the matching raw
 row's fields plus `matches_fill_log_index`).
+
+## Live answers captured after the recon
+
+Two whole response bodies, captured on 2026-12-13 by the agent that built `sources/polymarket.py`,
+with the project's generic User-Agent through insiderdesk's own HTTP layer (no cookie stored or
+sent, no key). They are not in `exchanges.json`, which covers the recon only. Not changed in any
+byte; no profile field occurs in either.
+
+| File | Bytes | SHA-256 | Request | Date (UTC) | What it shows |
+|---|---:|---|---|---|---|
+| `gamma_markets_keyset_recurring_live.json` | 54,022 | `0aaa25d1958956140a017176eb293736bf9449b3e479ac80d174efb8e8bc2ad2` | `GET https://gamma-api.polymarket.com/markets/keyset?condition_ids=<7 ids>&closed=any` | 09:51:33 | Series `recurrence` codes (`5m`, `15m`, `hourly`, `daily`, `weekly`, `monthly`) with the markets' own windows (spec 7.2, series recurrence). The source of `synthetic/gamma_markets_keyset_updown_synthetic.json` |
+| `dataapi_resolutions_v2_resolved_live.json` | 1,205 | `a7f9d9639abb4c1a989079697e3f54b7681cc4fce0207056fd2bb16e029eb4eb` | `GET https://data-api.polymarket.com/v2/resolutions?condition=<3 ids>` | 09:56:58 | A resolved native V2 condition (`payouts` `[1000000, 0]`, `reporter`, `market_type`), an `active` row and a `posed` row whose `last_update_timestamp` is epoch seconds as a string (spec 7.5). Kept until 2026-12-13 as `synthetic/resolutions_v2_resolved_synthetic.json`, a name that wrongly called it hand-made |
 
 ### How the golden files were verified
 

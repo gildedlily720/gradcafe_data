@@ -114,7 +114,12 @@ terminal has a panel for it.
 | meaningful | 4 | every counted wallet's net buying is at least $1,000 |
 | opposing | -8 each, floor -20 | tracked wallets sold this outcome or bought the other side in the window |
 | thin market | -10 | the market has under $10,000 of liquidity |
-| dissolved | -100 | wallets sold out (or hedged with the other outcome) while the window was still open, and fewer than `WHALE_MIN_WALLETS` net buyers are left. The signal stays on record and is killed |
+| dissolved | -100, veto | wallets sold out (or hedged with the other outcome) while the window was still open, and fewer than `WHALE_MIN_WALLETS` net buyers are left. The signal stays on record and is killed |
+
+A **veto** means the signal's claim no longer holds. It holds the total at 0, and the signal fails
+whatever the threshold or the other components. The -100 alone would not be enough: a very strong
+cluster sums to as much as 112 before the cap, which would leave 12 points, above a threshold set
+that low.
 
 Worked examples:
 

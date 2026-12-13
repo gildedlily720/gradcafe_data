@@ -434,11 +434,16 @@ ROLE_ORDER: tuple[str, ...] = (
 #   president  President | President and Director
 #   coo        Chief Operating Officer | COO
 #   officer    Vice Chairman | Vice President | Senior Vice President, Sales | General Counsel | ""
+#              Chief Executive Officer (Retired)
 #              Deputy CEO | Former CEO | Assistant to the President | Office of the CEO
 #              Assistant to the President and CEO | Chief of Staff to the Chairman, President and CEO
 #              Chairman Emeritus | CEO-Elect            (not the holder)
 #              CEO, North America | President - Refining | President of Subsidiary | Division President
 #              President and CEO, Acme Division       (scoped to a unit: the scope covers both titles)
+#
+# A bracket that only dates the office ("(effective December 1, 2026)", "(until 12/31/2026)", "(1)")
+# and footnote marks ("*", "†") are dropped before the title is read; a bracket that names the office
+# ("(Interim)", "(Principal Executive Officer)", "(Retired)") is read like the rest of the title.
 #
 # Known limits: "Group President" stays president (in some companies that is a unit head), and a
 # title that names the registrant itself after "of" ("CEO of Acme Robotics Inc") reads as scoped,
@@ -482,6 +487,12 @@ _TITLE_WORDS = frozenset(
     "CLO CMO CRO CSO CCO CHRO 10% TEN OWNER AND HEAD PARTNER PORTFOLIO COUNSEL NON LEAD INDEPENDENT".split()
 )
 _SEE_REMARKS = re.compile(r"\bSEE\b[^;,]{0,20}\bREMARKS?\b(?:\s+(?:BELOW|SECTION))?", re.I)
+_DATING_NOTE = re.compile(
+    r"\((?:[^()]*\d[^()]*|\s*(?:effective|until|through|thru|as of|since|from|starting|beginning|"
+    r"commencing|appointed|elected)\b[^()]*)\)",
+    re.I,
+)
+_MARKS = re.compile(r"[*\u2020\u2021#]+")
 _ANY_TITLE_WORD = re.compile(
     r"\b(?:OFFICER|PRESIDENT|CHIEF|CHAIR\w*|CEO|CFO|COO|COUNSEL|SECRETARY|TREASURER|CONTROLLER|DIRECTOR|"
     r"[ES]?VP|FOUNDER|MANAGER|PARTNER)\b",
@@ -500,8 +511,9 @@ _TITLE_LABEL_STOP = re.compile(r";|\.(?:\s+(?P<word>[\w%]+)|\s*$)")
 
 
 def _title_clauses(text: str) -> list[str]:
-    """Upper-case clauses with punctuation reduced to `` , `` (a separator) and ``AND``."""
-    value = text.upper()
+    """Upper-case clauses with punctuation reduced to `` , `` (a separator) and ``AND``; dating
+    brackets and footnote marks are dropped first."""
+    value = _MARKS.sub(" ", _DATING_NOTE.sub(" ", text)).upper()
     value = re.sub(r"(?<=[A-Z]{5})\.(?=\s|$)", " ; ", value)  # "... Officer. Exhibit 24" ends a clause
     value = value.replace(".", "")  # C.E.O. -> CEO, Sr. -> SR
     value = re.sub(r"[&+/]", " AND ", value)
@@ -590,36 +602,55 @@ def _title_from_remarks(remarks: str) -> str | None:
     return None
 
 
+def _title_classes(title: str) -> set[str]:
+    classes: set[str] = set()
+    for clause in _title_clauses(title):
+        classes |= _clause_classes(clause)
+    return classes
+
+
+def _other_text(owner: ReportingOwner) -> str:
+    """The "other" relationship text when that box is ticked and the text does not just point at
+    the remarks (remarks of joint filings often describe somebody else's offices)."""
+    text = _clean(owner.other_text) if owner.is_other else ""
+    return "" if _says_see_remarks(text) else text
+
+
 def role_class(owner: ReportingOwner, remarks: str = "") -> str:
     """The owner's highest role, one of :data:`ROLE_ORDER`.
 
     An officer is classified from the officer title; a blank or unrecognised title is ``officer``.
     When the title says to see the remarks, a title labelled in the remarks is read on its own and
-    otherwise all of the remarks are read. Without the officer box the relationship boxes decide:
-    ``director``, then ``ten_percent_owner``, then ``other``.
+    otherwise all of the remarks are read. Without the officer box the title does not count: a chief
+    office named in the "other" text counts ("Chairman of the Board" typed there by a director is
+    ``chair``), else the relationship boxes decide: ``director``, then ``ten_percent_owner``, then
+    ``other``.
     """
     if not owner.is_officer:
+        chief = _title_classes(_other_text(owner)) - {"officer"}
+        if chief:
+            return next(name for name in ROLE_ORDER if name in chief)
         if owner.is_director:
             return "director"
         return "ten_percent_owner" if owner.is_ten_percent_owner else "other"
     title = owner.officer_title or ""
     if _says_see_remarks(title):
         title = _SEE_REMARKS.sub(" ", title) + " ; " + (_labelled_title(remarks) or remarks)
-    classes: set[str] = set()
-    for clause in _title_clauses(title):
-        classes |= _clause_classes(clause)
+    classes = _title_classes(title)
     return next((name for name in ROLE_ORDER if name in classes), "officer")
 
 
 def role_title(owner: ReportingOwner, remarks: str = "") -> str:
-    """A title a person can read: the officer title when there is one, else ``Director``,
-    ``10% Owner`` (joined when several boxes are ticked), else the "other" text, else ``Insider``.
+    """A title a person can read: the officer title of an officer when there is one, else
+    ``Director``, ``Officer``, ``10% Owner`` for the ticked boxes followed by the "other" text (all
+    joined by commas), else ``Insider``. An officer title without the officer box is not shown, as
+    :func:`role_class` does not read it either.
 
     When the title only points at the remarks and ``remarks`` is given, the title the remarks give
     is returned instead: a labelled one (``Officer title: ...``), or short remarks that contain a
     title word. Long unlabelled or unrelated remarks leave the title as filed.
     """
-    title = _clean(owner.officer_title)
+    title = _clean(owner.officer_title) if owner.is_officer else ""
     if title:
         if _says_see_remarks(title):
             return _title_from_remarks(remarks) or title
@@ -633,7 +664,8 @@ def role_title(owner: ReportingOwner, remarks: str = "") -> str:
         )
         if ticked
     ]
-    return ", ".join(boxes) or _clean(owner.other_text) or "Insider"
+    other = _other_text(owner) or ("" if boxes else _clean(owner.other_text))
+    return ", ".join([*boxes, *([other] if other else [])]) or "Insider"
 
 
 def best_role(doc: Form4Doc) -> tuple[str, ReportingOwner]:
@@ -648,31 +680,46 @@ def best_role(doc: Form4Doc) -> tuple[str, ReportingOwner]:
 # while "BANK OF EXAMPLE" is. Words are matched whole, so "TRUSTY JOHN" and "BANKS TYRA" are people.
 #   entity: EXAMPLE CAPITAL PARTNERS LP | Example Ventures Fund II, L.P. | EXAMPLE HOLDINGS LLC
 #           DOE FAMILY TRUST | EXAMPLE & CO | EXAMPLE AG | Example S.A. | EXAMPLE CORP /DE/
-#   person: DOE JANE Q | TRUSTY JOHN | BANKS TYRA | BANK JANE Q | DE SA JOAO
+#           BOEING CO | US BANCORP \DE\ | Example S.p.A. | Example K.K. | Maersk A/S | Stichting X
+#   person: DOE JANE Q | TRUSTY JOHN | BANKS TYRA | BANK JANE Q | DE SA JOAO | Lee Sa | Kim Ag
+# A two-letter company suffix as the last word (AG, SA, NV, BV, SE) is also a name part in some
+# languages, so in a name typed in mixed case it counts only when typed in capitals ("Example AG",
+# not "Lee Sa"); in a name typed all in one case it always counts.
 # Known limits: a person typed first-name-first whose surname is one of the words ("Jane Bank")
-# reads as an entity, and an entity whose name holds none of them ("EXAMPLE STANLEY") reads as a
-# person.
+# reads as an entity, an all-capitals person name ending in one of the short suffixes ("ZHANG BV")
+# reads as an entity, and an entity whose name holds none of the words ("EXAMPLE STANLEY") reads as
+# a person.
 _ENTITY_WORDS = frozenset(
     "LLC LLP LLLP LP INC INCORPORATED CORP CORPORATION LTD LIMITED PLC GMBH SARL TRUST FUND FUNDS PARTNERS "
     "PARTNERSHIP CAPITAL HOLDINGS HOLDING MANAGEMENT ADVISORS ADVISERS ASSOCIATES GROUP FOUNDATION "
     "INVESTMENTS INVESTMENT INVESTORS VENTURES BANK COMPANY ENTERPRISES ASSOCIATION UNIVERSITY".split()
 )
-_ENTITY_LAST_WORDS = frozenset({"AG", "SA", "NV", "BV"})  # short enough to be initials elsewhere
+_ENTITY_ANYWHERE = frozenset({"BANCORP", "BANCORPORATION", "BANCSHARES", "STICHTING"})  # never a surname
+_ENTITY_LAST_WORDS = frozenset({"CO"})  # "BOEING CO"
+_SHORT_SUFFIXES = frozenset({"AG", "SA", "NV", "BV", "SE"})  # also name parts: see the case rule above
 _DOTTED_ENTITY = re.compile(
-    r"\b(?:L\.L\.C|L\.L\.P|L\.P|S\.A\.R\.L|S\.A|N\.V|B\.V|A\.G|P\.L\.C)(?![A-Z])", re.I
+    r"\b(?:L\.L\.C|L\.L\.P|L\.P|S\.A\.R\.L|S\.P\.A|S\.A|N\.V|B\.V|A\.G|K\.K|P\.L\.C)(?![A-Z])"
+    r"|(?<![A-Z])A/S(?![A-Z])",
+    re.I,
 )
 _AND_CO = re.compile(r"&\s*CO\b", re.I)
-_EDGAR_STATE_TAG = re.compile(r"\s*/[A-Z]{1,4}/?\s*$")  # "EXAMPLE CORP /DE/"
+_EDGAR_STATE_TAG = re.compile(r"\s*[/\\][A-Z]{1,4}[/\\]?\s*$", re.I)  # "EXAMPLE CORP /DE/", "US BANCORP \DE\"
 
 
 def is_entity_name(name: str) -> bool:
     """True when the name reads as a fund, company, trust or partnership rather than a person."""
-    raw = _EDGAR_STATE_TAG.sub("", _clean(name).upper())
-    if _DOTTED_ENTITY.search(raw) or _AND_CO.search(raw):
+    cleaned = _clean(name)
+    if _DOTTED_ENTITY.search(cleaned) or _AND_CO.search(cleaned):
         return True
-    words = re.sub(r"[^A-Z0-9 ]", " ", raw.replace(".", "")).split()
+    typed = re.sub(r"[^A-Za-z0-9 ]", " ", _EDGAR_STATE_TAG.sub("", cleaned).replace(".", "")).split()
+    words = [word.upper() for word in typed]
     if len(words) < 2:
         return False
-    if _ENTITY_WORDS.intersection(words[1:]) or words[-1] in _ENTITY_LAST_WORDS:
+    if _ENTITY_ANYWHERE.intersection(words) or _ENTITY_WORDS.intersection(words[1:]):
+        return True
+    if words[-1] in _ENTITY_LAST_WORDS:
+        return True
+    one_case = cleaned in (cleaned.upper(), cleaned.lower())
+    if words[-1] in _SHORT_SUFFIXES and (one_case or typed[-1].isupper()):
         return True
     return words[0] in _ENTITY_WORDS and words[1] in {"OF", "FOR"}

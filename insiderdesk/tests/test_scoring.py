@@ -4,6 +4,7 @@ so a change to scoring.yaml that moves one of them fails loudly instead of silen
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 
 import pytest
 import yaml
@@ -323,6 +324,16 @@ def test_a_cluster_that_fell_below_the_minimum_is_killed_whatever_else_it_scores
     assert points(score, "dissolved") == -100 and score.total == 0 and not score.passed
     reason = next(c.reason for c in score.components if c.code == "dissolved")
     assert reason == "only 2 wallet(s) are still net buyers; a cluster needs 3"
+    # A veto: the total is held at 0 and the signal fails whatever the threshold, even for six
+    # strong wallets whose other components sum past the cap.
+    assert score.vetoed and score.to_dict()["vetoed"] is True
+    assert not score_signal(as_row(left), Evidence(), replace(rubric, threshold=0.0)).passed
+    strong = [wallet(rank, 300_000) for rank in (1, 2, 3, 4, 5, 6)]
+    for place, w in enumerate(strong, start=1):
+        w["list_rank"] = place
+    big = score_signal(as_row(whale_signal(wallets=strong, min_wallets=7)), Evidence(), rubric)
+    assert big.total == 0 and big.vetoed and not big.passed
+    assert sum(c.points for c in big.components) > 0  # without the veto the -100 would leave points
     # The same two wallets under a minimum of two are a cluster; and a record that does not state
     # the minimum (an older one) is scored without the rule.
     assert (
