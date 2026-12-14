@@ -1724,6 +1724,34 @@ def test_the_feed_is_off_by_default_and_sends_nothing(site: FakeSite, settings: 
     assert store.kv_get(senate.KV_SESSION) is None and store.kv_get(senate.KV_ACCEPTED) is None
 
 
+def test_the_reason_names_the_command_as_it_is_typed_in_the_project_folder(
+    site: FakeSite, settings: Settings, store: Store, monkeypatch, tmp_path
+):
+    """The reasons reach the web terminal and the brief. A desk started as .venv/bin/insiderdesk, the
+    virtual environment not activated, is told to run that in the project folder; a path outside the
+    project folder, which would name the home folder, is never in them."""
+    from insiderdesk import config
+
+    project = tmp_path / "desk"
+    program = project / ".venv" / "bin" / "insiderdesk"
+    program.parent.mkdir(parents=True)
+    program.write_text("")
+    monkeypatch.setattr(config, "PROJECT_DIR", Path(os.path.realpath(project)))
+    monkeypatch.setattr(config.shutil, "which", lambda name: None)
+    monkeypatch.setattr(config.sys, "argv", [str(program), "run"])
+
+    async def scenario(client: SenateEFD, http: Http):
+        return client.enabled()
+
+    on, why = drive(settings, store, scenario)
+    assert on is False and "`.venv/bin/insiderdesk senate-agreement` in the project folder" in why
+    assert str(tmp_path) not in why
+    monkeypatch.setattr(config.sys, "argv", [str(tmp_path / "tools" / "insiderdesk"), "run"])
+    on, why = drive(settings, store, scenario)
+    assert "Read it with `insiderdesk senate-agreement` (or in" in why and str(tmp_path) not in why
+    assert site.log == []
+
+
 def test_reading_the_agreement_works_while_the_feed_is_off_and_submits_nothing(
     site: FakeSite, settings: Settings, store: Store
 ):

@@ -5,7 +5,7 @@ the computer you already have.
 
 | Where | Cost | When it watches | How |
 |---|---|---|---|
-| Your own Mac or Linux computer | nothing | while the computer is on and awake | `insiderdesk service install` |
+| Your own Mac or Linux computer | nothing | while the computer is on and awake | `.venv/bin/insiderdesk service install` |
 | A small rented server | about $5 to $7 a month (checked 2026-12-14) | all the time | Docker Compose |
 | GitHub Actions | nothing, on a public repository | one pass every 15 minutes, without WHALE TRACKER or the Senate feed | [deploy/github-actions-desk.yml](../deploy/github-actions-desk.yml) |
 
@@ -135,19 +135,19 @@ could not be ordered.
 A Raspberry Pi at home is a one-off cost instead: in December 2026 a 2 GB Raspberry Pi 5 listed at
 $77.50 in the US, and a power supply, case and memory card add about $45. On 2026-12-14 one US
 reseller had the 2 GB board sold out and the 4 GB board, at $110, in stock. It runs Linux, so
-`insiderdesk service install` and Docker both work on it. Nothing keeps it running through a power
-or internet cut at home.
+`.venv/bin/insiderdesk service install` and Docker both work on it. Nothing keeps it running through
+a power or internet cut at home.
 
 ## Alerts on your phone
 
 BRIEF posts each brief to a Discord channel when `DISCORD_WEBHOOK_URL` is set. In a Discord server
 of your own, open the channel's settings, then Integrations > Webhooks, create a webhook and copy
 its URL into `.env`. Turn on notifications for that channel in the Discord app on your phone, then
-send a test with `insiderdesk test-brief --send` (on a server, `sudo docker compose -f
-deploy/docker-compose.yml run --rm insiderdesk test-brief --send`).
+send a test from the project folder with `.venv/bin/insiderdesk test-brief --send` (on a server,
+`sudo docker compose -f deploy/docker-compose.yml run --rm insiderdesk test-brief --send`).
 
-The webhook URL is a secret: anyone who has it can post to your channel. `insiderdesk config` hides
-it, and it belongs in `.env` only, never in a file you commit.
+The webhook URL is a secret: anyone who has it can post to your channel.
+`.venv/bin/insiderdesk config` hides it, and it belongs in `.env` only, never in a file you commit.
 
 ## GitHub Actions
 

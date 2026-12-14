@@ -196,6 +196,10 @@ tested offline against the records captured then. How far the live checks went d
 
 ## Commands
 
+Each command is `insiderdesk <command>`. With the virtual environment not activated, as in the quick
+start, type `.venv/bin/insiderdesk <command>` in the project folder: `.venv/bin/insiderdesk doctor`,
+for example. Messages that name a command to run next name it the way the desk was started.
+
 | Command | What it does |
 |---|---|
 | `insiderdesk run` | open the desk: all bots plus the terminal (`--no-web`, `--bots form4,congress`, `--port`; `--stay-awake` keeps a Mac on its power adapter from sleeping while the desk runs). One desk per database: a second `run` or `once` on the same file, by any path or symbolic link to it, refuses to start (a hard link to the file is not recognised). A loop that fails is retried after a back-off; if one stops for good the process exits non-zero so systemd or Docker restarts it |
@@ -348,17 +352,18 @@ All settings are environment variables, read from the real environment first and
 [docs/ALWAYS_ON.md](docs/ALWAYS_ON.md) walks through each way step by step: on your own Mac, on a
 small rented server (with what one cost on 2026-12-14), and the alerts on your phone.
 
-- **One command, on a Mac or on Linux**: `insiderdesk service install`, run from the project
-  folder. On macOS it writes a LaunchAgent, `~/Library/LaunchAgents/local.insiderdesk.plist`: the
+- **One command, on a Mac or on Linux**: `.venv/bin/insiderdesk service install`, run from the
+  project folder. On macOS it writes a LaunchAgent, `~/Library/LaunchAgents/local.insiderdesk.plist`: the
   desk starts when you log in and again whenever it stops, and runs with `--stay-awake`, which keeps a
   Mac on its power adapter from going to sleep (`caffeinate -s`). A closed lid, or a Mac on battery,
   still sleeps: the desk pauses with it and carries on when it wakes. On Linux it writes a systemd
   user unit, `~/.config/systemd/user/insiderdesk.service`, which keeps running after you log out
   only once lingering is on for your user (`loginctl enable-linger`); install and status say which.
   Either way the service reads its settings from the `.env` files only, never from the shell that
-  installed it, and its log is `desk.log` beside the database (`var/desk.log`). `insiderdesk
-  service status` says how it is doing; `insiderdesk service uninstall` removes it and keeps the
-  database; `--dry-run` shows the file and the commands and changes nothing.
+  installed it, and its log is `desk.log` beside the database (`var/desk.log`).
+  `.venv/bin/insiderdesk service status` says how it is doing;
+  `.venv/bin/insiderdesk service uninstall` removes it and keeps the database; `--dry-run` shows the
+  file and the commands and changes nothing.
 - **Docker**: `docker compose -f deploy/docker-compose.yml up -d --build` (see the notes at the top
   of [deploy/docker-compose.yml](deploy/docker-compose.yml)).
 - **systemd by hand**: [deploy/insiderdesk.service](deploy/insiderdesk.service) is a user unit with

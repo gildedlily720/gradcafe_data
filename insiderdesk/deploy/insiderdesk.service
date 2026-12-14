@@ -33,6 +33,8 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=%h/insiderdesk-repo/insiderdesk
 EnvironmentFile=%h/insiderdesk-repo/insiderdesk/.env
+# Tells the desk it runs as a service, for what it says when another desk holds the database.
+Environment=INSIDERDESK_SERVICE=1
 ExecStart=%h/insiderdesk-repo/insiderdesk/.venv/bin/insiderdesk run
 Restart=on-failure
 RestartSec=20

@@ -205,11 +205,13 @@ def _local_failure(bot: Any) -> bool:
         return False
 
 
-def _desk_busy(exc: Exception) -> int:
+def _desk_busy(exc: Exception, settings: Settings) -> int:
     from . import service
 
     out(f"{exc}.")
-    if os.environ.get(service.SERVICE_MARK):  # this desk is the one the background service started
+    marked = bool(os.environ.get(service.SERVICE_MARK))  # set for the desk the background service starts
+    installed, service_pid = (True, None) if marked else _service_desk()
+    if marked or service_pid == os.getpid():  # the second: a service set up before the mark existed
         out(
             f"This is the background service's desk: it tries again within {service.RESTART_SECONDS} "
             "seconds, and starts once the other desk has stopped. If that one is open in a Terminal "
@@ -217,10 +219,12 @@ def _desk_busy(exc: Exception) -> int:
         )
         return 2
     name = program()
+    # The desk in the way most likely serves its terminal on the usual port: a view beside it takes another.
+    port = settings.port + 1 if settings.port < 65535 else settings.port - 1
     out(
-        f"Stop that desk first. To look at it meanwhile, `{name} serve` opens a read-only view on another port."
+        f"Stop that desk first. To look at it meanwhile, open its terminal if it serves one, or run "
+        f"`{name} serve --port {port}` for a read-only view beside it."
     )
-    installed, service_pid = _service_desk()
     if installed and service_pid is not None and service_pid == getattr(exc, "pid", None):
         out(
             f"It is the background service: `{name} service uninstall` stops it, and `{name} service "
@@ -280,7 +284,7 @@ async def _run(settings: Settings, bot_names: list[str] | None, *, web: bool) ->
         lock.acquire()  # before the port or the database: a second desk changes nothing
         return await _open_desk(settings, bot_names, web=web, lock=lock)
     except DeskBusy as exc:
-        return _desk_busy(exc)
+        return _desk_busy(exc, settings)
     finally:
         lock.release()
 
@@ -422,7 +426,7 @@ async def _once(settings: Settings, bot_names: list[str] | None, *, strict: bool
         finally:
             await engine.aclose()
     except DeskBusy as exc:
-        return _desk_busy(exc)
+        return _desk_busy(exc, settings)
     finally:
         lock.release()
     rows = [_stats_line(name, stats, engine.state.get(name, {})) for name, stats in results.items()]

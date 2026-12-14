@@ -108,7 +108,7 @@ export function render(overview, ctx) {
       mode,
       runs
         ? "Recorded: no engine is attached to this terminal, so these are the last stored runs and nothing here is running."
-        : "No runs stored yet. Each bot's runs appear here once the desk runs (insiderdesk run).",
+        : "No runs stored yet. Each bot's runs appear here once the desk runs (its run command).",
     );
   }
   reconcile(

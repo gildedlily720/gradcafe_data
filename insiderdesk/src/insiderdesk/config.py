@@ -227,6 +227,20 @@ def program() -> str:
     return shlex.quote(started)
 
 
+def program_from_project() -> str:
+    """:func:`program`, for words that may leave this computer (the web terminal, the brief): never a
+    path outside the project folder, which would name the home folder and with it the user. A program
+    inside the project folder, such as ``.venv/bin/insiderdesk``, is named from there."""
+    name = program()
+    if name == "insiderdesk":
+        return name
+    try:
+        inside = Path(os.path.realpath(sys.argv[0])).relative_to(PROJECT_DIR)
+    except ValueError:
+        return "insiderdesk"
+    return shlex.quote(inside.as_posix())
+
+
 def webhook_problem(url: str) -> str | None:
     """Why ``url`` is not a Discord webhook address, or None when it is one. The words never repeat
     any part of the address: the address is the credential."""

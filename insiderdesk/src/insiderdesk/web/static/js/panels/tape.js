@@ -167,7 +167,7 @@ function emptyText(where, anyLoaded, label, ctx) {
   const attached = ctx.overview && ctx.overview.engine_attached === true;
   return attached
     ? `No ${where}records scanned yet. Rows appear here the moment a bot reads one.`
-    : `No ${where}records in this database yet. Rows appear once the desk runs (insiderdesk run) and reads its first record.`;
+    : `No ${where}records in this database yet. Rows appear once the desk runs (its run command) and reads its first record.`;
 }
 
 function clearFilters() {
