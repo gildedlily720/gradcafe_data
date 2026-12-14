@@ -17,10 +17,24 @@ candidate, not from three boards (spec 3.5). The warm poll starts no later than 
 120 s before that fill, as spec 6.2 recommends, but no further back than one window. Block times
 are compared with the Data API's clock (its ``Date`` header), not with this machine's, so that a
 machine clock that runs ahead cannot start polls after the rows they should read or make live
-rows history. What the headers can move is bounded (:meth:`WhaleTracker._data_now`): this
-machine's clock is set back by at most an hour (``MAX_LEAD_SECONDS``), never so far that a fill
-older than ``ALERT_MAX_AGE_HOURS`` is live, and not at all once served rows show the ``Date`` to be
-behind block time; no warm poll starts more than one window and 120 s back, a deferred row aside.
+rows history. What the headers can move for live rows is bounded (:meth:`WhaleTracker._data_now`):
+while no row confirms the ``Date``, this machine's clock is set back by at most an hour
+(``MAX_LEAD_SECONDS``), never so far that a fill older than ``ALERT_MAX_AGE_HOURS`` is live; once
+rows served up to that ``Date`` confirm it (some dated within the window before it, none after it),
+by the whole lead, for that run and the next, up to 15 hours (``MAX_CONFIRMED_LEAD_SECONDS``) and,
+with ``ALERT_MAX_AGE_HOURS`` set, that age and one window; and not at all once served rows show the
+``Date`` to be behind block time. Where polls read is apart (:meth:`WhaleTracker._reach`): the
+window before the ``Date`` itself, for a lead of up to 15 hours, so that the rows that confirm it
+are read and a machine clock that far ahead loses no record (what is read beyond the bounds above
+is stored as history), but not in a run whose ``Date`` was seen behind block time, nor in the next
+(the run after a run that saw no row past its ``Date`` reads back again).
+A run that refreshes the list takes its first lead from the board's ``Date``. A row that a warm
+poll reads first and that is dated before the start of that wallet's last poll is history (it was
+asked for before, and not served): so the rows dated just before a ``Date`` far behind block time,
+which confirm it while the wallets are quiet, are not live when polls then read back to it
+(R7W-01). Beyond 15 hours, polls go by this machine's clock set back by the cap only: when that
+starts them after the Data API's clock, no fill can be read, and the note and the doctor say so. No
+warm poll starts more than one window and 120 s back from where polls read, a deferred row aside.
 
 Verified, and by what
 ---------------------
@@ -92,16 +106,28 @@ Judgements (not measured)
   later refresh keeps its partial list until the next refresh. A failed probe leaves its wallet
   undecided for this refresh; that says nothing about the wallet, so a wallet of the last list
   stays on it (``kept_undecided``), whatever an older cached answer says, while its last answer is
-  cached (a week) or when the probe failed on a row the parser cannot read, and any other is
-  skipped (``activity_unknown``). Answers are
-  stored when the walk ends, a refusal included, so no answered wallet is probed twice within a
-  day; the probes of a refresh stopped by a refusal are not deducted from the budget of the
-  refresh that retries it.
+  cached (a week) or when the probe failed on a row the parser cannot read. Once no answer is left,
+  a wallet of the last list whose probe fails on HTTP, or that the refresh's budget does not reach
+  (R7W-02), is decided on the desk's own polls (``decided_on_polls``) while they work: the newest
+  of its fills stored, of the rows its polls read (``hwm``) and of the last trade the list knew of
+  it, as an answer of its last successful poll, when that poll is no more than a week old. Without
+  such a poll, or with no trade known at all, it is skipped (``activity_unknown``), as is any other
+  wallet whose probe fails. The build record keeps since when each tracked wallet's probe has
+  failed (``probe_failing``; a wallet that a refresh's budget leaves unasked keeps its date): once
+  one has failed for more than a day, the doctor's check fails and the bots panel says so, so that
+  probes that keep failing (a change of the API, say) are not left unseen while the list lives on
+  cached answers and polls (R4W-02). Answers are stored when the walk ends, a refusal included, so
+  no answered wallet is probed twice within a day; the probes of a refresh stopped by a refusal are
+  not deducted from the budget of the refresh that retries it.
 * A probe answer whose newest row the parser cannot read (a change of the row format) is such a
   failed probe. The row is recorded once as unreadable, under the key a poll gives the same row,
-  and counted by reason in the build record; no fill and no activity is taken from it. So such a
-  change keeps the last list instead of emptying it; a first build, with no last list, tracks none
-  of those wallets, and the note, the bots panel and the doctor say why.
+  and counted by reason in the build record, with the wallets kept and the candidates left out for
+  such a row (``unreadable_kept``, ``unreadable_skipped``; a wallet kept for an HTTP error is not
+  blamed on the row format, R4W-08); no fill and no activity is taken from it. So such a change
+  keeps the last list instead of emptying it; a first build, with no last list, tracks none of
+  those wallets, and the note, the bots panel and the doctor say why. A probe answer without a
+  readable ``Date`` has its row's block time bounded by this machine's clock, an hour ahead, as a
+  poll's is (R4W-05).
 * A leaderboard row the parser does not understand is left out and counted; a board without one
   readable row counts as not fetched (the previous list is kept).
 * Rounds are at least 30 s apart (``interval()`` and a guard in ``run_once``), whatever
@@ -143,6 +169,9 @@ WINDOW_MARGIN_SECONDS = 120  # rule D: a cluster stays open until anchor + windo
 POLL_OVERLAP_SECONDS = 120  # rule B: a warm poll starts 120 s before the last poll (or newest fill read)
 CLOCK_SKEW_SECONDS = 30  # a machine clock further than this from the Data API's is reported (TIME-3)
 MAX_LEAD_SECONDS = 3600  # the most the Data API's Date may set this machine's clock back (R3W-03)
+# ... unless rows served up to that Date confirm it (R4W-01): then by up to 15 hours, as a hardware
+# clock kept in local time and read as UTC runs up to 14 hours ahead (UTC+14).
+MAX_CONFIRMED_LEAD_SECONDS = 15 * 3600
 MIN_ROUND_SECONDS = 30.0  # rule B: never more than two polling rounds per minute
 POLL_PAGE_LIMIT = 500  # spec 6.2
 BOARD_LIMIT = pm.MAX_LIMIT  # rule A: one leaderboard request of 1,000 rows
@@ -297,7 +326,13 @@ class TrackedWallet:
 class Selection:
     """The result of one walk over the board. ``need_probe`` names the wallet to probe before the
     walk can go on (only when probing was allowed); the other fields are then partial.
-    ``undecided_kept``: wallets of the last list kept although their activity could not be decided."""
+    ``undecided_kept``: wallets of the last list kept although their activity could not be decided;
+    ``unreadable_kept`` of them, and ``unreadable_skipped`` of the ``activity_unknown`` skips, for a
+    probe that failed on a row the parser cannot read (R4W-08). ``failing``: tracked wallets whose
+    probe failed for want of an answer (an HTTP error, a body that is not the list), kept on a
+    cached answer or on their own polls. ``decided_on_polls``: tracked wallets decided on their own
+    polls with no answer left, after such a failed probe or with none asked (past the probe budget;
+    R4W-02, R7W-02)."""
 
     tracked: tuple[TrackedWallet, ...]
     skipped: dict[str, int]
@@ -306,6 +341,10 @@ class Selection:
     stale_answers: int
     need_probe: str | None = None
     undecided_kept: int = 0
+    unreadable_kept: int = 0
+    unreadable_skipped: int = 0
+    failing: tuple[str, ...] = ()
+    decided_on_polls: int = 0
 
 
 def _activity(answer: Probe | None, active_days: int, now: datetime) -> str:
@@ -333,6 +372,7 @@ def select_tracked(
     asked: Collection[str] = (),
     standing: Mapping[str, str | None] | None = None,
     failed: Mapping[str, Probe] | None = None,
+    own: Mapping[str, Probe] | None = None,
 ) -> Selection:
     """Walk the profit board in rank order and take wallets until ``rules.top_n`` (rule A); pure.
 
@@ -351,14 +391,22 @@ def select_tracked(
     counted in ``undecided_kept``, when its answer cannot decide, and when its probe failed (whatever
     a stale answer says, R3W-10) on a row the parser cannot read (a format change: the list must
     survive it) or with a successful answer of the last ``PROBE_KEEP_SECONDS`` still in ``probes``.
-    So a wallet whose probes fail on HTTP errors is dropped once its last answer is older (R3W-11).
+    When no such answer is left for a wallet of the last list whose probe failed for want of an
+    answer (an HTTP error, a body that is not the list), or that was not asked (past the probe
+    budget), its activity is taken from the desk's own polls (``own``: address -> the newest trade
+    the desk knows of it, as of its last successful poll of the last ``PROBE_KEEP_SECONDS``) and
+    decided as an answer would be (R4W-02, R7W-02); without them it is skipped as
+    ``activity_unknown`` (a failed probe) or ``not_probed``, so a wallet whose probes and polls both
+    fail leaves the list after a week (R3W-11). ``failing`` names the tracked wallets whose probe
+    failed in this walk for want of an answer.
     """
     skipped = dict.fromkeys(SKIP_REASONS, 0)
     tracked: list[TrackedWallet] = []
     seen: set[str] = set()
     minimum = Decimal(str(rules.min_profit_ratio))
-    standing, failed = standing or {}, failed or {}
-    stale = scanned = kept = 0
+    standing, failed, own = standing or {}, failed or {}, own or {}
+    stale = scanned = kept = kept_unreadable = skipped_unreadable = on_polls = 0
+    failing: list[str] = []
     for row in board:
         if len(tracked) >= rules.top_n:
             break
@@ -386,26 +434,45 @@ def select_tracked(
             fresh = age is not None and age <= PROBE_MAX_AGE_SECONDS
             if not fresh and failure is None and can_probe and row.address not in asked:
                 return Selection(tuple(tracked), skipped, scanned, False, stale, row.address, kept)
-            verdict = _activity(answer or failure, rules.active_days, now)
+            listed, odd = row.address in standing, failure is not None and failure.unreadable
+            # No answer is left for a wallet of the last list whose probe failed for want of an answer,
+            # or that the probe budget did not reach: the desk's own polls decide, when it has them
+            # (R4W-02, R7W-02).
+            polled = own.get(row.address) if listed and not odd and answer is None else None
+            verdict = _activity(polled or answer or failure, rules.active_days, now)
             if verdict == "missing":
                 skipped["not_probed"] += 1
                 continue
-            if row.address in standing and (
-                (failure is None and verdict == "unknown")
-                or (failure is not None and (failure.unreadable or answer is not None))
+            if (
+                polled is None
+                and listed
+                and (
+                    (failure is None and verdict == "unknown")
+                    or (failure is not None and (odd or answer is not None))
+                )
             ):
                 kept += 1
+                kept_unreadable += odd
                 last_trade = standing[row.address]
+                if failure is not None and not odd:
+                    failing.append(row.address)
             elif verdict == "unknown":
                 skipped["activity_unknown"] += 1
+                skipped_unreadable += odd
                 continue
             else:
-                if not fresh:
+                if not fresh and polled is None:
                     stale += 1
                 if verdict == "dormant":
                     skipped["dormant"] += 1
                     continue
-                last_trade = answer.last_trade_at if answer is not None else None
+                if polled is not None:
+                    on_polls += 1
+                    if failure is not None:  # a wallet the budget left unasked keeps its date
+                        failing.append(row.address)
+                    last_trade = polled.last_trade_at
+                else:
+                    last_trade = answer.last_trade_at if answer is not None else None
         tracked.append(
             TrackedWallet(
                 address=row.address,
@@ -417,7 +484,19 @@ def select_tracked(
                 last_trade_at=last_trade,
             )
         )
-    return Selection(tuple(tracked), skipped, scanned, len(tracked) < rules.top_n, stale, None, kept)
+    return Selection(
+        tuple(tracked),
+        skipped,
+        scanned,
+        len(tracked) < rules.top_n,
+        stale,
+        None,
+        kept,
+        unreadable_kept=kept_unreadable,
+        unreadable_skipped=skipped_unreadable,
+        failing=tuple(failing),
+        decided_on_polls=on_polls,
+    )
 
 
 # --- clusters (rule D), pure ---------------------------------------------------------------------------
@@ -771,6 +850,12 @@ class _Run:
     # Seconds by which rows of an answer were dated after its Date, not after this machine's clock:
     # the Date is behind block time, and the run goes by this machine's clock from then on (R3W-03).
     date_behind: int | None = None
+    # The lead (``ahead``) at which an answer's rows confirmed its Date: polls follow that Date in full
+    # (up to WhaleTracker._confirm_limit), not only MAX_LEAD_SECONDS (R4W-01).
+    confirmed: int | None = None
+    # Whether a poll of the last run that measured the clocks was served rows dated after its Date:
+    # polls then read back to the Date only as far as WhaleTracker._data_now goes (R7W-01).
+    behind_before: bool = False
 
 
 class WhaleTracker(Bot):
@@ -809,8 +894,11 @@ class WhaleTracker(Bot):
         ``note``, and nothing stored is undone.
         """
         now = self.ctx.now()
-        # The clock difference the last polls measured, until this run's first answer measures it.
-        run = _Run(RunStats(), ahead=_last_ahead(self.store.kv_get(KV_POLLS)))
+        # The clock difference the last polls measured, and whether their rows confirmed the Data
+        # API's Date, until this run's answers say.
+        polls = self.store.kv_get(KV_POLLS)
+        run = _Run(RunStats(), ahead=_last_ahead(polls), confirmed=_last_confirmed(polls))
+        run.behind_before = _last_behind(polls)
         with count_requests() as sent:
             try:
                 since = _age(self.store.kv_get(KV_ROUND), now)
@@ -857,7 +945,12 @@ class WhaleTracker(Bot):
         (:meth:`_record_probe_rows`). A wallet of the last list whose activity cannot be decided
         stays on the list (:func:`select_tracked`), so that a change of the row format does not
         empty it; a failed probe does not overwrite the wallet's cached answer, and does not let it
-        drop a wallet of the last list either (R3W-10). Raises :class:`HostBlocked`."""
+        drop a wallet of the last list either (R3W-10). Once no answer is left for such a wallet, its
+        own polls decide (:meth:`_polled_activity`, R4W-02). The build record says since when each
+        tracked wallet's probes have failed for want of an answer (``probe_failing``), and how many
+        wallets were kept or skipped for a newest row the parser cannot read (``unreadable_kept``,
+        ``unreadable_skipped``, R4W-08). When no poll record holds a clock difference to start from (a
+        fresh desk), the board's ``Date`` gives one (R7W-01). Raises :class:`HostBlocked`."""
         rules = ListRules.from_settings(self.settings)
         stored = self.store.kv_get(KV_BUILD)
         record: dict[str, Any] = stored if isinstance(stored, dict) else {}
@@ -873,6 +966,11 @@ class WhaleTracker(Bot):
         except (HTTPError, pm.PolymarketError) as exc:
             self._board_failed(record, now, run, "leaderboard not fetched", _error_text(exc))
             return
+        if page.answered_at is not None:
+            # The board's Date is this run's first measure of the clocks, fresher than the last run's
+            # records (a fresh desk has none, and this machine's clock may have jumped since): the first
+            # poll then reads where the Data API is, and the start it records is not after that (R7W-01).
+            run.ahead = int(self.ctx.now().timestamp()) - page.answered_at
         served = len(page.rows) + len(page.unreadable)
         if page.unreadable:
             reasons = sorted({item.reason for item in page.unreadable})
@@ -888,6 +986,7 @@ class WhaleTracker(Bot):
         budget = self.first_build_probes if first else self.refresh_probes
         answers = self._probes(now)
         standing = {row["address"]: _details(row).get("last_trade_at") for row in self.store.tracked_whales()}
+        own = self._polled_activity(standing, now) if rules.active_days > 0 else {}
         asked: set[str] = set()
         failures: dict[str, Probe] = {}  # this refresh's failed answers; a stale answer stays cached
         unread: list[tuple[str, pm.Unreadable]] = []
@@ -902,6 +1001,7 @@ class WhaleTracker(Bot):
                     asked=asked,
                     standing=standing,
                     failed=failures,
+                    own=own,
                 )
                 if selection.need_probe is None:
                     break
@@ -935,6 +1035,8 @@ class WhaleTracker(Bot):
             "complete": complete,
             "first_build": first,
             "kept_undecided": selection.undecided_kept,
+            "unreadable_kept": selection.unreadable_kept,
+            "unreadable_skipped": selection.unreadable_skipped,
             "probes": {
                 "asked": len(asked),
                 "failed": len(failures),
@@ -947,6 +1049,23 @@ class WhaleTracker(Bot):
             for _, row in unread:
                 reasons[row.reason] = reasons.get(row.reason, 0) + 1
             build["probes"]["unreadable"] = dict(sorted(reasons.items()))
+        if selection.decided_on_polls:
+            build["decided_on_polls"] = selection.decided_on_polls
+        # Since when each tracked wallet's probes have failed for want of an answer (R4W-02).
+        before = record.get("probe_failing")
+        since = before if isinstance(before, dict) else {}
+        failing = {
+            address: since[address] if isinstance(since.get(address), str) else iso(now)
+            for address in selection.failing
+        }
+        # A tracked wallet this refresh did not ask (past its budget) has not answered since: it keeps
+        # its date, or the alarm would never come for a wallet the budget leaves out once a day.
+        listed = {wallet.address for wallet in selection.tracked}
+        for address, when in since.items():
+            if address in listed and address not in asked and isinstance(when, str):
+                failing.setdefault(address, when)
+        if failing:
+            build["probe_failing"] = failing
         self.store.kv_set(KV_BUILD, build)
         run.notes.append("list rebuilt: " + build_summary(build))
 
@@ -959,9 +1078,11 @@ class WhaleTracker(Bot):
 
     async def _probe(self, address: str, now: datetime) -> tuple[Probe, pm.Unreadable | None]:
         """The wallet's newest TRADE row (spec 3.4, :func:`~insiderdesk.sources.polymarket.newest_trade`),
-        and that row when the parser cannot read it. Never raises for an answer it cannot read;
-        raises :class:`HostBlocked`."""
-        answer = await pm.newest_trade(self.http, address)
+        and that row when the parser cannot read it. An answer without a readable ``Date`` has its
+        block time bounded by this machine's clock as a poll's is, an hour ahead (R4W-05). Never
+        raises for an answer it cannot read; raises :class:`HostBlocked`."""
+        clock = int(self.ctx.now().timestamp()) + MAX_LEAD_SECONDS
+        answer = await pm.newest_trade(self.http, address, clock=clock)
         unreadable = answer.unreadable is not None
         probe = Probe(iso(now), last_trade_at=answer.traded_at, failed=answer.failed, unreadable=unreadable)
         return probe, answer.unreadable
@@ -990,6 +1111,34 @@ class WhaleTracker(Bot):
             ],
             run,
         )
+
+    def _polled_activity(self, standing: Mapping[str, str | None], now: datetime) -> dict[str, Probe]:
+        """What the desk's own data shows of the activity of each wallet of the last list (address ->
+        the last trade the list knew of it), for one whose probe fails for want of an answer once no
+        answer is left (R4W-02): the newest of its fills stored, of the rows its polls read (``hwm``)
+        and of that last known trade, as an answer asked at its last successful poll. Only for a
+        wallet polled successfully within ``PROBE_KEEP_SECONDS``, as long as an answer is kept: polls
+        that fail too say nothing of it. A wallet with no such trade at all is left out."""
+        stored = self.store.kv_get(KV_POLLS)
+        polls = stored if isinstance(stored, dict) else {}
+        out: dict[str, Probe] = {}
+        for address, known in standing.items():
+            record = polls.get(address)
+            at = record.get("at") if isinstance(record, dict) else None
+            age = _age(at, now) if isinstance(at, str) else None
+            if age is None or age > PROBE_KEEP_SECONDS:
+                continue
+            newest = [record["hwm"]] if _is_int(record.get("hwm")) else []
+            traded = self.store.scalar(
+                "SELECT MAX(traded_at) FROM whale_trades WHERE address = ?", (address.lower(),)
+            )
+            for text in (traded, known):
+                moment = parse_iso(text) if isinstance(text, str) else None
+                if moment is not None:
+                    newest.append(int(moment.timestamp()))
+            if newest:
+                out[address] = Probe(at, last_trade_at=_utc(max(newest)))
+        return out
 
     def _probes(self, now: datetime) -> dict[str, Probe]:
         stored = self.store.kv_get(KV_PROBES)
@@ -1141,11 +1290,21 @@ class WhaleTracker(Bot):
         earlier, 120 s before the newest fill read since the last cold poll (``hwm``, spec 6.2), but
         never further back than one window (now - window when no fill was read yet); or earlier
         still, to re-read a deferred row. Else no warm poll starts further back than one window and
-        the overlap, whatever a header said (R3W-03). The Data API can serve a fill later than the
-        overlap (its serving lag, NF-a33c-5): such a fill is newer than the newest fill read, so it
-        is read while it is younger than the window. A new row is live unless it is older than the
-        window when first seen. The record also keeps how far this machine's clock ran ahead of the
-        Data API's (``ahead``), from which the next run starts.
+        the overlap, whatever a header said (R3W-03). "Now" in these starts is :meth:`_reach`: a cold
+        poll, and that floor, never start after the Data API's own clock less the window (and the
+        overlap) for a lead of up to ``MAX_CONFIRMED_LEAD_SECONDS``, unless a ``Date`` was seen
+        behind block time in this run or the last, so that a machine clock far ahead loses no fill
+        (R4W-01) and no record (R7W-03). The Data API can serve a fill later than the overlap (its
+        serving lag, NF-a33c-5): such a fill is newer than the newest fill read, so it is read while
+        it is younger than the window. A new row is live unless it is older than the window when
+        first seen, or a warm poll reads it and it is dated before the start of the last poll
+        (``start`` in the record): polls overlap, so it was asked for before and not served, or a
+        cold poll would have stored it as history. That keeps the rows dated just before a ``Date``
+        far behind block time, which confirm it while the wallets are quiet, from being live when
+        polls then read back to it (R7W-01). The record also keeps how far this machine's clock ran
+        ahead of the Data API's (``ahead``), and the lead at which the rows confirmed the Data API's
+        ``Date`` (``confirmed``, when that is more than :meth:`_lead_limit`), from which the next run
+        starts.
 
         A row whose outcome index stays unknown after the token lookup is not stored: it is deferred
         while it is younger than the window, and counted as unreadable after that. A deferred row
@@ -1164,7 +1323,8 @@ class WhaleTracker(Bot):
         cold = _cold(last, now, window)
         held: set[str] = set()
         young: set[str] = set()
-        reach = self._data_now(now_ts, run) - window
+        asked_from: int | None = None  # the start of the last poll: an older row was never asked for
+        reach = self._reach(now_ts, run) - window
         if at is None or cold:
             start = reach
         else:
@@ -1180,6 +1340,7 @@ class WhaleTracker(Bot):
             if _is_int(last.get("resume_from")):
                 start = min(start, last["resume_from"])
             held, young = _keys(last.get("cold_rows")), _keys(last.get("live_rows"))
+            asked_from = last["start"] if _is_int(last.get("start")) else None
         result = await pm.wallet_fills(self.http, address, start=max(start, 0), limit=POLL_PAGE_LIMIT)
         machine_now = int(self.ctx.now().timestamp())
         date_behind = _date_behind(result, machine_now)
@@ -1187,6 +1348,12 @@ class WhaleTracker(Bot):
             run.date_behind = max(run.date_behind or 0, date_behind)
         if result.answered_at is not None:
             run.ahead = machine_now - result.answered_at
+            if run.date_behind is not None:
+                run.confirmed = None
+            elif _date_confirmed(result, window) and run.ahead <= self._confirm_limit():
+                run.confirmed = run.ahead
+            elif run.confirmed is not None and abs(run.ahead - run.confirmed) > CLOCK_SKEW_SECONDS:
+                run.confirmed = None  # the lead has moved since its Date was confirmed
         data_now = self._data_now(now_ts, run)
         floor = min(result.start, data_now - window)
         fills = [fill for fill in result.fills if fill.timestamp >= floor]
@@ -1202,10 +1369,12 @@ class WhaleTracker(Bot):
 
         def history(timestamp: int | None, ext_id: str = "") -> bool:
             """Cold, deferred by a cold poll, or older than the window when first seen (a row a warm
-            poll deferred was young then)."""
+            poll deferred was young then), or dated before the last poll's start (R7W-01)."""
             if cold or ext_id in held:
                 return True
-            return ext_id not in young and timestamp is not None and data_now - timestamp > window
+            if ext_id in young or timestamp is None:
+                return False
+            return data_now - timestamp > window or (asked_from is not None and timestamp < asked_from)
 
         unreadable = [(row.key, row.reason, history(row.timestamp)) for row in bad]
         # Without a readable Date the source bounds no block time (S13); this machine's clock does,
@@ -1256,11 +1425,13 @@ class WhaleTracker(Bot):
         run.new_rows.extend(stored)
         run.live_ids.update(int(row["id"]) for row in stored if not row["is_backfill"])
         resume_from = min(fill.timestamp for fill in deferred) if deferred else None
-        record: dict[str, Any] = {"at": iso(now), "resume_from": resume_from}
+        record: dict[str, Any] = {"at": iso(now), "start": result.start, "resume_from": resume_from}
         if result.served_at is not None:
             record["served_at"] = result.served_at
         if result.answered_at is not None:
             record["ahead"] = run.ahead
+        if run.confirmed is not None and run.confirmed > self._lead_limit():
+            record["confirmed"] = run.confirmed  # the next run follows that lead from its first poll
         if date_behind is not None:
             record["date_behind"] = date_behind
         # The newest block time of a fill read since the last cold poll; a row dated after the answer
@@ -1272,7 +1443,7 @@ class WhaleTracker(Bot):
         if seen:
             record["hwm"] = max(seen)
         waiting = {fill.ext_id for fill in deferred}
-        still_cold = waiting if cold else waiting & held
+        still_cold = {fill.ext_id for fill in deferred if history(fill.timestamp, fill.ext_id)}
         if still_cold:
             record["cold_rows"] = sorted(still_cold)
         if waiting - still_cold:
@@ -1287,21 +1458,70 @@ class WhaleTracker(Bot):
         behind loses no row (polls start earlier than they need to, and rows stay live and clusters
         open that much longer), and the doctor reports it. Never set back by more than
         ``MAX_LEAD_SECONDS``, nor so far that a fill older than ``ALERT_MAX_AGE_HOURS`` could be live,
-        and not at all once the rows of an answer in this run showed its ``Date`` to be behind block
-        time (``date_behind``): a ``Date`` header alone cannot make old rows live (R3W-03)."""
+        unless the rows served confirm the ``Date`` (:meth:`_lead_cap`); and not at all once the rows
+        of an answer in this run showed its ``Date`` to be behind block time (``date_behind``): a
+        ``Date`` header alone cannot make old rows live (R3W-03). This decides which rows are live;
+        where polls read is :meth:`_reach`."""
         if run.date_behind is not None:
             return now_ts
-        return now_ts - min(max(run.ahead or 0, 0), self._lead_limit())
+        return now_ts - min(max(run.ahead or 0, 0), self._lead_cap(run.confirmed))
 
     def _lead_limit(self) -> int:
-        """The most seconds :meth:`_data_now` sets this machine's clock back: ``MAX_LEAD_SECONDS``, and
-        less with ``ALERT_MAX_AGE_HOURS`` set, as a row is live while it is younger than the window on
-        the clock set back: no fill older than ``ALERT_MAX_AGE_HOURS`` can then be live."""
+        """The most seconds :meth:`_data_now` sets this machine's clock back while no row confirms
+        the Data API's ``Date``: ``MAX_LEAD_SECONDS``, and less with ``ALERT_MAX_AGE_HOURS`` set, as a
+        row is live while it is younger than the window on the clock set back: no fill older than
+        ``ALERT_MAX_AGE_HOURS`` can then be live."""
         limit = MAX_LEAD_SECONDS
         alert_age = float(self.settings.alert_max_age_hours) * 3600
         if alert_age > 0:
             limit = min(limit, max(int(alert_age - float(self.settings.whale_window_seconds)), 0))
         return limit
+
+    def _confirm_limit(self) -> int:
+        """The most seconds a ``Date`` that rows confirm can set this machine's clock back (R4W-01):
+        ``MAX_CONFIRMED_LEAD_SECONDS``, and with ``ALERT_MAX_AGE_HOURS`` set no more than that age and
+        one window. Rows dated just before a ``Date`` far behind block time, with none after it (quiet
+        wallets), look the same as rows of a correct ``Date`` on a machine whose clock runs ahead: a
+        lead beyond this is not followed for live rows, whatever the rows say (R3W-03). Polls still
+        read where that ``Date`` says, up to ``MAX_CONFIRMED_LEAD_SECONDS`` (:meth:`_reach`), and store
+        what they read as history (R7W-03)."""
+        limit = MAX_CONFIRMED_LEAD_SECONDS
+        alert_age = float(self.settings.alert_max_age_hours) * 3600
+        if alert_age > 0:
+            limit = min(limit, int(alert_age + float(self.settings.whale_window_seconds)))
+        return max(limit, self._lead_limit())
+
+    def _lead_cap(self, confirmed: int | None) -> int:
+        """How far :meth:`_data_now` may set this machine's clock back: :meth:`_lead_limit`, or the lead
+        at which the rows confirmed the ``Date`` (with ``CLOCK_SKEW_SECONDS`` for jitter), up to
+        :meth:`_confirm_limit`."""
+        limit = self._lead_limit()
+        if confirmed is None:
+            return limit
+        return max(limit, min(confirmed + CLOCK_SKEW_SECONDS, self._confirm_limit()))
+
+    def _reach(self, now_ts: int, run: _Run) -> int:
+        """The moment from which a poll reads one window back: :meth:`_data_now`, but never later than
+        the Data API's own clock by the last answer (this machine's clock less ``ahead``), for a lead
+        of up to ``MAX_CONFIRMED_LEAD_SECONDS``. Not while a ``Date`` was seen behind block time in
+        this run or the last (``behind_before``): that would read hours of rows back each round
+        (R7W-01); a lead that rows confirm meanwhile is followed all the same, by :meth:`_data_now`.
+        Without it, a lead the cap does not follow, more than the cap, the window and the overlap,
+        started every poll after the Data API's now: no fill was read and none could confirm the
+        ``Date`` (R4W-01). Where polls read and which rows are live are apart: a row dated before the
+        last poll's start is history, and a lead beyond :meth:`_confirm_limit` is read but not
+        followed for live rows (:meth:`_poll_wallet`)."""
+        data_now = self._data_now(now_ts, run)
+        lead = run.ahead
+        if (
+            lead is None
+            or lead <= 0
+            or run.date_behind is not None
+            or run.behind_before
+            or lead > MAX_CONFIRMED_LEAD_SECONDS
+        ):
+            return data_now
+        return min(data_now, now_ts - lead)
 
     @staticmethod
     def _trade_row(fill: pm.Fill, *, history: bool) -> dict[str, Any]:
@@ -1953,16 +2173,18 @@ class WhaleTracker(Bot):
             run.notes.append(f"{_plural(stats.unparsed, 'unreadable row')} counted")
         if run.history_unreadable:
             run.notes.append(f"{_plural(run.history_unreadable, 'unreadable history row')} recorded")
-        limit = self._lead_limit()
+        limit = self._lead_cap(run.confirmed)
         if run.date_behind is not None:
             run.notes.append(
                 f"the Data API served rows dated up to {run.date_behind} s after its Date header: that "
                 "Date is behind block time, so polls went by this machine's clock from that answer on"
             )
-        elif run.ahead is not None and run.ahead > limit:
+        elif run.ahead is not None and run.ahead > max(self._lead_limit(), CLOCK_SKEW_SECONDS):
+            # Jitter within CLOCK_SKEW_SECONDS is no clock problem, whatever the cap (R4W-03); a lead
+            # followed past the limit a Date alone moves polls is still one (R7W-01).
+            follows = self._follow_text(run.ahead, limit, doctor=False, behind=run.behind_before)
             run.notes.append(
-                f"this machine's clock runs {run.ahead} s ahead of the Data API's Date header, more than "
-                f"the {limit} s polls follow: polls went by this machine's clock set back {limit} s; check "
+                f"this machine's clock runs {run.ahead} s ahead of the Data API's Date header{follows}; check "
                 "this machine's clock (NTP): if it is right, the Date is wrong"
             )
         elif run.ahead is not None and run.ahead > CLOCK_SKEW_SECONDS:
@@ -2015,7 +2237,8 @@ class WhaleTracker(Bot):
     def _source_problems(self, build: Any) -> list[str]:
         """Operator sentences for what the rows of the Data API show to be wrong: a list build whose
         probes answered rows this desk cannot read, when that is a format change or cost the list
-        wallets (:func:`_probes_cost`), and rows recorded in the last day with fields that the format
+        wallets (:func:`_probes_cost`), tracked wallets whose probes have failed for more than a day
+        (:func:`_failing_long`, R4W-02), and rows recorded in the last day with fields that the format
         of 2026-12-13 does not have. Empty when there is none."""
         problems = []
         unreadable = _probe_unreadable(build)
@@ -2026,13 +2249,21 @@ class WhaleTracker(Bot):
             )
             if "unknown_field" in unreadable:
                 text += f": {FORMAT_CHANGED}"
-            kept, unknown = int(build.get("kept_undecided") or 0), _unknown_skips(build)
+            # Only the wallets these rows cost: not those kept or skipped for an HTTP error (R4W-08).
+            kept, unknown = _count(build, "unreadable_kept"), _count(build, "unreadable_skipped")
             if kept:
                 text += f"; {_plural(kept, 'wallet')} of the last list kept, undecided"
             elif unknown:
                 verb = "is" if unknown == 1 else "are"
                 text += f"; {_plural(unknown, 'candidate')} {verb} not tracked until such rows can be read"
             problems.append(text)
+        failing = _failing_long(build)
+        if failing:
+            problems.append(
+                f"the activity probes of {_plural(failing, 'tracked wallet')} have failed for more than a day: "
+                "a wallet whose probe fails stays on the list while its last answer or its own polls are "
+                "less than a week old"
+            )
         fresh = self._fresh_unknown_fields()
         if fresh:
             problems.append(
@@ -2165,9 +2396,13 @@ class WhaleTracker(Bot):
     def _clock_check(self, answered_at: Any) -> Check:
         """This machine's clock against the Data API's, which follows block time. Polls and clusters go
         by the Data API's clock, but a clock that is off still misdates what is shown and stored. The
-        Data API's clock is its ``Date`` header: polls follow it at most :meth:`_lead_limit` back, and
-        not at all in a run whose polls were served rows dated after it (R3W-03)."""
-        polls = _latest_polls(self.store.kv_get(KV_POLLS))
+        Data API's clock is its ``Date`` header: polls follow it at most :meth:`_lead_limit` back, or
+        as far as the rows of the last polls confirmed it (R4W-01), and not at all in a run whose
+        polls were served rows dated after it (R3W-03). A lead within ``CLOCK_SKEW_SECONDS`` is
+        jitter, whatever the limit (R4W-03); a lead past :meth:`_lead_limit` fails the check also
+        while polls follow it, as it is one only if this machine's clock is wrong (R7W-01)."""
+        stored = self.store.kv_get(KV_POLLS)
+        polls = _latest_polls(stored)
         behind = max((r["date_behind"] for r in polls if _is_int(r.get("date_behind"))), default=None)
         if behind is not None:
             return Check(
@@ -2178,14 +2413,18 @@ class WhaleTracker(Bot):
             )
         if not _is_int(answered_at):
             return Check("clock", None, "not compared: the Data API's answer carried no time")
-        ahead, limit = int(self.ctx.now().timestamp()) - answered_at, self._lead_limit()
-        if ahead > limit:
+        ahead = int(self.ctx.now().timestamp()) - answered_at
+        confirmed = _last_confirmed(stored)
+        if confirmed is not None and abs(ahead - confirmed) > CLOCK_SKEW_SECONDS:
+            confirmed = None  # the lead has moved since the rows confirmed the Date
+        limit = self._lead_cap(confirmed)
+        if ahead > max(self._lead_limit(), CLOCK_SKEW_SECONDS):
             return Check(
                 "clock",
                 False,
-                f"this machine's clock runs {ahead} s ahead of the Data API's, more than the {limit} s polls "
-                f"follow: polls go by this machine's clock set back {limit} s; check this machine's clock "
-                "(NTP): if it is right, the Data API's Date header is wrong",
+                f"this machine's clock runs {ahead} s ahead of the Data API's"
+                f"{self._follow_text(ahead, limit, doctor=True)}; check this machine's clock (NTP): if it is "
+                "right, the Data API's Date header is wrong",
             )
         if ahead > CLOCK_SKEW_SECONDS:
             return Check(
@@ -2203,6 +2442,50 @@ class WhaleTracker(Bot):
                 "right (NTP)",
             )
         return Check("clock", True, f"within {CLOCK_SKEW_SECONDS} s of the Data API's ({abs(ahead)} s apart)")
+
+    def _follow_text(self, ahead: int, limit: int, *, doctor: bool, behind: bool = False) -> str:
+        """What polls do with a lead of ``ahead`` s that is more than :meth:`_lead_limit`, ``limit`` being
+        :meth:`_lead_cap` of the lead the rows confirmed: the middle of the clock note (``doctor``
+        False) and of the doctor's clock check. ``behind``: polls did not read back to the ``Date``, as
+        the last run's polls were served rows dated after theirs (:meth:`_reach`)."""
+        date, went = ("its Date header", "go") if doctor else ("that Date", "went")
+        if ahead <= limit:  # rows confirmed the lead: it is followed in full (R4W-01)
+            return (
+                f", more than the {self._lead_limit()} s polls follow on {date} alone; rows served up to "
+                f"that Date confirm it, so polls {went} by the Data API's clock"
+            )
+        head = f", more than the {limit} s polls follow"
+        if ahead > MAX_CONFIRMED_LEAD_SECONDS:
+            lost = self._no_fill_text(ahead, limit)
+            return f"{head}: polls {went} by this machine's clock set back {limit} s{lost}"
+        if behind:
+            return (
+                f"{head}: polls {went} by this machine's clock set back {limit} s and did not read back to "
+                f"{date}, as the last polls were served rows dated after their Date"
+            )
+        if ahead <= self._confirm_limit():
+            return (
+                f"{head} until rows served up to {date} confirm it: polls {went} by this machine's clock set "
+                f"back {limit} s, but read the window before that Date"
+            )
+        return (
+            f"{head}: polls read the window before {date}, but every fill they read is history, as a lead "
+            f"of more than {self._confirm_limit()} s is not followed for live rows even when rows confirm "
+            "the Date (ALERT_MAX_AGE_HOURS and one window)"
+        )
+
+    def _no_fill_text(self, ahead: int, limit: int) -> str:
+        """The clause of the clock note and check for a lead that polls do not read back to (beyond
+        ``MAX_CONFIRMED_LEAD_SECONDS``) and that is more than the cap, the window and the overlap:
+        every poll then starts after the Data API's clock, and no fill can be read (R4W-01). Empty
+        otherwise."""
+        most, window = MAX_CONFIRMED_LEAD_SECONDS, float(self.settings.whale_window_seconds)
+        if ahead <= most or ahead - limit <= window + POLL_OVERLAP_SECONDS:
+            return ""
+        return (
+            f"; a lead of more than {most} s is not followed even when rows confirm the Date: if the Date "
+            "is right, every poll starts after the Data API's clock and no fill can be read"
+        )
 
     async def _board_check(self) -> Check:
         rules = ListRules.from_settings(self.settings)
@@ -2249,9 +2532,9 @@ class WhaleTracker(Bot):
         if tracked < need:
             detail += f"; fewer than the {need} wallets a cluster needs"
         # An odd newest row among probe answers is information unless it is a format change or cost
-        # the list wallets (R3W-09).
+        # the list wallets (R3W-09); probes failing for more than a day are an alarm (R4W-02).
         costly = bool(_probe_unreadable(build)) and _probes_cost(build)
-        ok = tracked >= need and not build.get("last_failure") and not costly
+        ok = tracked >= need and not build.get("last_failure") and not costly and not _failing_long(build)
         return Check("tracked list", ok, detail)
 
     def _settings_check(self) -> Check:
@@ -2320,25 +2603,42 @@ def _probe_unreadable(build: Any) -> dict[str, int]:
     return {str(why): int(n) for why, n in found.items() if _is_int(n)} if isinstance(found, dict) else {}
 
 
-def _unknown_skips(build: Any) -> int:
-    """The candidates a build record skipped because their activity could not be decided."""
-    skipped = build.get("skipped") if isinstance(build, dict) else None
-    count = skipped.get("activity_unknown") if isinstance(skipped, dict) else None
+def _count(build: Any, key: str) -> int:
+    """A count of a build record, 0 when it is missing."""
+    count = build.get(key) if isinstance(build, dict) else None
     return count if _is_int(count) else 0
 
 
 def _probes_cost(build: Any) -> bool:
     """Whether the probe answers of a build record that could not be read are a problem, not
     information (R3W-09): a format change (``unknown_field``), or the list paid for them, by
-    wallets of the last list kept undecided or by candidates skipped while the list is short."""
+    wallets of the last list kept undecided for such a row or by candidates skipped for one while
+    the list is short. Wallets kept or skipped because their probe failed otherwise (an HTTP error)
+    are no cost of these rows (R4W-08)."""
     if not isinstance(build, dict):
         return False
     tracked, top_n = build.get("tracked"), build.get("top_n")
     short = _is_int(tracked) and _is_int(top_n) and tracked < top_n
     return (
         "unknown_field" in _probe_unreadable(build)
-        or bool(build.get("kept_undecided"))
-        or (short and _unknown_skips(build) > 0)
+        or _count(build, "unreadable_kept") > 0
+        or (short and _count(build, "unreadable_skipped") > 0)
+    )
+
+
+def _failing_long(build: Any) -> int:
+    """The tracked wallets of a build record whose probes had failed for want of an answer for more
+    than a day when it was built (``probe_failing``, R4W-02): an alarm before such wallets leave the
+    list."""
+    failing = build.get("probe_failing") if isinstance(build, dict) else None
+    built = build.get("built_at") if isinstance(build, dict) else None
+    moment = parse_iso(built) if isinstance(built, str) else None
+    if not isinstance(failing, dict) or moment is None:
+        return 0
+    return sum(
+        1
+        for since in failing.values()
+        if isinstance(since, str) and (_age(since, moment) or 0) > PROBE_MAX_AGE_SECONDS
     )
 
 
@@ -2354,6 +2654,22 @@ def _last_ahead(polls: Any) -> int | None:
     if any(_is_int(record.get("date_behind")) for record in latest):
         return None
     return max((record["ahead"] for record in latest if _is_int(record.get("ahead"))), default=None)
+
+
+def _last_confirmed(polls: Any) -> int | None:
+    """The lead at which the rows of the newest polls that measured the clocks confirmed the Data
+    API's ``Date`` (``confirmed``, R4W-01); ``None`` when none did, or when a poll of that run was
+    served rows dated after its ``Date`` (``date_behind``)."""
+    latest = _latest_polls(polls)
+    if any(_is_int(record.get("date_behind")) for record in latest):
+        return None
+    return max((record["confirmed"] for record in latest if _is_int(record.get("confirmed"))), default=None)
+
+
+def _last_behind(polls: Any) -> bool:
+    """Whether a poll of the newest run that measured the clocks was served rows dated after its
+    ``Date`` (``date_behind``, R7W-01)."""
+    return any(_is_int(record.get("date_behind")) for record in _latest_polls(polls))
 
 
 def _latest_polls(polls: Any) -> list[dict[str, Any]]:
@@ -2379,6 +2695,18 @@ def _date_behind(result: pm.WalletFills, machine_now: int) -> int | None:
     stamps += [row.timestamp for row in result.unreadable if row.timestamp is not None]
     lower = result.answered_at + CLOCK_SKEW_SECONDS
     return max((ts - result.answered_at for ts in stamps if lower < ts <= machine_now), default=None)
+
+
+def _date_confirmed(result: pm.WalletFills, window: int) -> bool:
+    """Whether the rows of an answer confirm its ``Date`` (R4W-01), the mirror of :func:`_date_behind`:
+    a row dated within the window before that ``Date`` (or up to ``CLOCK_SKEW_SECONDS`` after it)
+    and none dated later. Unreadable rows count by their block time when it can be read."""
+    if result.answered_at is None:
+        return False
+    stamps = [fill.timestamp for fill in result.fills]
+    stamps += [row.timestamp for row in result.unreadable if row.timestamp is not None and row.timestamp > 0]
+    upper = result.answered_at + CLOCK_SKEW_SECONDS
+    return any(ts >= result.answered_at - window for ts in stamps) and all(ts <= upper for ts in stamps)
 
 
 def _onchain(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -2453,6 +2781,16 @@ def build_summary(build: Mapping[str, Any]) -> str:
             text += f": {FORMAT_CHANGED}"
     if build.get("kept_undecided"):
         text += f"; {_plural(int(build['kept_undecided']), 'wallet')} of the last list kept, undecided"
+    if _count(build, "decided_on_polls"):
+        text += (
+            f"; {_plural(build['decided_on_polls'], 'wallet')} of the last list decided on this desk's own "
+            "polls (probe failed or not asked, no answer cached)"
+        )
+    failing = _failing_long(build)
+    if failing:
+        text += (
+            f"; the activity probes of {_plural(failing, 'tracked wallet')} have failed for more than a day"
+        )
     if probes.get("stale_answers"):
         text += f"; {probes['stale_answers']} decided on probe answers older than a day"
     if build.get("board_unreadable"):

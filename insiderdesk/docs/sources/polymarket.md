@@ -231,6 +231,12 @@ Things that are **not** errors, but return `200` with an empty `data` array: an 
 Fixtures: `dataapi_leaderboard_unknown_category_empty.json`,
 `dataapi_trades_two_users_comma_empty.json`.
 
+A body that is not JSON is an error of that one request in the client (`PolymarketError`, "the body
+is not JSON"), and so is a body nested deeper than Python's JSON parser follows (about a thousand
+levels; never seen): before, that raised `RecursionError` and failed the whole WHALE TRACKER run.
+A poll so answered fails for its wallet and an activity probe for its own wallet; an error body
+that deep is reported by its HTTP status alone.
+
 ### 2.3 Units, number types, sentinels
 
 | Fact | Evidence |
@@ -409,12 +415,23 @@ Limits of the method, to state in the README:
   format of 2026-12-13 does not have, decides nothing: the row is recorded once as unreadable, a
   wallet already on the list stays on it, whatever an older cached answer says, and a first build
   does not track the wallet and says why (run note, bots panel, `insiderdesk doctor`). A probe
-  that gets no readable answer at all (an HTTP error) decides nothing either, but it keeps a
-  wallet on the list only while the wallet's last answer is cached, a week: a wallet whose probes
-  always fail then leaves the list. The bots panel and the doctor raise the alarm for unreadable
-  newest rows only when they are a format change (`unknown_field`) or cost the list wallets (a
-  wallet kept undecided, or a candidate left out while the list is short); otherwise the build
-  summary names them.
+  that gets no readable answer at all (an HTTP error) decides nothing either. It keeps a wallet
+  of the last list on it while the wallet's last answer is cached, a week; after that, while the
+  wallet's polls still work (a successful poll within the week), it is decided on the newest trade
+  the desk knows of it: its newest stored fill, the newest row its polls read, or the last trade
+  the list knew. Otherwise it leaves the list, so a wallet whose probes and polls both keep
+  failing leaves it after a week, while one whose probes alone fail stays while that trade is
+  within `WHALE_ACTIVE_DAYS`. A wallet of the last list that the probe budget of a refresh (60
+  probes after the first build) leaves unasked is decided the same way once its last answer is
+  gone, not skipped as not probed: while probes fail, re-asking the wallets ranked above it can
+  take the whole budget at every refresh. Once a tracked wallet's probes have failed for more than
+  a day, the bots panel and the doctor raise the alarm: probes that keep failing while polls work
+  (a change of the activity route, say) would otherwise go unseen. The bots panel and the doctor
+  raise the alarm for unreadable newest rows only when they are a format change (`unknown_field`)
+  or cost the list wallets (a wallet kept undecided for such a row, or a candidate left out for one
+  while the list is short; wallets kept or left out for HTTP errors do not count here); otherwise
+  the build summary names them. A probe answer without a readable `Date` has its row's block time
+  bounded by the machine's clock, as a poll's is (section 10.4).
 * Whether `month` means the calendar month or a rolling 30 days was not established.
 * The ratio divides dollars by shares. It is a ranking heuristic, not a margin. The threshold 0.02
   is the cut used for the statistics in this document, not a calibrated value. Store the ratio and
@@ -830,18 +847,57 @@ GET https://data-api.polymarket.com/v2/activity
   lag, section 6.8) is therefore still read while it is younger than the window; a fill served more
   than one window late is not read.
 * WHALE TRACKER takes block time from the Data API's clock, the `Date` header (less the `age` of a
-  cached copy, section 11.1), not from the machine's, which may run ahead: polls start, and rows
-  are live or history, by that clock. What the headers can move is bounded. An `age` is read only
-  as 1 to 6 ASCII digits of at most 3600 seconds, a `Date` only in the IMF-fixdate form (section
-  10.4); any other value is ignored. The machine's clock is set back by at most an hour for the
-  `Date`, and by no more than `ALERT_MAX_AGE_HOURS` less the window when that is set, so that no
-  fill older than that age is ever live because of a header. Once an answer holds a row dated
-  more than 30 seconds after its `Date`, and not after the machine's clock, the run goes by the
-  machine's clock: no row is served before its block, so that `Date` is behind block time (wallets
-  polled earlier in the run went by the `Date`, within the bounds above). No warm poll starts
-  further back than one window and the 120-second overlap, whatever the headers said, except to
-  re-read a deferred row. The run note and `insiderdesk doctor` say when the clocks differ, when
-  the difference is more than polls follow, and when a `Date` was behind block time.
+  cached copy, section 11.1), not from the machine's, which may run ahead: rows are live or history
+  by that clock. What the headers can move is bounded. An `age` is read only as 1 to 6 ASCII digits
+  of at most 3600 seconds, a `Date` only in the IMF-fixdate form (section 10.4); any other value is
+  ignored. While no row confirms the `Date`, the machine's clock is set back by at most an hour for
+  it, and by no more than `ALERT_MAX_AGE_HOURS` less the window when that is set, so that no fill
+  older than that age is live because of a header alone. Rows confirm the `Date` when an answer
+  holds a row dated within the window before it and none dated more than 30 seconds after it: the
+  whole lead is then followed for the run, and the next run starts from it, up to 15 hours (a
+  hardware clock kept in local time and read as UTC runs at most 14 hours ahead) and, with
+  `ALERT_MAX_AGE_HOURS` set, no more than that age and one window.
+* Where polls read is kept apart from which rows are live. Polls read the window before the `Date`
+  itself for any lead up to 15 hours, confirmed or not, so that a machine clock up to that far
+  ahead of a right `Date` loses no record: what they read for a lead beyond `ALERT_MAX_AGE_HOURS`
+  and one window, which no row can confirm, is stored as history. Every run that refreshes the list
+  (the first run of a desk does) takes its first lead from the `Date` of the leaderboard answer, so
+  that its first poll already reads where the Data API is. A row that a warm poll reads for the
+  first time and that is dated before the start of that wallet's last poll is history: polls
+  overlap, so the polls before asked for it and were not served it, or a cold poll would have
+  stored it as history. This rule keeps a `Date` far behind block time from making old fills live
+  while the wallets are quiet: their rows, dated just before such a `Date` with none after it,
+  confirm it, and the polls then read back to it, but every row they find there is dated before the
+  start of the wallet's last poll.
+* Once an answer holds a row dated more than 30 seconds after its `Date`, and not after the
+  machine's clock, that `Date` is behind block time (no row is served before its block): the run
+  goes by the machine's clock and keeps no confirmed lead (wallets polled earlier in the run went
+  by the `Date`, within the bounds above), and the next run does not read back to the `Date`. A run
+  whose last run saw no row dated after its `Date` reads back again, so while such a `Date` stays
+  behind and the wallets are quiet, every other round re-reads back to it: every page, for the
+  wallets polled before the first one whose rows show the `Date` behind again.
+  A lead of more than 15 hours is taken for a wrong `Date`: polls go by the machine's clock set
+  back by the cap, so that if the `Date` is right, no fill can be read. No warm poll starts further
+  back than one window and the 120-second overlap from where polls read, whatever the headers said,
+  except to re-read a deferred row.
+* The run note and `insiderdesk doctor` say when the clocks differ by more than 30 seconds (less is
+  jitter, whatever the cap). While the difference is more than a `Date` alone can set the machine's
+  clock back (an hour, or `ALERT_MAX_AGE_HOURS` less the window), they say that if the machine's
+  clock is right, the `Date` is wrong, also while rows confirm the lead and polls follow it; and
+  they say when polls read back to the `Date` but every fill they read is history, when polls did
+  not read back to it after a `Date` behind block time, when no fill can be read, and when a `Date`
+  was behind block time.
+* What remains. One answer cannot tell a machine clock running ahead of a right `Date` from a right
+  machine clock and a `Date` behind block time. The desk follows a lead that rows confirm, so that
+  the first loses no fill, and relies on rows dated after the `Date` and on the rule above to catch
+  the second. Neither catches a Data API that serves every row late by about the lead, with a
+  `Date` that agrees (a stale copy of the whole service): that looks exactly like a machine clock
+  that far ahead, and its fills are live up to 15 hours and one window old, or up to
+  `ALERT_MAX_AGE_HOURS` and two windows when that is less. The 48-hour news deadline of CONVERGENCE and BRIEF does not stop such a
+  cluster; a lower `ALERT_MAX_AGE_HOURS` bounds it. The other way round, a machine clock that jumps
+  ahead by more than the window between two rounds, in a run that does not refresh the list, starts
+  the first wallet's poll (cold) after the Data API's clock: of the fills its next poll reads,
+  those dated before that start, about one round of them, are stored as history.
 * Keep `type=TRADE` without `side=BUY`: the rare SELL rows are needed for netting (section 6.6).
 * An empty result looks like `{"data":[],"pagination":{"limit":500,"offset":0,"has_more":false,"next_cursor":null}}`.
 
@@ -1662,12 +1718,13 @@ the `Date`. The client reads a row whose `timestamp` is more than 300 s after th
 answer that served it (for a poll of several pages, the last readable `Date` of its pages) as
 unreadable (`bad_timestamp`, `FUTURE_SLACK_SECONDS`); before, a row of year 9999 was read, and the
 whale bot raised at every later run (S13). An answer without a readable `Date` (never seen) leaves
-block times unbounded in the client; WHALE TRACKER then reads a polled row dated more than an hour
-and 300 s after this machine's clock as unreadable (`bad_timestamp`). The client reads a `Date` only
-in the IMF-fixdate form shown above, as all 319 answers of the recon log carried it, and treats any
-other value as absent. An unreadable row keeps its `timestamp` only when that is a block time (an
-integer above 0 that is a date); WHALE TRACKER records a row served with a timestamp of 0 or below
-like any other undated row.
+block times unbounded in the client unless the caller gives it a clock (`newest_trade` takes one);
+WHALE TRACKER then reads a polled row, and the newest row of an activity probe, dated more than
+an hour and 300 s after this machine's clock as unreadable (`bad_timestamp`). The client reads a
+`Date` only in the IMF-fixdate form shown above, as all 319 answers of the recon log carried it,
+and treats any other value as absent. An unreadable row keeps its `timestamp` only when that is a
+block time (an integer above 0 that is a date); WHALE TRACKER records a row served with a
+timestamp of 0 or below like any other undated row.
 ## 11. Caching, conditional requests, compression, rate limits, bot defences
 
 ### 11.1 Caching and conditional requests

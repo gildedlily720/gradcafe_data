@@ -627,6 +627,31 @@ def test_newest_trade_does_not_take_a_block_time_after_the_data_api_clock(settin
     assert got.unreadable is not None and got.unreadable.reason == "bad_timestamp"
 
 
+@pytest.mark.parametrize("date", [None, "Sunday, 13-Dec-26 04:40:38 GMT", "Sun Dec 13 04:40:38 2026"])
+def test_without_a_readable_date_newest_trade_bounds_the_row_by_the_clock_it_is_given(settings, date):
+    """R4W-05: an answer without a ``Date``, or with one in an obsolete form (RFC 850, asctime) that
+    ``answer_time`` does not read, bounded no block time, so a newest row in year 9999 made a dormant
+    wallet look active until then. The caller's clock bounds it instead, as in a poll: that row is
+    unreadable, and one up to ``FUTURE_SLACK_SECONDS`` after the clock is read."""
+    rows = json.loads((PM / "dataapi_activity_rank1_dormant_50.json").read_text())["data"]
+    trade = next(row for row in rows if row.get("type") == "TRADE")
+    clock = trade["timestamp"] + 3600
+
+    def answer(timestamp: int) -> httpx.Response:
+        body = {"data": [dict(trade, timestamp=timestamp)], "pagination": {"has_more": False}}
+        return httpx.Response(200, json=body, headers={"date": date} if date else {})
+
+    with respx.mock() as mock:
+        mock.get(DATA + "/activity").mock(
+            side_effect=[answer(253402300000), answer(clock + pm.FUTURE_SLACK_SECONDS)]
+        )
+        far = call(settings, pm.newest_trade, trade["proxy_wallet"], clock=clock)
+        near = call(settings, pm.newest_trade, trade["proxy_wallet"], clock=clock)
+    assert (far.traded_at, far.failed) == (None, "the newest row could not be read (bad_timestamp)")
+    assert far.unreadable is not None and far.unreadable.reason == "bad_timestamp"
+    assert near.failed is None and near.traded_at is not None
+
+
 # --- wallet fills: the key ---------------------------------------------------------------------------
 @respx.mock
 def test_ext_id_is_the_same_across_a_page_boundary_and_identical_rows_get_ordinals(settings):
@@ -1327,6 +1352,12 @@ def test_bodies_that_are_not_json_or_not_pages():
         == 1797137067
     )
     assert pm.describe_error(HTTPError(502, CLOB + "/book", "<html>bad gateway</html>")) == "HTTP 502"
+    # R4W-04: JSON nested deeper than Python's parser follows raised RecursionError, which no caller
+    # caught (a whole bot run failed). It is a body that is not JSON, and no error object.
+    nested = "[" * 100_000 + "]" * 100_000
+    with pytest.raises(pm.PolymarketError, match="the body is not JSON"):
+        pm._decode(Response(200, DATA + "/activity", httpx.Headers(), nested.encode()), "test")
+    assert pm.describe_error(HTTPError(500, DATA + "/activity", nested)) == "HTTP 500"
     for body in ({"data": []}, {"data": [], "pagination": {"has_more": True}}, {"data": None}, [], 7):
         with pytest.raises(pm.PolymarketError):
             pm._page(body, "test")
@@ -1428,6 +1459,21 @@ def test_newest_trade_gives_a_row_it_cannot_read_the_key_a_poll_gives_it(setting
     assert probe.unreadable is not None and probe.unreadable.reason == "unknown_field"
     assert poll.fills == () and [row.key for row in poll.unreadable] == [probe.unreadable.key]
     assert probe.unreadable.timestamp == trade["timestamp"]
+
+
+def test_newest_trade_says_an_answer_nested_too_deep_to_parse_is_not_json(settings):
+    """R4W-04: a probe answer, or the body of its HTTP error, nested deeper than Python's JSON parser
+    follows raised RecursionError out of the probe; the probe now fails like any other."""
+    nested = "[" * 100_000 + "]" * 100_000
+    got = []
+    for status in (200, 500):  # a 500 is retried: every try gets the same body
+        with respx.mock() as mock:
+            mock.get(DATA + "/activity").mock(return_value=httpx.Response(status, text=nested))
+            got.append(call(settings, pm.newest_trade, MAKER))
+    assert [(answer.failed, answer.traded_at) for answer in got] == [
+        ("the answer is not JSON", None),
+        ("HTTP 500", None),
+    ]
 
 
 def test_newest_trade_lets_a_refusal_through_and_refuses_a_bad_address(settings):

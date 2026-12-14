@@ -43,6 +43,7 @@ from insiderdesk.bots.whales import (
     ListRules,
     Probe,
     WhaleTracker,
+    build_summary,
     evaluate_cluster,
     find_clusters,
     market_rejection,
@@ -474,6 +475,17 @@ def board_rows(name: str) -> list[pm.BoardRow]:
 NO_SKIPS = dict.fromkeys(
     ("contract", "artifact", "market_maker", "dormant", "activity_unknown", "not_probed", "duplicate"), 0
 )
+ALARM = "have failed for more than a day"  # tracked wallets whose probes keep failing (R4W-02)
+
+
+def doctor(desk: Desk) -> dict[str, Any]:
+    return {check.name: check for check in run(desk.bot.doctor())}
+
+
+def panel_problems(desk: Desk) -> list[str]:
+    """The problems the bots panel shows in red for the Data API (none when it shows none)."""
+    sources = desk.bot.describe().get("sources") or {}
+    return sources["polymarket"]["state"]["problems"] if sources else []
 
 
 # --- the tracked list (rule A) ---------------------------------------------------------------------
@@ -599,6 +611,60 @@ def test_a_failed_probe_keeps_a_wallet_of_the_last_list_only_while_the_failure_s
     assert select_tracked(rows[:1], {A: http}, rules, T0, can_probe=False, standing=standing).tracked == ()
     kept = select_tracked(rows[:1], {A: unreadable}, rules, T0, can_probe=False, standing=standing)
     assert kept.undecided_kept == 1
+
+
+def test_a_listed_wallet_whose_probe_fails_with_no_answer_left_is_decided_on_its_own_polls():
+    """Hand-built answers (R4W-02): ``own`` is what the desk's own data shows of a wallet, the newest
+    trade it knows of, as of its last successful poll. For a wallet of the last list whose probe
+    failed for want of an answer and whose last good answer is gone, it decides as an answer would:
+    A traded two hours ago and stays, with that trade; B last traded 31 days ago and is dormant; C
+    has no such data and is skipped as activity unknown. D's probe failed on a row the parser cannot
+    read: D is kept, undecided, whatever its polls say. A wallet not on the last list, or one whose
+    last good answer is still cached, is not decided on its polls."""
+    rows = [
+        pm.BoardRow(rank=i + 1, address=w, pnl=Decimal(50), volume=Decimal(1000))
+        for i, w in enumerate((A, B, C, D))
+    ]
+    rules = ListRules("all", 10, 0.02, 30)
+    http = Probe(asked_at=iso(T0), failed="HTTP 504")
+    odd = Probe(asked_at=iso(T0), failed="the newest row could not be read (bad_price)", unreadable=True)
+    polled = iso(T0 - timedelta(minutes=1))
+    recent, old = iso(T0 - timedelta(hours=2)), iso(T0 - timedelta(days=31))
+    own = {A: Probe(polled, recent), B: Probe(polled, old), D: Probe(polled, recent)}
+    last = iso(T0 - timedelta(days=25))
+    standing = dict.fromkeys((A, B, C, D), last)
+    failed = {A: http, B: http, C: http, D: odd}
+    walk = select_tracked(rows, {}, rules, T0, can_probe=True, standing=standing, failed=failed, own=own)
+    assert [(w.address, w.last_trade_at) for w in walk.tracked] == [(A, recent), (D, last)]
+    assert walk.skipped == {**NO_SKIPS, "dormant": 1, "activity_unknown": 1}  # B; C
+    assert (walk.decided_on_polls, walk.failing, walk.stale_answers) == (1, (A,), 0)
+    assert (walk.undecided_kept, walk.unreadable_kept, walk.unreadable_skipped) == (1, 1, 0)
+    gone = select_tracked(rows, {}, rules, T0, can_probe=False, failed=failed, own=own)
+    assert gone.tracked == () and gone.skipped["activity_unknown"] == 4 and gone.unreadable_skipped == 1
+    cached = {A: Probe(asked_at=iso(T0 - timedelta(days=6)), last_trade_at=old)}
+    kept = select_tracked(
+        rows[:2], cached, rules, T0, can_probe=False, standing=standing, failed=failed, own=own
+    )
+    assert [(w.address, w.last_trade_at) for w in kept.tracked] == [(A, last)]  # B: dormant by its polls
+    assert (kept.undecided_kept, kept.decided_on_polls, kept.failing) == (1, 0, (A,))
+
+
+def test_a_listed_wallet_the_probe_budget_leaves_unasked_is_decided_on_its_own_polls():
+    """Hand-built answers (R7W-02): A is on the last list, its last good answer is gone, and the probe
+    budget of the refresh is spent (``can_probe`` false), so A is not asked: its own polls decide, as
+    for a wallet whose probe failed for want of an answer. A traded two hours ago and stays, with
+    that trade; its probe did not fail, so it is not counted as failing. Without such polls, A is
+    skipped as not probed (before, it was skipped so even with them)."""
+    rows = [pm.BoardRow(rank=1, address=A, pnl=Decimal(50), volume=Decimal(1000))]
+    rules = ListRules("all", 10, 0.02, 30)
+    recent = iso(T0 - timedelta(hours=2))
+    own = {A: Probe(iso(T0 - timedelta(minutes=1)), recent)}
+    standing = {A: iso(T0 - timedelta(days=25))}
+    walk = select_tracked(rows, {}, rules, T0, can_probe=False, standing=standing, own=own)
+    assert [(w.address, w.last_trade_at) for w in walk.tracked] == [(A, recent)]
+    assert (walk.decided_on_polls, walk.failing, walk.skipped) == (1, (), NO_SKIPS)
+    alone = select_tracked(rows, {}, rules, T0, can_probe=False, standing=standing)
+    assert alone.tracked == () and alone.skipped == {**NO_SKIPS, "not_probed": 1}
 
 
 def test_a_probe_answer_that_ignored_the_type_filter_leaves_the_wallet_undecided(settings, store, service):
@@ -806,6 +872,151 @@ def test_an_empty_list_names_only_the_candidates_left_out_for_their_rows(setting
     )
 
 
+def test_a_wallet_kept_for_an_http_error_is_not_blamed_on_an_odd_row(settings, store, service):
+    """Hand-built (R4W-08): WHALE_TOP_N 3 and the list A, B, C. Two days later A's probe answers HTTP
+    500 (A is kept: its last answer is cached), and D, ranked second now, has a newest row with a
+    price no fill can have. The list is full without D, and A was kept for its HTTP error, not for
+    D's row: the row costs nothing, so the doctor's check passes and the bots panel shows no problem
+    (before, both blamed the row for the wallet kept)."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_top_n = 3
+    service.board = board_of(A, B, C)
+    service.add(*(fill(w, T0S - 2 * DAY) for w in (A, B, C)))
+    desk = Desk(settings, store, service)
+    desk.run()
+    service.board = board_of(A, D, B, C)
+    service.add(fill(D, T0S + DAY, price="1.7"))
+    service.probe_status[A] = 500
+    stats = desk.run(after=2 * DAY)
+    build = store.kv_get(KV_BUILD)
+    checks, shown = doctor(desk), panel_problems(desk)
+    desk.close()
+    assert [w["address"] for w in store.tracked_whales()] == [A, B, C]
+    reading = "1 probe answer with a newest row this desk cannot read (bad_price 1)"
+    assert f"{reading}; 1 wallet of the last list kept, undecided" in stats.note
+    assert checks["tracked list"].ok is True and shown == []
+    assert (build["kept_undecided"], build["unreadable_kept"], build["unreadable_skipped"]) == (1, 0, 1)
+
+
+def test_the_panel_names_only_the_candidates_left_out_for_their_rows(settings, store, service):
+    """Hand-built (R4W-08): a new desk. A's probe answers HTTP 500 and B's newest row carries a field
+    the format of 2026-12-13 does not have; C and D traded a day ago. A and B are both left out as
+    activity unknown, but only B for its row: the bots panel names one candidate (before, two)."""
+    settings.polygon_rpc_url = "none"
+    service.board = board_of(A, B, C, D)
+    service.add(fill(B, T0S - DAY, settlement_id="x"), fill(C, T0S - DAY), fill(D, T0S - DAY))
+    service.probe_status[A] = 500
+    desk = Desk(settings, store, service)
+    desk.run()
+    build = store.kv_get(KV_BUILD)
+    shown = panel_problems(desk)
+    desk.close()
+    assert [w["address"] for w in store.tracked_whales()] == [C, D]
+    assert shown[0] == (
+        "the activity probes of the last list build answered 1 row this desk cannot read "
+        f"(unknown_field 1): {CHANGED}; 1 candidate is not tracked until such rows can be read"
+    )
+    assert (build["skipped"]["activity_unknown"], build["unreadable_skipped"]) == (2, 1)
+
+
+def test_the_panel_counts_only_the_wallets_kept_for_their_rows(settings, store, service):
+    """Hand-built (R4W-08, R7W-04): WHALE_TOP_N 3 and the list A, B, C. Two days later A's newest row
+    has a price no fill can have, B's probe answers HTTP 500 (B's last answer is cached), and D,
+    ranked second now, has such a row too. A and B are both kept, undecided, but only A for its row,
+    and D is left out for its: the bots panel names the one wallet kept for a row, not two."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_top_n = 3
+    service.board = board_of(A, B, C)
+    service.add(*(fill(w, T0S - 2 * DAY) for w in (A, B, C)))
+    desk = Desk(settings, store, service)
+    desk.run()
+    service.board = board_of(A, D, B, C)
+    service.add(fill(A, T0S + DAY, price="1.7"), fill(D, T0S + DAY, price="1.7"))
+    service.probe_status[B] = 500
+    desk.run(after=2 * DAY)
+    build = store.kv_get(KV_BUILD)
+    shown = panel_problems(desk)
+    desk.close()
+    assert [w["address"] for w in store.tracked_whales()] == [A, B, C]
+    assert (build["kept_undecided"], build["unreadable_kept"], build["unreadable_skipped"]) == (2, 1, 1)
+    assert shown == [
+        "the activity probes of the last list build answered 2 rows this desk cannot read (bad_price 2); "
+        "1 wallet of the last list kept, undecided"
+    ]
+
+
+def test_a_field_the_format_does_not_have_is_a_problem_even_when_it_costs_the_list_nothing(
+    settings, store, service
+):
+    """Hand-built (R3W-09, R4W-06): WHALE_TOP_N 3 and the board A, D, B, C. D's newest row carries a
+    field the format of 2026-12-13 does not have; A, B and C traded a day ago. The list is full
+    without D and no wallet was kept for the row, but a field the format does not have is a format
+    change: the doctor's check fails and the bots panel says so."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_top_n = 3
+    service.board = board_of(A, D, B, C)
+    service.add(*(fill(w, T0S - DAY) for w in (A, B, C)), fill(D, T0S - DAY, settlement_id="x"))
+    desk = Desk(settings, store, service)
+    desk.run()
+    build = store.kv_get(KV_BUILD)
+    checks, shown = doctor(desk), panel_problems(desk)
+    desk.close()
+    assert [w["address"] for w in store.tracked_whales()] == [A, B, C]
+    assert checks["tracked list"].ok is False
+    assert shown[0] == (
+        "the activity probes of the last list build answered 1 row this desk cannot read "
+        f"(unknown_field 1): {CHANGED}; 1 candidate is not tracked until such rows can be read"
+    )
+    assert (build["unreadable_kept"], build["unreadable_skipped"]) == (0, 1)
+
+
+def test_a_wallet_kept_for_an_odd_row_is_a_problem_even_when_the_list_is_full(settings, store, service):
+    """Hand-built (R3W-09, R4W-06): WHALE_TOP_N 3 and the list A, B, C. Two days later A's newest row
+    has a price no fill can have, so its probe fails on that row and A is kept, undecided: the list
+    is full only because it keeps a wallet it cannot decide. The doctor's check fails and the bots
+    panel says so."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_top_n = 3
+    service.board = board_of(A, B, C)
+    service.add(*(fill(w, T0S - 2 * DAY) for w in (A, B, C)))
+    desk = Desk(settings, store, service)
+    desk.run()
+    service.add(fill(A, T0S + DAY, price="1.7"))
+    desk.run(after=2 * DAY)
+    build = store.kv_get(KV_BUILD)
+    checks, shown = doctor(desk), panel_problems(desk)
+    desk.close()
+    assert [w["address"] for w in store.tracked_whales()] == [A, B, C]
+    assert checks["tracked list"].ok is False
+    assert shown == [
+        "the activity probes of the last list build answered 1 row this desk cannot read (bad_price 1); "
+        "1 wallet of the last list kept, undecided"
+    ]
+    assert (build["kept_undecided"], build["unreadable_kept"], build["unreadable_skipped"]) == (1, 1, 0)
+
+
+def test_a_candidate_left_out_for_an_odd_row_is_a_problem_while_the_list_is_short(settings, store, service):
+    """Hand-built (R3W-09, R4W-06): a new desk, WHALE_TOP_N 50 and the board A, B, C, D. A's newest
+    row has a price no fill can have; B, C and D traded a day ago. A is left out for its row while
+    the list is short of WHALE_TOP_N: the doctor's check fails and the bots panel says so (in a full
+    list the same row is information, see above)."""
+    settings.polygon_rpc_url = "none"
+    service.board = board_of(A, B, C, D)
+    service.add(fill(A, T0S - DAY, price="1.7"), *(fill(w, T0S - DAY) for w in (B, C, D)))
+    desk = Desk(settings, store, service)
+    desk.run()
+    build = store.kv_get(KV_BUILD)
+    checks, shown = doctor(desk), panel_problems(desk)
+    desk.close()
+    assert [w["address"] for w in store.tracked_whales()] == [B, C, D]
+    assert checks["tracked list"].ok is False
+    assert shown == [
+        "the activity probes of the last list build answered 1 row this desk cannot read (bad_price 1); "
+        "1 candidate is not tracked until such rows can be read"
+    ]
+    assert (build["kept_undecided"], build["unreadable_kept"], build["unreadable_skipped"]) == (0, 0, 1)
+
+
 def test_a_stale_answer_does_not_drop_a_listed_wallet_whose_probe_fails(settings, store, service):
     """Hand-built (R3W-10): A last traded 25 days before the format changes, B and C a day before;
     then all three trade every day, each row with a field the format of 2026-12-13 does not have.
@@ -836,11 +1047,14 @@ def test_a_stale_answer_does_not_drop_a_listed_wallet_whose_probe_fails(settings
 def test_a_listed_wallet_whose_probes_fail_on_http_errors_is_dropped_after_a_week(settings, store, service):
     """Hand-built (R3W-11): from the day after the list is built, A's probes and polls answer HTTP
     404. An HTTP error says nothing about A, so A is kept, undecided, while its last good answer is
-    cached, a week; after that it is skipped as activity unknown (before, a wallet that always fails
-    stayed on the list for good, failing every round). B and C, answered every day, stay."""
+    cached, a week; after that it is skipped as activity unknown, as its last successful poll, and
+    the fill that poll stored, are more than a week old too (before, a wallet that always fails
+    stayed on the list for good, failing every round). B and C, answered every day, stay. From day
+    4, when A's probes have failed for more than a day, the build record raises the alarm, before A
+    leaves (R4W-02)."""
     settings.polygon_rpc_url = "none"
     service.board = board_of(A, B, C)
-    service.add(*(fill(w, T0S - 2 * DAY) for w in (A, B, C)))
+    service.add(*(fill(w, T0S - 2 * DAY) for w in (A, B, C)), fill(A, T0S - 60))  # A's, stored at T0
     desk = Desk(settings, store, service)
     desk.run()
     service.probe_status[A] = service.poll_status[A] = 404
@@ -848,12 +1062,239 @@ def test_a_listed_wallet_whose_probes_fail_on_http_errors_is_dropped_after_a_wee
     for _ in range(8):
         desk.run(after=DAY)
         build = store.kv_get(KV_BUILD)
+        counts = (len(store.tracked_whales()), build["kept_undecided"], build["skipped"]["activity_unknown"])
+        days.append((*counts, ALARM in build_summary(build)))
+    desk.close()
+    # Day 1: the answer is still fresh; day 2: the first failed probe.
+    assert days == [(3, 0, 0, False)] + [(3, 1, 0, False)] * 2 + [(3, 1, 0, True)] * 4 + [(2, 0, 1, False)]
+    assert [w["address"] for w in store.tracked_whales()] == [B, C]
+
+
+def test_a_listed_wallet_whose_probes_alone_fail_stays_on_its_own_polls(settings, store, service):
+    """Hand-built (R4W-02): from the day after the list is built, A's probes answer HTTP 504 while its
+    polls work, and A trades 30 s before every daily run. A is kept, undecided, while its last good
+    answer is cached (a week); then its own polls decide: its newest fill stored is a day old, so A
+    is active and stays, with that trade (before, it left the list on day 8 although it traded every
+    day). From day 4 its probes have failed for more than a day: the doctor's check fails and the
+    bots panel says so."""
+    settings.polygon_rpc_url = "none"
+    service.board = board_of(A, B, C)
+    service.add(*(fill(w, T0S - 2 * DAY) for w in (A, B, C)))
+    desk = Desk(settings, store, service)
+    desk.run()
+    service.probe_status[A] = 504
+    days = []
+    for _ in range(9):
+        desk.clock.advance(DAY - 30)
+        service.add(fill(A, desk.ts))  # read by the run's poll
+        desk.run(after=30)
+        build = store.kv_get(KV_BUILD)
+        days.append((len(store.tracked_whales()), build["kept_undecided"], build.get("decided_on_polls", 0)))
+    checks, shown = doctor(desk), panel_problems(desk)
+    desk.close()
+    assert days == [(3, 0, 0)] + [(3, 1, 0)] * 6 + [(3, 0, 1)] * 2
+    assert store.tracked_whales()[0]["details"]["last_trade_at"] == at(T0S + 8 * DAY - 30)
+    assert len(desk.rows(address=A)) == 9
+    alarm = f"the activity probes of 1 tracked wallet {ALARM}"
+    detail = checks["tracked list"].detail
+    assert checks["tracked list"].ok is False and alarm in detail
+    assert (
+        "1 wallet of the last list decided on this desk's own polls (probe failed or not asked, no answer "
+        "cached)" in detail
+    )
+    assert shown == [
+        f"{alarm}: a wallet whose probe fails stays on the list while its last answer or its own polls are "
+        "less than a week old"
+    ]
+
+
+def test_a_quiet_listed_wallet_whose_probes_alone_fail_stays_while_its_last_trade_is_recent(
+    settings, store, service
+):
+    """Hand-built (R4W-02): A last traded 20 days and an hour before the first build, B and C two days
+    before it. From the day after, A's probes answer HTTP 502 while its polls work, and A does not
+    trade. A is kept, undecided, while its last answer is cached (a week); then its polls, which
+    still work, decide on the last trade the list knew of it: it stays until that trade is more than
+    WHALE_ACTIVE_DAYS (30) old, on day 10, and then leaves as dormant (before, it left on day 8 as
+    activity unknown, although its last trade was 28 days old). Off the list, a candidate whose
+    probe fails is activity unknown again."""
+    settings.polygon_rpc_url = "none"
+    service.board = board_of(A, B, C)
+    service.add(fill(A, T0S - 20 * DAY - 3600), fill(B, T0S - 2 * DAY), fill(C, T0S - 2 * DAY))
+    desk = Desk(settings, store, service)
+    desk.run()
+    service.probe_status[A] = 502
+    days = []
+    for _ in range(11):
+        desk.run(after=DAY)
+        build = store.kv_get(KV_BUILD)
+        skipped = build["skipped"]
         days.append(
-            (len(store.tracked_whales()), build["kept_undecided"], build["skipped"]["activity_unknown"])
+            (
+                len(store.tracked_whales()),
+                build["kept_undecided"],
+                build.get("decided_on_polls", 0),
+                skipped["dormant"],
+                skipped["activity_unknown"],
+            )
         )
     desk.close()
-    assert days == [(3, 0, 0)] + [(3, 1, 0)] * 6 + [(2, 0, 1)]  # day 1: the answer is still fresh
-    assert [w["address"] for w in store.tracked_whales()] == [B, C]
+    assert days == [(3, 0, 0, 0, 0)] + [(3, 1, 0, 0, 0)] * 6 + [(3, 0, 1, 0, 0)] * 2 + [
+        (2, 0, 0, 1, 0),
+        (2, 0, 0, 0, 1),
+    ]
+    assert desk.rows(address=A) == []
+
+
+def test_a_listed_wallet_with_no_answer_cached_is_decided_on_what_its_polls_read(desk):
+    """Hand-built (R4W-02): the list was built without probes (WHALE_ACTIVE_DAYS 0), so no answer is
+    cached. A's fill was stored, then A's polls failed for longer than the window, so its last poll
+    was cold and its poll record no longer names that fill; B's last poll read a fill whose outcome
+    index is not known yet, which is not stored, but the poll record keeps its block time (``hwm``);
+    C's polls read nothing. Then WHALE_ACTIVE_DAYS becomes 30, which rebuilds the list at once with
+    probes, and every probe answers HTTP 500. A and B are decided on what their polls read (A's
+    stored fill, B's high-water mark) and stay; C, with nothing to decide on, is skipped as activity
+    unknown."""
+    started(desk)
+    desk.service.add(fill(A, T0S + 10))
+    desk.run(after=60)
+    desk.service.poll_status[A] = 500
+    for _ in range(16):
+        desk.run(after=60)
+    del desk.service.poll_status[A]
+    unknown = "123456789012345678901234567890"  # a CTF token id the lookup does not know (yet)
+    desk.service.add(fill(B, desk.ts + 30, token=unknown, index=999, outcome="", event_slug=""))
+    desk.run(after=60)  # A's poll is cold; B's reads the fill and defers it
+    polls = desk.store.kv_get(KV_POLLS)
+    assert "hwm" not in polls[A] and polls[B]["hwm"] == desk.ts - 30
+    assert [row["address"] for row in desk.rows()] == [A]
+    desk.settings.whale_active_days = 30
+    desk.service.probe_status.update(dict.fromkeys((A, B, C), 500))
+    desk.run(after=60)
+    tracked = [(w["address"], w["details"]["last_trade_at"]) for w in desk.store.tracked_whales()]
+    build = desk.store.kv_get(KV_BUILD)
+    assert tracked == [(A, at(T0S + 10)), (B, at(desk.ts - 90))]
+    assert (build["decided_on_polls"], build["skipped"]) == (2, {**NO_SKIPS, "activity_unknown": 1})
+
+
+def test_every_probe_failing_while_polls_work_keeps_the_list_and_raises_the_alarm(settings, store, service):
+    """Hand-built (R4W-02): from the day after the list is built, every activity probe answers HTTP
+    400 (as a change of the API could make it), while polls work and A, B and C trade 30 s before
+    every daily run. The wallets are kept, undecided, while their last good answers are cached, then
+    decided on their own polls: the list stays whole (before, it emptied on day 8, and nothing had
+    warned). The alarm comes first: from day 4, when the probes have failed for more than a day, the
+    doctor's check fails and the bots panel says so."""
+    settings.polygon_rpc_url = "none"
+    service.board = board_of(A, B, C)
+    service.add(*(fill(w, T0S - 2 * DAY) for w in (A, B, C)))
+    desk = Desk(settings, store, service)
+    desk.run()
+    service.probe_status.update(dict.fromkeys((A, B, C), 400))
+    days = []
+    for _ in range(9):
+        desk.clock.advance(DAY - 30)
+        service.add(*(fill(w, desk.ts) for w in (A, B, C)))
+        desk.run(after=30)
+        days.append((len(store.tracked_whales()), doctor(desk)["tracked list"].ok, len(panel_problems(desk))))
+    build = store.kv_get(KV_BUILD)
+    desk.close()
+    assert days == [(3, True, 0)] * 3 + [(3, False, 1)] * 6
+    assert (build["kept_undecided"], build["decided_on_polls"], build["skipped"]) == (0, 3, NO_SKIPS)
+    assert build["probe_failing"] == dict.fromkeys((A, B, C), at(T0S + 2 * DAY))
+    assert len(desk.rows()) == 27 and service.count["probe"] == 3 + 8 * 3
+
+
+class TwoProbesARefresh(WhaleTracker):
+    refresh_probes = 2
+
+
+def test_a_failing_wallet_the_probe_budget_leaves_out_keeps_the_date_its_probes_began_to_fail(
+    settings, store, service
+):
+    """Hand-built (R4W-02): a refresh after the first build may ask two probes, and the list is
+    refreshed every hour. A, B and C traded two days ago; from the first build on, C's probes answer
+    HTTP 503. Each day, when A's and B's answers expire together, the budget goes to them, and C,
+    ranked last, is not asked in that refresh. C has not answered since its probes began to fail an
+    hour after the first expiry, so it keeps that date, and the alarm comes on once they have failed
+    for more than a day (before, C's date was dropped in that refresh and set anew an hour later, so
+    the alarm never came)."""
+    settings.polygon_rpc_url = "none"
+    service.board = board_of(A, B, C)
+    service.add(*(fill(w, T0S - 2 * DAY) for w in (A, B, C)))
+    desk = Desk(settings, store, service)
+    desk.restart(TwoProbesARefresh)
+    desk.run()
+    service.probe_status[C] = 503
+    alarms, dates = [], []
+    for _ in range(60):
+        desk.run(after=3600)
+        build = store.kv_get(KV_BUILD)
+        alarms.append(ALARM in build_summary(build))
+        dates.append(build.get("probe_failing", {}).get(C))
+    desk.close()
+    assert dates == [None] * 25 + [at(T0S + 26 * 3600)] * 35
+    assert alarms == [False] * 50 + [True] * 10
+    assert [w["address"] for w in store.tracked_whales()] == [A, B, C]
+
+
+def test_a_listed_wallet_the_probe_budget_never_reaches_stays_on_its_own_polls(settings, store, service):
+    """Hand-built (R7W-02): a refresh after the first build may ask two probes, and the list is A, B, C.
+    From the day after, every probe answers HTTP 400, while polls work and A, B and C trade 30 s
+    before every daily run. Each refresh spends its budget on A and B, ranked first, so C is never
+    asked again. Once the last answers are gone (a week), the desk's own polls decide for all three:
+    C stays (before, it was skipped as not probed on day 8, although its polls worked). C's probe did
+    not fail, it was not asked: the alarm counts A and B."""
+    settings.polygon_rpc_url = "none"
+    service.board = board_of(A, B, C)
+    service.add(*(fill(w, T0S - 2 * DAY) for w in (A, B, C)))
+    desk = Desk(settings, store, service)
+    desk.restart(TwoProbesARefresh)
+    desk.run()
+    service.probe_status.update(dict.fromkeys((A, B, C), 400))
+    days = []
+    for _ in range(10):
+        desk.clock.advance(DAY - 30)
+        service.add(*(fill(w, desk.ts) for w in (A, B, C)))
+        desk.run(after=30)
+        build = store.kv_get(KV_BUILD)
+        days.append(
+            (len(store.tracked_whales()), build.get("decided_on_polls", 0), build["skipped"]["not_probed"])
+        )
+    desk.close()
+    assert days == [(3, 0, 0)] * 7 + [(3, 3, 0)] * 3
+    assert sorted(build["probe_failing"]) == [A, B]
+    assert f"the activity probes of 2 tracked wallets {ALARM}" in build_summary(build)
+
+
+def test_listed_wallets_past_the_probe_budget_stay_on_their_polls_while_every_probe_fails(
+    settings, store, service
+):
+    """Hand-built (R7W-02): the defaults (WHALE_TOP_N 50, 60 probes a refresh). The board ranks 12
+    dormant wallets (last trade 60 days ago) first, then 50 active ones. From the day after the first
+    build every probe answers HTTP 400, while polls work and the 50 trade 30 s before every daily
+    run. Each refresh asks the 12 dormant wallets and the first 48 listed ones, never the last two.
+    Once the answers are gone (a week), all 50 are decided on their own polls: the list stays whole
+    (before, the last two were skipped as not probed from day 8)."""
+    settings.polygon_rpc_url = "none"
+    dormant = [addr(100 + i) for i in range(12)]
+    active = [addr(200 + i) for i in range(50)]
+    service.board = board_of(*dormant, *active)
+    service.add(*(fill(w, T0S - 60 * DAY) for w in dormant), *(fill(w, T0S - 2 * DAY) for w in active))
+    desk = Desk(settings, store, service)
+    desk.run()
+    service.probe_status.update(dict.fromkeys(dormant + active, 400))
+    days = []
+    for _ in range(9):
+        desk.clock.advance(DAY - 30)
+        service.add(*(fill(w, desk.ts) for w in active))
+        desk.run(after=30)
+        build = store.kv_get(KV_BUILD)
+        days.append(
+            (len(store.tracked_whales()), build.get("decided_on_polls", 0), build["skipped"]["not_probed"])
+        )
+    desk.close()
+    assert days == [(50, 0, 0)] * 7 + [(50, 50, 0)] * 2
+    assert build["probes"]["asked"] == 60 and len(build["probe_failing"]) == 48
 
 
 def test_probe_answers_are_cached_and_asked_again_only_once_a_day_old(settings, store, service):
@@ -1079,6 +1520,7 @@ def test_a_cold_poll_stores_history_and_a_warm_poll_stores_live_rows(desk):
     assert len(desk.rows()) == 3  # A's and B's fills were read again: not stored twice
     assert desk.store.kv_get(KV_POLLS)[A] == {
         "at": iso(desk.clock.now),
+        "start": T0S - 420,  # a row of A dated before it would have been history in the next poll
         "resume_from": None,
         "served_at": desk.ts,
         "ahead": 0,
@@ -1362,19 +1804,528 @@ def test_a_date_header_far_behind_moves_polls_and_the_live_boundary_an_hour_at_m
 
 
 def test_no_header_makes_a_fill_older_than_alert_max_age_hours_live(late_desk):
-    """Hand-built (R3W-03): ALERT_MAX_AGE_HOURS 0.5, and every Date header an hour behind block time.
-    A, B and C bought just before that Date, an hour ago, and no row of the answers contradicts it.
-    With a lead of an hour those fills would be live; with ALERT_MAX_AGE_HOURS set, a header sets
-    this machine's clock back by that age less the window at most (here 900 s), so that no fill
-    live by it is older than ALERT_MAX_AGE_HOURS: these fills are not even read."""
+    """Hand-built (R3W-03, R7W-03): ALERT_MAX_AGE_HOURS 0.5, and every Date header an hour behind block
+    time. A, B and C bought just before that Date, an hour ago, and no row of the answers contradicts
+    it. With a lead of an hour followed, those fills would be live; with ALERT_MAX_AGE_HOURS set, no
+    lead of more than that age and the window is followed for live rows, even when rows confirm the
+    Date, and a Date alone sets this machine's clock back by that age less the window at most (here
+    900 s): no fill live by it is older than ALERT_MAX_AGE_HOURS. Polls still read the window before
+    the Date, so that a machine clock that runs ahead of a right Date loses no fill, and store what
+    they read there as history: nothing is live, and the cluster of those fills is history."""
     desk = late_desk
     desk.settings.alert_max_age_hours = 0.5
     desk.service.skew = 3600
     started(desk)
     three_buys(desk, desk.ts - 3600, gap=20)
+    stats = desk.run(after=60)
+    assert [row["is_backfill"] for row in desk.rows()] == [1, 1, 1] and stats.scanned == 0
+    assert [signal["is_backfill"] for signal in desk.signals()] == [1]
+    assert all(start >= desk.ts - 3600 - 900 - 120 for _, start in desk.service.polls[3:])
+    assert "polls read the window before that Date, but every fill they read is history" in stats.note
+
+
+@pytest.mark.parametrize(("hours", "ahead", "limit"), [(48.0, 7200, 3600), (0.25, 1200, 0)])
+def test_a_machine_clock_far_ahead_of_a_correct_date_loses_no_fill(
+    settings, store, service, hours, ahead, limit
+):
+    """Hand-built (R4W-01): the Data API's Date is right and this machine's clock runs two hours ahead
+    (a hardware clock kept in local time and read as UTC, east of UTC), or 20 minutes with
+    ALERT_MAX_AGE_HOURS 0.25, which leaves a Date nothing confirms no lead at all. A buys eight times
+    and B and C once each, then six rounds run 60 s apart. Before, polls went by this machine's clock
+    set back by that cap (an hour, or 0 s): every poll started after the Data API's now and no fill
+    was read. Polls now read the window before the Date while rows can confirm it, and the first
+    rows do (dated within the window before the Date, none after): the whole lead is followed for
+    the run and the next, and every fill is stored live. Until then the note says so; after, the
+    note and the doctor say that polls follow the Date the rows confirm, and still that if this
+    machine's clock is right, the Date is wrong (R7W-01)."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_active_days = 0
+    settings.alert_max_age_hours = hours
+    service.board = board_of(A, B, C)
+    service.skew = ahead
+    desk = Desk(settings, store, service, start=T0 + timedelta(seconds=ahead))
+    first = desk.run()  # cold, nothing to read yet: nothing confirms the Date
+    service.add(*(fill(A, T0S + 5 + 15 * i) for i in range(8)), fill(B, T0S + 50), fill(C, T0S + 70))
+    notes = [desk.run(after=60).note for _ in range(6)]
+    rows, record, clock = desk.rows(), store.kv_get(KV_POLLS)[A], doctor(desk)["clock"]
+    desk.close()
+    assert len(rows) == 10 and {row["is_backfill"] for row in rows} == {0}
+    assert (record["ahead"], record["confirmed"]) == (ahead, ahead)
+    assert (
+        f"this machine's clock runs {ahead} s ahead of the Data API's Date header, more than the {limit} s "
+        f"polls follow until rows served up to that Date confirm it: polls went by this machine's clock set "
+        f"back {limit} s, but read the window before that Date; check this machine's clock (NTP): if it is "
+        "right, the Date is wrong"
+    ) in first.note
+    assert all(
+        f"this machine's clock runs {ahead} s ahead of the Data API's Date header, more than the {limit} s "
+        "polls follow on that Date alone; rows served up to that Date confirm it, so polls went by the Data "
+        "API's clock; check this machine's clock (NTP): if it is right, the Date is wrong" in note
+        for note in notes
+    )
+    assert (clock.ok, clock.detail) == (
+        False,
+        f"this machine's clock runs {ahead} s ahead of the Data API's, more than the {limit} s polls follow on "
+        "its Date header alone; rows served up to that Date confirm it, so polls go by the Data API's clock; "
+        "check this machine's clock (NTP): if it is right, the Data API's Date header is wrong",
+    )
+
+
+def test_a_confirmed_lead_that_moves_is_followed_only_once_rows_confirm_it_again(settings, store, service):
+    """Hand-built (R4W-01): this machine runs two hours ahead of a correct Date, and A's fill confirmed
+    it. A lead 10 s longer is jitter: the doctor says that polls go by the Data API's clock (and, as
+    that lead is more than a Date alone moves polls, that the Date is wrong if this machine's clock is
+    right, R7W-01). Then
+    this machine's clock jumps 3,000 s further ahead. The lead the rows confirmed is no longer the
+    lead: until rows confirm the new one, polls follow an hour at most, and the doctor, the poll
+    records and the note say so; polls still read the window before the Date, so the next fill read
+    confirms the new lead, and B's fill is live."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_active_days = 0
+    service.board = board_of(A, B, C)
+    service.skew = 7200
+    desk = Desk(settings, store, service, start=T0 + timedelta(seconds=7200))
+    desk.run()
+    service.add(fill(A, T0S + 30))
     desk.run(after=60)
+    assert store.kv_get(KV_POLLS)[A]["confirmed"] == 7200
+    service.skew = 7210
+    desk.clock.advance(10)  # this machine's clock moves 10 s, the Data API's does not
+    jitter = doctor(desk)["clock"]
+    service.skew = 10200
+    desk.clock.advance(2990)
+    jumped = doctor(desk)["clock"]
+    stats = desk.run(after=60)  # the Data API's clock moves 60 s, this machine's 3,060 s
+    assert (jitter.ok, jitter.detail) == (
+        False,
+        "this machine's clock runs 7210 s ahead of the Data API's, more than the 3600 s polls follow on its "
+        "Date header alone; rows served up to that Date confirm it, so polls go by the Data API's clock; check "
+        "this machine's clock (NTP): if it is right, the Data API's Date header is wrong",
+    )
+    assert jumped.detail.startswith(
+        "this machine's clock runs 10200 s ahead of the Data API's, more than the 3600 s polls follow until "
+        "rows served up to its Date header confirm it"
+    )
+    assert not any("confirmed" in record for record in store.kv_get(KV_POLLS).values())
+    assert (
+        "this machine's clock runs 10200 s ahead of the Data API's Date header, more than the 3600 s polls "
+        "follow until rows served up to that Date confirm it"
+    ) in stats.note
+    service.add(fill(B, T0S + 100))
+    desk.run(after=60)
+    desk.close()
+    assert store.kv_get(KV_POLLS)[B]["confirmed"] == 10200
+    assert [(row["address"], row["is_backfill"]) for row in desk.rows()] == [(A, 0), (B, 0)]
+
+
+def test_a_lead_no_row_can_lift_the_cap_for_stores_what_polls_read_as_history(settings, store, service):
+    """Hand-built (R4W-01, R7W-03): ALERT_MAX_AGE_HOURS 0.25 and this machine 40 minutes ahead of a
+    correct Date. Rows lift the cap only up to that age and one window (1,800 s here): beyond it, a
+    Date behind block time with rows dated just before it would make fills older than the age live
+    (R3W-03). Before, polls went by this machine's clock then and started after the Data API's now:
+    no fill was read. Polls now read the window before the Date all the same, and store what they
+    read as history: every fill is stored, none is live, no poll record keeps a confirmed lead, and
+    the note and the doctor say so, and that the clock must be checked."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_active_days = 0
+    settings.alert_max_age_hours = 0.25
+    service.board = board_of(A, B, C)
+    service.skew = 2400
+    desk = Desk(settings, store, service, start=T0 + timedelta(seconds=2400))
+    desk.run()
+    three_buys(desk, T0S + 10, gap=5)
+    stats = desk.run(after=60)
+    clock, records = doctor(desk)["clock"], store.kv_get(KV_POLLS)
+    desk.close()
+    assert [(row["address"], row["is_backfill"]) for row in desk.rows()] == [(A, 1), (B, 1), (C, 1)]
+    assert stats.scanned == 0 and [signal["is_backfill"] for signal in desk.signals()] == [1]
+    assert not any("confirmed" in record for record in records.values())
+    history = (
+        "but every fill they read is history, as a lead of more than 1800 s is not followed for live rows "
+        "even when rows confirm the Date (ALERT_MAX_AGE_HOURS and one window); check this machine's clock (NTP)"
+    )
+    assert (
+        "this machine's clock runs 2400 s ahead of the Data API's Date header, more than the 0 s polls follow: "
+        f"polls read the window before that Date, {history}: if it is right, the Date is wrong"
+    ) in stats.note
+    assert (clock.ok, clock.detail) == (
+        False,
+        "this machine's clock runs 2400 s ahead of the Data API's, more than the 0 s polls follow: polls read "
+        f"the window before its Date header, {history}: if it is right, the Data API's Date header is wrong",
+    )
+
+
+def test_a_date_far_behind_is_not_confirmed_by_rows_dated_just_before_it(late_desk):
+    """Hand-built (R3W-03, R4W-01): no ALERT_MAX_AGE_HOURS, and every Date header 16 hours behind block
+    time; A, B and C bought just before the time those headers give, and nothing since, so no row
+    shows the Date to be behind, and the rows look as if they confirmed it. No hardware clock kept in
+    local time runs more than 14 hours ahead, so rows lift the cap only up to 15 hours: polls go by
+    this machine's clock set back an hour at most, and those fills, 16 hours old, are not read."""
+    desk = late_desk
+    desk.settings.alert_max_age_hours = 0
+    desk.service.skew = 16 * 3600
+    started(desk)
+    three_buys(desk, desk.ts - 16 * 3600, gap=20)
+    stats = desk.run(after=60)
     assert desk.rows() == [] and desk.signals() == []
-    assert all(start >= desk.ts - 900 - 900 - 120 for _, start in desk.service.polls[3:])
+    assert "a lead of more than 54000 s is not followed even when rows confirm the Date" in stats.note
+
+
+@pytest.mark.parametrize(("skew", "hours"), [(5 * 3600, 48.0), (14 * 3600, 48.0), (1800, 0.25), (2700, 0.5)])
+def test_a_date_hours_behind_block_time_makes_no_old_fill_of_quiet_wallets_live(late_desk, skew, hours):
+    """Hand-built (R7W-01, R7W-03): a fresh desk, and every Date header ``skew`` s behind block time
+    (this machine's clock is right). B, C and A bought 300, 250 and 200 s before the first Date, and
+    nothing since: no row is dated after a Date, and the rows look as if they confirmed it. Before,
+    A's first poll started a window before this machine's clock, then a warm poll read back to the
+    Date: A's fill, about ``skew`` s old, was new to it and live, and made a live signal with B's and
+    C's (with ALERT_MAX_AGE_HOURS set too: each lead is within that age and one window). Now the
+    board's Date gives a fresh desk the lead, so every first poll reads the window before the Date
+    and stores those fills as history; and a row dated before the start of its wallet's last poll,
+    never asked for, is history. Nothing is live, and the note and the doctor keep saying that if
+    this machine's clock is right, the Date is wrong."""
+    desk = late_desk
+    desk.settings.alert_max_age_hours = hours
+    desk.service.skew = skew
+    date = T0S - skew
+    desk.service.add(fill(B, date - 300), fill(C, date - 250), fill(A, date - 200))
+    notes = [desk.run(after=0 if i == 0 else 60).note for i in range(3)]
+    clock = doctor(desk)["clock"]
+    assert [(row["address"], row["is_backfill"]) for row in desk.rows()] == [(B, 1), (C, 1), (A, 1)]
+    assert [signal["is_backfill"] for signal in desk.signals()] == [1]
+    assert all(
+        "check this machine's clock (NTP): if it is right, the Date is wrong" in note for note in notes
+    )
+    assert clock.ok is False and clock.detail.endswith("if it is right, the Data API's Date header is wrong")
+
+
+def test_a_date_that_falls_hours_behind_on_a_running_desk_makes_no_old_fill_live(late_desk):
+    """Hand-built (R7W-01): a desk polls once with a right Date; then every Date header runs five
+    hours behind block time. B and C bought 300 and 250 s before the first of those Dates, B also
+    100 s before it (served with 999 for a token the lookup does not know yet), and A 20 s after it,
+    and nothing since. A's poll, the first of the round, measures the lead; B's and C's read back to
+    the Date, and their rows confirm it. Before, B's and C's fills were live (by the Date they were
+    minutes old), and A's in the next round. Each is dated before the start of its wallet's last
+    poll, never asked for, so history: A's too (dated after the Date of that poll, but before its
+    start), and B's deferred row once its outcome is known."""
+    desk = late_desk
+    started(desk)
+    desk.service.skew = 5 * 3600
+    date = desk.ts + 60 - 5 * 3600  # the Date of the next round
+    unknown = "123456789012345678901234567890"
+    waiting = fill(B, date - 100, token=unknown, index=999, outcome="", event_slug="")
+    desk.service.add(fill(B, date - 300), fill(C, date - 250), fill(A, date + 20), waiting)
+    desk.run(after=60)
+    desk.run(after=60)
+    record = desk.store.kv_get(KV_POLLS)[B]
+    tokens = load("dataapi_tokens_for_ctf_rows_with_outcome_index_999.json")["data"]
+    desk.service.token_rows.append(
+        dict(tokens[0], token_id=unknown, condition_id=OPEN, outcome_index=0, opposite_token_id=None)
+    )
+    stats = desk.run(after=60)
+    rows = [(row["address"], row["traded_at"], row["is_backfill"]) for row in desk.rows()]
+    assert rows == [
+        (B, at(date - 300), 1),
+        (C, at(date - 250), 1),
+        (B, at(date - 100), 1),
+        (A, at(date + 20), 1),
+    ]
+    assert [signal["is_backfill"] for signal in desk.signals()] == [1]
+    assert len(record["cold_rows"]) == 1 and "live_rows" not in record  # the deferred row kept its standing
+    assert "1 new fill (0 live, 1 history)" in stats.note
+
+
+def test_a_date_five_hours_behind_briefs_no_old_whale_cluster(late_desk):
+    """Hand-built (R7W-01): the defaults (ALERT_MAX_AGE_HOURS 48), a fresh desk, every Date header five
+    hours behind block time, and B, C and A bought big just before the first, and nothing since.
+    Before, those fills were live, the signal scored and passed CONVERGENCE, and BRIEF sent a
+    cluster five hours old as news. Now the fills are history: the signal is history, CONVERGENCE
+    kills it as stale, and no alert goes out."""
+    desk = late_desk
+    desk.service.skew = 5 * 3600
+    desk.service.books[YES] = dict(load("clob_book_binary_yes.json"), asset_id=YES)
+    date = T0S - 5 * 3600
+    desk.service.add(*(fill(w, date - 300 + 50 * i, shares="200000") for i, w in enumerate((B, C, A))))
+    desk.run()
+    desk.run(after=60)
+    (signal,) = desk.signals()
+    run(Convergence(desk.ctx).run_once())
+    run(Brief(desk.ctx).run_once())
+    assert signal["is_backfill"] == 1
+    assert desk.store.get_signal(signal["id"])["kill_reason"] == "stale_at_first_sight"
+    assert desk.store.recent_alerts() == []
+
+
+def test_after_this_machines_clock_jumps_ahead_a_run_that_refreshes_the_list_loses_no_live_fill(desk):
+    """Hand-built (R7W-01): the clocks agree; then this machine's clock jumps 4,000 s ahead (the Data
+    API's does not move), more than the window and the refresh interval, so the next run refreshes
+    the list and polls every wallet cold, as after any gap longer than the window. The board's Date
+    gives the lead before the first poll, so A, polled first, is polled from the window before the
+    Data API's clock, and its fill made just after that poll is live at the next. Had that poll
+    started from this machine's clock, after the Data API's, the start it recorded would have made
+    the fill history (dated before it)."""
+    started(desk)
+    desk.run(after=60)
+    desk.clock.advance(4000)
+    desk.service.skew = 4000
+    jumped = desk.run(after=60)
+    date = desk.ts - 4000  # the Data API's clock at the cold polls
+    desk.service.add(fill(A, date + 30))
+    desk.run(after=60)
+    assert jumped.note.startswith("list rebuilt") and desk.service.polls[-6][0] == A
+    assert desk.service.polls[-6][1] <= date - 900
+    assert [(row["address"], row["is_backfill"]) for row in desk.rows()] == [(A, 0)]
+
+
+def test_after_a_date_seen_behind_polls_do_not_read_back_to_it_every_round(late_desk):
+    """Hand-built (R7W-01): every Date header runs five hours behind block time; A is quiet, and B and
+    C trade every ten minutes. B's rows, dated after the Date, show it behind block time in the
+    first round. Before, every later round read back to the Date again, five hours of rows per busy
+    wallet, as the first answer of each round measured the lead anew. A run whose last run saw the
+    Date behind does not follow a lead that no row has confirmed since: later rounds read an hour
+    and a window back at most (the cap of a Date alone), and still find the Date behind."""
+    desk = late_desk
+    desk.service.skew = 5 * 3600
+    for wallet in (B, C):
+        desk.service.add(*(fill(wallet, T0S - 6 * 3600 + 600 * i) for i in range(48)))
+    first = desk.run()
+    notes = [desk.run(after=60).note for _ in range(4)]
+    assert all(start >= T0S - 3600 - 900 - 120 for _, start in desk.service.polls[3:])
+    assert all("that Date is behind block time" in note for note in [first.note, *notes])
+
+
+@pytest.mark.parametrize(("offsets", "confirmed"), [((-1000,), None), ((20,), 7200), ((-30, 7300), None)])
+def test_rows_confirm_a_date_when_one_is_dated_within_the_window_before_it_and_none_after(
+    settings, store, service, offsets, confirmed
+):
+    """Hand-built (R4W-01, R7W-04): this machine runs two hours ahead of the Data API's Date, and A's
+    page holds rows at the given offsets from it. Rows confirm the Date when one is dated within the
+    window before it, or up to 30 s after it (jitter), and none later, a row the parser cannot read
+    counted by its block time: a row 1,000 s before the Date confirms nothing; one 20 s after it
+    confirms the lead; and a row dated after the Date and after this machine's clock, which the
+    parser leaves unread (bad_timestamp) and which shows no Date behind, keeps a row 30 s before the
+    Date from confirming it."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_active_days = 0
+    service.board = board_of(A, B, C)
+    service.skew = 7200
+    desk = Desk(settings, store, service, start=T0 + timedelta(seconds=7200))
+    desk.run()
+    date = T0S + 60  # the Data API's clock at the next run
+    service.pages[A] = page([fill(A, date + offset) for offset in offsets]).text
+    desk.run(after=60)
+    record = store.kv_get(KV_POLLS)[A]
+    desk.close()
+    assert (record["ahead"], record.get("confirmed"), record.get("date_behind")) == (7200, confirmed, None)
+
+
+def test_runs_whose_answers_confirm_nothing_keep_the_confirmed_lead(settings, store, service):
+    """Hand-built (R4W-01, R7W-04): this machine runs two hours ahead of a correct Date; the fills of A,
+    B and C confirm it and make a live signal, whose cluster stays open until 1,020 s after its first
+    fill on the Data API's clock. In the next run every poll fails (HTTP 500): no answer confirms
+    the Date, but the lead the last run confirmed holds, so the cluster is not closed early (by this
+    machine's clock set back an hour it would be). Then four quiet runs ten minutes apart: once the
+    fills are older than the window no answer confirms anything, and every poll record keeps the
+    lead."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_active_days = 0
+    service.board = board_of(A, B, C)
+    service.skew = 7200
+    desk = Desk(settings, store, service, start=T0 + timedelta(seconds=7200))
+    desk.run()
+    three_buys(desk, T0S + 10, gap=5)
+    desk.run(after=60)
+    (signal,) = desk.signals()
+    service.poll_status.update(dict.fromkeys((A, B, C), 500))
+    failed = desk.run(after=60)
+    still = [record["closed"] for record in store.kv_get(KV_CLUSTERS).values()]
+    service.poll_status.clear()
+    for _ in range(4):
+        desk.run(after=600)
+    records, clock = store.kv_get(KV_POLLS), doctor(desk)["clock"]
+    desk.close()
+    assert signal["is_backfill"] == 0 and failed.errors == 3 and still == [False]
+    assert {record.get("confirmed") for record in records.values()} == {7200}
+    assert "rows served up to that Date confirm it, so polls go by the Data API's clock" in clock.detail
+
+
+def test_a_lead_just_past_what_polls_read_back_to_but_within_the_confirmed_cap_loses_no_fill(
+    settings, store, service
+):
+    """Hand-built (R4W-01, R7W-04): this machine runs 53,990 s ahead of a correct Date, within the 15
+    hours (54,000 s) rows can confirm, and the rows confirm it. Then this machine's clock moves 20 s
+    further, jitter that keeps the confirmed lead: 54,010 s is past what polls read back to, but the
+    confirmed cap sets this machine's clock back 54,000 s, only 10 s short of the Data API's, so
+    polls still read the window before the Date. The doctor says the lead is more than polls
+    follow, and not that no fill can be read."""
+    settings.polygon_rpc_url = "none"
+    settings.whale_active_days = 0
+    service.board = board_of(A, B, C)
+    service.skew = 53990
+    desk = Desk(settings, store, service, start=T0 + timedelta(seconds=53990))
+    desk.run()
+    three_buys(desk, T0S + 10, gap=5)
+    desk.run(after=60)
+    confirmed = store.kv_get(KV_POLLS)[A]["confirmed"]
+    service.skew = 54010
+    desk.clock.advance(20)
+    clock = doctor(desk)["clock"]
+    desk.close()
+    assert confirmed == 53990 and [row["is_backfill"] for row in desk.rows()] == [0, 0, 0]
+    assert (clock.ok, clock.detail) == (
+        False,
+        "this machine's clock runs 54010 s ahead of the Data API's, more than the 54000 s polls follow: polls "
+        "go by this machine's clock set back 54000 s; check this machine's clock (NTP): if it is right, the "
+        "Data API's Date header is wrong",
+    )
+
+
+def test_a_row_dated_after_the_date_and_this_machines_clock_confirms_nothing(desk):
+    """Hand-built (R4W-01): ALERT_MAX_AGE_HOURS 0.25 leaves a Date nothing confirms no lead, and this
+    machine runs 100 s ahead of the Date. A's page holds a fill 850 s old by the Date and one dated
+    200 s after it, also after this machine's clock: that row does not show the Date behind block
+    time (this machine's clock could be the one behind), but it is a row after the Date, so the rows
+    do not confirm it. Polls go by this machine's clock: the first fill, 950 s old by it, is
+    history."""
+    desk.settings.alert_max_age_hours = 0.25
+    desk.service.skew = 100
+    started(desk)
+    date = desk.ts + 60 - 100  # the Data API's clock at the next run
+    desk.service.pages[A] = page([fill(A, date - 850), fill(A, date + 200)]).text
+    desk.run(after=60)
+    rows = [(row["traded_at"], row["is_backfill"]) for row in desk.rows()]
+    assert rows == [(at(date - 850), 1), (at(date + 200), 0)]
+    assert not any(
+        "confirmed" in record or "date_behind" in record for record in desk.store.kv_get(KV_POLLS).values()
+    )
+
+
+def test_a_run_whose_date_was_behind_keeps_no_confirmed_lead(desk):
+    """Hand-built (R4W-01, R3W-03): ALERT_MAX_AGE_HOURS 0.25 leaves a Date nothing confirms no lead,
+    and this machine runs 100 s ahead of a correct Date: A's fill confirms it, and every poll record
+    keeps that lead for the next run. In the next round A's page holds a fill dated 90 s after the
+    Date (it is behind block time now): the run goes by this machine's clock, and no poll record of
+    it keeps a confirmed lead."""
+    desk.settings.alert_max_age_hours = 0.25
+    desk.service.skew = 100
+    started(desk)
+    desk.service.add(fill(A, T0S - 70))
+    desk.run(after=60)
+    assert {record.get("confirmed") for record in desk.store.kv_get(KV_POLLS).values()} == {100}
+    desk.service.pages[A] = page([fill(A, desk.ts + 50)]).text
+    stats = desk.run(after=60)
+    records = desk.store.kv_get(KV_POLLS)
+    assert records[A]["date_behind"] == 90 and not any("confirmed" in record for record in records.values())
+    assert "the Data API served rows dated up to 90 s after its Date header" in stats.note
+
+
+def test_a_lead_confirmed_in_a_run_whose_date_was_then_seen_behind_is_not_reused(desk):
+    """Hand-built (R4W-01, R3W-03): ALERT_MAX_AGE_HOURS 0.25 leaves a Date nothing confirms no lead,
+    and this machine runs 100 s ahead of the Date. In one round A's fill, 30 s before the Date,
+    confirms it, and A's poll record keeps that lead; then B's fill, dated 90 s after the Date and
+    not after this machine's clock, shows the Date behind block time. The next round, in which every
+    wallet is quiet, does not start from the lead that A's rows confirmed: no record of it keeps
+    one, and its note says that polls follow no lead and, as the last polls were served rows dated
+    after their Date, do not read back to it either (R7W-01)."""
+    desk.settings.alert_max_age_hours = 0.25
+    desk.service.skew = 100
+    started(desk)
+    date = desk.ts + 60 - 100  # the Data API's clock at the next run
+    desk.service.pages[A] = page([fill(A, date - 30)]).text
+    desk.service.pages[B] = page([fill(B, date + 90)]).text
+    desk.run(after=60)
+    records = desk.store.kv_get(KV_POLLS)
+    assert (records[A].get("confirmed"), records[B].get("date_behind")) == (100, 90)
+    desk.service.pages.clear()
+    stats = desk.run(after=60)
+    assert not any("confirmed" in record for record in desk.store.kv_get(KV_POLLS).values())
+    assert (
+        "this machine's clock runs 100 s ahead of the Data API's Date header, more than the 0 s polls "
+        "follow: polls went by this machine's clock set back 0 s and did not read back to that Date, as the "
+        "last polls were served rows dated after their Date; check this machine's clock (NTP)"
+    ) in stats.note
+
+
+@pytest.mark.parametrize(
+    ("hours", "window", "ahead"), [(0.25, 900, 1), (0.25, 900, 5), (1.0, 3600, 2), (0.255, 900, 20)]
+)
+def test_clock_jitter_is_no_clock_problem_whatever_the_lead_limit(desk, hours, window, ahead):
+    """Hand-built (R4W-03): ALERT_MAX_AGE_HOURS less the window leaves a Date nothing confirms a lead
+    of 0 s (18 s for 0.255 h). This machine running 1 to 20 s ahead of a correct Date is jitter,
+    within CLOCK_SKEW_SECONDS: the fills are live, no run note speaks of the clock and the doctor's
+    clock check passes, before rows confirm the Date and after (before, each case added a note and
+    failed the check)."""
+    desk.settings.alert_max_age_hours = hours
+    desk.settings.whale_window_seconds = window
+    desk.service.skew = ahead
+    first = started(desk)
+    quiet = doctor(desk)["clock"]  # no row has confirmed the Date yet
+    three_buys(desk, desk.ts - ahead + 10, gap=5)
+    stats = desk.run(after=60)
+    clock = doctor(desk)["clock"]
+    assert "this machine's clock" not in first.note + stats.note
+    within = (True, f"within 30 s of the Data API's ({ahead} s apart)")
+    assert (quiet.ok, quiet.detail) == (clock.ok, clock.detail) == within
+    assert [row["is_backfill"] for row in desk.rows()] == [0, 0, 0]
+
+
+def test_with_an_alert_age_under_the_window_a_date_nothing_confirms_moves_no_clock(desk):
+    """Hand-built (R4W-06): ALERT_MAX_AGE_HOURS 0.1 (360 s) is less than the 900 s window, which
+    leaves a Date nothing confirms a lead of 0 s, never less (that would set this machine's clock
+    forward). This machine runs 60 s ahead of a correct Date. With nothing to read, nothing confirms
+    the Date, and the note says so. Once rows confirm it, a fill 960 s old on the Data API's clock,
+    read by a warm poll that starts 120 s before the last one, is history, and one 890 s old live;
+    the note says that polls follow the Date, and, as that lead is more than the 0 s a Date alone
+    moves polls, that the Date is wrong if this machine's clock is right (R7W-01)."""
+    desk.settings.alert_max_age_hours = 0.1
+    desk.service.skew = 60
+    first = started(desk)
+    desk.service.add(fill(A, T0S - 120), fill(A, T0S - 50))
+    stats = desk.run(after=900)  # still warm: the last poll is not older than the window
+    assert (
+        "this machine's clock runs 60 s ahead of the Data API's Date header, more than the 0 s polls follow "
+        "until rows served up to that Date confirm it: polls went by this machine's clock set back 0 s"
+    ) in first.note
+    assert [(row["traded_at"], row["is_backfill"]) for row in desk.rows()] == [
+        (at(T0S - 120), 1),
+        (at(T0S - 50), 0),
+    ]
+    assert (
+        "this machine's clock runs 60 s ahead of the Data API's Date header, more than the 0 s polls follow on "
+        "that Date alone; rows served up to that Date confirm it, so polls went by the Data API's clock"
+    ) in stats.note
+
+
+def test_a_lead_measured_in_a_run_whose_date_was_behind_is_not_reused(desk):
+    """Hand-built (R3W-03, R4W-06): in the second round every Date header runs 200 s behind block
+    time, and A's page shows it (a fill dated 190 s after the Date). The next round comes more than
+    the window later, so every poll is cold, and A has nothing new: its poll, the first of the run,
+    starts one window before this machine's clock, not before that clock set back by the 200 s
+    measured in a run whose Date was behind. In the second round, B's poll, after A's, already goes
+    by this machine's clock: it starts 120 s before B's last poll, not a window before the Date."""
+    started(desk)
+    desk.service.skew = 200
+    desk.service.pages[A] = page([fill(A, desk.ts + 840)]).text
+    desk.run(after=850)
+    assert desk.store.kv_get(KV_POLLS)[A]["date_behind"] == 190
+    assert desk.service.polls[-2] == (B, T0S - 120)
+    del desk.service.pages[A]
+    desk.run(after=1000)
+    assert desk.service.polls[-3] == (A, desk.ts - 900)
+
+
+def test_an_unreadable_row_dated_after_the_date_still_shows_it_behind(desk):
+    """Hand-built (R3W-03, R4W-06): as in the test before the last, but the one row dated after the
+    Date (10 s old, 190 s after it) has a price no fill can have. It is no fill, but its block time
+    can be read, and no row is served before its block: the Date is behind, and the run goes by this
+    machine's clock (the fill 950 s old is history)."""
+    started(desk)
+    desk.service.skew = 200
+    now = desk.ts + 850
+    desk.service.pages[A] = page([fill(A, now - 950), fill(A, now - 10, price="1.7")]).text
+    stats = desk.run(after=850)
+    assert [(row["traded_at"], row["is_backfill"]) for row in desk.rows()] == [(at(now - 950), 1)]
+    assert desk.store.kv_get(KV_POLLS)[A]["date_behind"] == 190
+    assert "the Data API served rows dated up to 190 s after its Date header" in stats.note
 
 
 @pytest.mark.parametrize("age", [b"\xb2", b"9" * 5000, b"10000000000"])
@@ -1462,6 +2413,7 @@ def test_a_row_deferred_by_a_cold_poll_stays_history_when_a_warm_poll_stores_it(
     assert signal["is_backfill"] == 1 and signal["published_at"] == at(T0S - 5)
     assert desk.store.kv_get(KV_POLLS)[C] == {
         "at": iso(desk.clock.now),
+        "start": T0S - 125,
         "resume_from": None,
         "served_at": desk.ts,
         "ahead": 0,
@@ -1617,6 +2569,51 @@ def test_an_answer_that_raises_while_it_is_read_fails_its_wallet_not_the_run(des
     assert "polled 2 of 3 wallets (1 failed: invalid literal for int() with base 10: '²')" in stats.note
 
 
+NESTED = "[" * 100_000 + "]" * 100_000  # deeper than Python's JSON parser follows (RecursionError)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        NESTED,
+        '{"data": ' + NESTED + "}",
+        '{"data": [], "pagination": {"has_more": true, "next_cursor": ' + NESTED + "}}",
+    ],
+    ids=["root", "data", "cursor"],
+)
+def test_an_answer_nested_deeper_than_the_parser_follows_fails_its_wallet_not_the_run(desk, body):
+    """Hand-built (R4W-04): A's answer is JSON nested 100,000 deep, at its root, in ``data`` or in
+    ``pagination.next_cursor``. Python's parser gives up on it with RecursionError, which no handler
+    caught, so the whole run failed. It is a body that is not JSON: A's poll fails, counted and named
+    in the note, and B and C are polled and stored."""
+    started(desk)
+    three_buys(desk, desk.ts + 10, gap=20)
+    desk.service.pages[A] = body
+    stats = desk.run(after=60)
+    assert stats.errors == 1 and [row["address"] for row in desk.rows()] == [B, C]
+    assert (
+        "polled 2 of 3 wallets (1 failed: data-api /v2/activity: the body is not JSON (HTTP 200))"
+        in stats.note
+    )
+
+
+def test_a_probe_answer_nested_deeper_than_the_parser_follows_fails_its_probe_not_the_run(
+    settings, store, service
+):
+    """Hand-built (R4W-04): a new desk; A's probe answer is JSON nested 100,000 deep. Before, the
+    RecursionError failed the whole run; now A's probe fails ("the answer is not JSON"), counted, and
+    the list is built of B and C."""
+    settings.polygon_rpc_url = "none"
+    service.board = board_of(A, B, C)
+    service.add(*(fill(w, T0S - DAY) for w in (A, B, C)))
+    service.probe[A] = NESTED
+    desk = Desk(settings, store, service)
+    stats = desk.run()
+    desk.close()
+    assert stats.errors == 1 and [w["address"] for w in store.tracked_whales()] == [B, C]
+    assert store.kv_get(KV_BUILD)["skipped"] == {**NO_SKIPS, "activity_unknown": 1}
+
+
 def test_requests_that_get_no_answer_are_reported_with_their_reason(desk):
     """Hand-built (DOC-7): the Data API cannot be reached at all, so no request gets an HTTP answer
     (status 0). The run note and the doctor name the reason, never a bare HTTP 0."""
@@ -1724,8 +2721,38 @@ def test_without_a_readable_date_this_machine_clock_bounds_block_times(settings,
         service.pages[A] = page([fill(A, desk.ts + 600)]).text
         stats = desk.run(after=150)  # the next run goes through too
         rows = [(row["address"], row["is_backfill"]) for row in desk.rows()]
+        # A probe answer is bounded the same way (R4W-05): D's newest row, in year 9999, is unreadable,
+        # so D is not tracked (before, it was, as a wallet trading until then).
+        service.board = board_of(A, B, C, D)
+        for wallet in (A, B, C):
+            service.probe[wallet] = page([fill(wallet, desk.ts - 86400)]).text
+        service.probe[D] = page([fill(D, 253402300000)]).text
+        settings.whale_active_days = 30  # rebuilds the list at once, with probes
+        probed = desk.run(after=150)
+        tracked = [w["address"] for w in store.tracked_whales()]
         desk.close()
     assert stats.errors == 0 and rows == [(A, 0)]
+    assert tracked == [A, B, C] and probed.signals == 0
+    assert store.kv_get(KV_BUILD)["probes"]["unreadable"] == {"bad_timestamp": 1}
+
+
+def test_without_a_date_a_probe_row_up_to_an_hour_after_this_machines_clock_is_read(settings, store):
+    """Hand-built (R4W-05, R7W-04): no answer carries a Date, and A's newest trade is dated 1,800 s
+    after this machine's clock, which may run behind the Data API's. A probe bounds the row's block
+    time by this machine's clock an hour ahead (and 300 s), as a poll does: the row is read, A is
+    active and tracked (bounded by this machine's clock alone, it would be unreadable and A left out)."""
+    service = OddDate()
+    with respx.mock(assert_all_called=False) as mock:
+        service.install(mock)
+        settings.polygon_rpc_url = "none"
+        service.board = board_of(A)
+        service.probe[A] = page([fill(A, T0S + 1800)]).text
+        desk = Desk(settings, store, service)
+        stats = desk.run()
+        build = store.kv_get(KV_BUILD)
+        desk.close()
+    assert [w["address"] for w in store.tracked_whales()] == [A]
+    assert stats.errors == 0 and "unreadable" not in build["probes"]
 
 
 def test_the_poll_record_of_a_wallet_polled_no_more_is_dropped_once_it_is_cold(desk):
@@ -1861,6 +2888,22 @@ def test_rows_served_before_start_to_a_wallet_polled_no_more_do_not_fail_the_doc
     assert B not in {wallet for wallet, _ in desk.service.polls[-3:]}  # its extra window is over
     assert desk.store.kv_get(KV_POLLS)[B]["before_start"] == 2  # kept for one more window (S38)
     check = {check.name: check for check in run(desk.bot.doctor())}["activity rows"]
+    assert (check.ok, check.detail) == (None, "no unreadable row recorded")
+
+
+def test_rows_served_before_start_to_the_last_good_poll_of_a_failing_wallet_do_not_fail_the_doctor(desk):
+    """Hand-built (R3W-06, R4W-06): the Data API ignores start for B once; then B's polls fail for
+    longer than the window. B is still tracked, but its last good poll, older than the window, is no
+    evidence of what the Data API does now: the doctor's activity check does not fail on it."""
+    started(desk)
+    desk.service.pages[B] = page([fill(B, desk.ts - 2000), fill(B, desk.ts + 10)]).text
+    desk.run(after=60)
+    desk.service.poll_status[B] = 500
+    for _ in range(16):
+        desk.run(after=60)
+    assert B in {w["address"] for w in desk.store.tracked_whales()}
+    assert desk.store.kv_get(KV_POLLS)[B]["before_start"] == 1  # 960 s old
+    check = doctor(desk)["activity rows"]
     assert (check.ok, check.detail) == (None, "no unreadable row recorded")
 
 

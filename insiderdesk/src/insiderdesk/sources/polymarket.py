@@ -14,7 +14,7 @@ Public surface
   describes. Nothing is guessed around it.
 * Leaderboard: :class:`BoardRow` ``(rank, address, pnl, volume)``, :class:`BoardUnreadable`,
   :class:`BoardPage`; ``async leaderboard_page(http, *, period, limit, cursor=None, sort_by="PNL")
-  -> BoardPage`` (rows, next cursor, unreadable rows);
+  -> BoardPage`` (rows, next cursor, unreadable rows, the answer's ``Date``);
   ``async leaderboard(http, *, period, depth, sort_by="PNL") -> list[BoardRow]``.
 * Wallet fills: :class:`Fill`, :class:`Unreadable`, :class:`WalletFills`;
   ``async wallet_fills(http, wallet, *, start, limit=500) -> WalletFills``; the pure helpers
@@ -382,10 +382,12 @@ async def _get(http: Http, url: str, params: dict[str, str], *, ok: tuple[int, .
 
 
 def _decode(resp: Response, route: str) -> Any:
-    """The body as JSON with every fractional number kept as its exact text (:class:`_Served`)."""
+    """The body as JSON with every fractional number kept as its exact text (:class:`_Served`). A
+    body nested deeper than the parser follows (``RecursionError``) is refused like any other body
+    that is not JSON (R4W-04: it failed the whole run of the bot that asked)."""
     try:
         return json.loads(resp.content, parse_float=_Served)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise PolymarketError(f"{route}: the body is not JSON (HTTP {resp.status})") from exc
 
 
@@ -457,11 +459,14 @@ class BoardUnreadable:
 class BoardPage:
     """One leaderboard page: the rows read, in served order, the cursor of the next page (``None``
     on the last) and the rows that could not be read, reported instead of raised or guessed (the
-    service changes on 2026-12-14). Ranks are served per row, so a row left out shifts no other."""
+    service changes on 2026-12-14). Ranks are served per row, so a row left out shifts no other.
+    ``answered_at``: the Data API's clock as it answered (:func:`answer_time`), ``None`` without a
+    readable ``Date``."""
 
     rows: tuple[BoardRow, ...]
     next_cursor: str | None
     unreadable: tuple[BoardUnreadable, ...]
+    answered_at: int | None = None
 
 
 def _board_row(row: Any, position: int) -> BoardRow | BoardUnreadable:
@@ -506,7 +511,8 @@ async def leaderboard_page(
         params = {"cursor": cursor}
     else:
         params = {"time_period": period, "sort_by": sort_by, "limit": str(limit)}
-    data, next_cursor = _page(_decode(await _get(http, DATA_API + "/leaderboard", params), route), route)
+    response = await _get(http, DATA_API + "/leaderboard", params)
+    data, next_cursor = _page(_decode(response, route), route)
     if not data and not cursor:
         raise PolymarketError(f"{route}: empty first page for time_period={period} sort_by={sort_by}")
     read = [_board_row(row, i) for i, row in enumerate(data)]
@@ -514,6 +520,7 @@ async def leaderboard_page(
         rows=tuple(item for item in read if isinstance(item, BoardRow)),
         next_cursor=next_cursor,
         unreadable=tuple(item for item in read if isinstance(item, BoardUnreadable)),
+        answered_at=answer_time(response),
     )
 
 
@@ -929,11 +936,15 @@ class NewestTrade:
     unreadable: Unreadable | None = None
 
 
-async def newest_trade(http: Http, wallet: str) -> NewestTrade:
+async def newest_trade(http: Http, wallet: str, *, clock: int | None = None) -> NewestTrade:
     """The newest TRADE row of ``wallet``: ``GET /v2/activity?user=<wallet>&type=TRADE
     &sort_direction=DESC&limit=1`` (spec 3.4), one request.
 
-    Never raises for an answer it cannot read (``failed`` says why); raises
+    The row's block time may be at most ``FUTURE_SLACK_SECONDS`` after the answer's ``Date``, or,
+    when the answer carries no ``Date`` in the form :func:`answer_time` reads, after ``clock`` (epoch
+    seconds) when given: beyond that the row is unreadable (``bad_timestamp``), as in a poll
+    (R4W-05: an RFC 850 ``Date`` let a year-9999 row through). Never raises for an answer it cannot
+    read (``failed`` says why), a body nested deeper than the parser follows included; raises
     :class:`~insiderdesk.http.HostBlocked` on a refusal or cool-down and ``ValueError`` for an
     address that is not a wallet.
     """
@@ -946,14 +957,15 @@ async def newest_trade(http: Http, wallet: str) -> NewestTrade:
         return NewestTrade(failed=describe_error(exc))
     try:
         body = json.loads(response.content, parse_float=_Served)
-    except ValueError:
+    except (ValueError, RecursionError):
         return NewestTrade(failed="the answer is not JSON")
     rows = body.get("data") if isinstance(body, dict) else None
     if not isinstance(rows, list):
         return NewestTrade(failed="the answer has no 'data' array")
     if not rows:
         return NewestTrade()
-    fills, unreadable = read_fills(rows[:1], typed=True, clock=answer_time(response))
+    answered = answer_time(response)
+    fills, unreadable = read_fills(rows[:1], typed=True, clock=clock if answered is None else answered)
     if not fills:
         row = unreadable[0] if unreadable else None
         reason = row.reason if row is not None else "unreadable"
@@ -1610,7 +1622,7 @@ def describe_error(exc: HTTPError) -> str:
     head = f"HTTP {exc.status}"
     try:
         body = json.loads(exc.body) if exc.body else None
-    except ValueError:
+    except (ValueError, RecursionError):  # a body nested deeper than the parser follows: no error object
         body = None
     if not isinstance(body, dict):
         return head
