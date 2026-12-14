@@ -32,8 +32,8 @@ What it cannot do:
 
 - A Mac on battery, or with its lid closed, still sleeps, and the desk sleeps with it. (A closed Mac
   stays awake only in clamshell mode: on power, with an external display, keyboard and mouse.)
-- After the Mac restarts, the desk begins once you have logged in. With FileVault on, macOS cannot
-  log in by itself.
+- After the Mac restarts, for instance to install an update, the desk begins once you have logged
+  in. With FileVault on, macOS cannot log in by itself.
 - Nothing is watched while the Mac sleeps. When it wakes, filings published in the meantime are read
   and can still be briefed while they are less than `ALERT_MAX_AGE_HOURS` (48 hours) old. Whale
   trades made in the meantime are shown in the tape but never alerted.
@@ -132,7 +132,8 @@ cheapest plans cost about the same in euros, but on 2026-12-14 they were offered
 could not be ordered.
 
 A Raspberry Pi at home is a one-off cost instead: in December 2026 a 2 GB Raspberry Pi 5 listed at
-$77.50 in the US, and a power supply, case and memory card add about $45. It runs Linux, so
+$77.50 in the US, and a power supply, case and memory card add about $45. On 2026-12-14 one US
+reseller had the 2 GB board sold out and the 4 GB board, at $110, in stock. It runs Linux, so
 `insiderdesk service install` and Docker both work on it. Nothing keeps it running through a power
 or internet cut at home.
 
