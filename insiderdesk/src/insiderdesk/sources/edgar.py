@@ -97,9 +97,10 @@ EFTS_MAX_WINDOW = 10_000  # verified: offset + page size above this answers an e
 
 ISSUER_KEY = "sec:issuer:{cik}"
 TICKERS_LOADED_KEY = "sec:tickers:loaded_at"
-# When the ticker file last got no answer at all (status 0: no complete answer within the deadline,
-# or no connection); cleared by the next load. For TICKERS_RETRY_AFTER after that it is not asked for
-# again, so a host that trickles costs one HTTP deadline rather than one per ticker looked up.
+# When a request of the ticker file last went unanswered (status 0: no complete answer within the
+# deadline, or no connection), was answered by a redirect (never followed) or by a server error;
+# cleared by the next load. For TICKERS_RETRY_AFTER after that it is not asked for again, so a host
+# that trickles costs one HTTP deadline (or one error page) rather than one per ticker looked up.
 TICKERS_UNANSWERED_KEY = "sec:tickers:unanswered_at"
 TICKERS_RETRY_AFTER = timedelta(minutes=5)
 
@@ -993,6 +994,19 @@ def _ticker_rows(payload: Any) -> list[dict[str, Any]]:
     return list(rows.values())
 
 
+def _not_served(exc: HTTPError | EdgarError) -> bool:
+    """True when a request of the ticker file failed in a way that asking again at once would repeat.
+
+    That is no answer at all (status 0), a redirect, which is never followed, and a server error. Each
+    can cost a deadline or an error page read for seconds. A cool-down is not counted: the host is not
+    asked while it lasts anyway.
+    """
+    if isinstance(exc, HostBlocked):
+        return False
+    status = exc.status or 0
+    return status == 0 or 300 <= status < 400 or status >= 500
+
+
 async def load_ticker_map(http: Http, store: Store, *, max_age_hours: float = 24) -> int:
     """Load SEC's ticker-to-CIK file into the entities table, at most once per ``max_age_hours``.
 
@@ -1005,9 +1019,9 @@ async def load_ticker_map(http: Http, store: Store, *, max_age_hours: float = 24
     reset the store's upsert allows), so facts about the previous holder of a reused ticker cannot
     survive; :func:`lookup_ticker` refills them from the new registrant.
 
-    A request that got no answer at all (status 0, a cool-down aside) is remembered under
-    ``sec:tickers:unanswered_at``: for :data:`TICKERS_RETRY_AFTER` the file is not asked for again
-    and :class:`EdgarError` is raised at once instead.
+    A request that got no answer at all (status 0, a cool-down aside), a redirect or a server error
+    is remembered under ``sec:tickers:unanswered_at``: for :data:`TICKERS_RETRY_AFTER` the file is not
+    asked for again and :class:`EdgarError` is raised at once instead.
     """
     loaded = store.kv_get(TICKERS_LOADED_KEY)
     loaded_at = parse_iso(loaded) if isinstance(loaded, str) else None
@@ -1017,14 +1031,14 @@ async def load_ticker_map(http: Http, store: Store, *, max_age_hours: float = 24
     unanswered_at = parse_iso(unanswered) if isinstance(unanswered, str) else None
     if unanswered_at is not None and timedelta(0) <= utcnow() - unanswered_at < TICKERS_RETRY_AFTER:
         raise EdgarError(
-            f"SEC's ticker file got no answer at {unanswered}; it is not asked for again until "
-            f"{iso(unanswered_at + TICKERS_RETRY_AFTER)}",
+            f"SEC's ticker file was not served at {unanswered} (no answer, a redirect or a server error); "
+            f"it is not asked for again until {iso(unanswered_at + TICKERS_RETRY_AFTER)}",
             url=TICKERS_URL,
         )
     try:
         resp = await _get(http, TICKERS_URL)
-    except HTTPError as exc:
-        if exc.status == 0 and not isinstance(exc, HostBlocked):
+    except (HTTPError, EdgarError) as exc:  # _get raises EdgarError for a redirect
+        if _not_served(exc):
             store.kv_set(TICKERS_UNANSWERED_KEY, iso(utcnow()))
         raise
     try:

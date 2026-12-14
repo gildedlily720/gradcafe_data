@@ -1201,6 +1201,8 @@ HTML = {"Content-Type": "text/html; charset=utf-8"}
         (302, {"Location": "https://example.org/search/home/"}, b"", "refused"),
         (302, {"Location": "/somewhere/else/"}, b"", "refused"),
         (302, {}, b"", "refused"),
+        (302, {"Location": "https://[invalid"}, b"", "refused"),  # urlsplit raises ValueError
+        (302, {"Location": "//[::1"}, b"", "refused"),
         # made up: refusals were never seen, so anything unknown counts as one
         (
             403,
@@ -1940,6 +1942,28 @@ def test_a_redirect_elsewhere_whose_body_trickles_still_stops_the_feed(
     assert (error.status, error.request_id) == (302, REQUEST_ID)
     pause = store.kv_get(senate.KV_PAUSED)
     assert (pause["status"], pause["until"]) == (302, "2026-12-14T05:00:00Z")
+
+
+def test_a_redirect_whose_location_cannot_be_parsed_is_a_refusal(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    """A Location such as 'https://[invalid' made urlsplit raise ValueError in classify: no pause was
+    recorded and every poll sent the search again. A redirect to anywhere but the eFD site is a refusal."""
+
+    async def scenario(client: SenateEFD, http: Http):
+        await client.discover(SINCE)
+        site.log.clear()
+        site.canned[SEARCH] = lambda: httpx.Response(302, headers=[("Location", "https://[invalid")])
+        with pytest.raises(SenateRefused) as caught:
+            await client.discover(SINCE)
+        with pytest.raises(SenateRefused):  # the next poll
+            await client.discover(SINCE)
+        assert site.log == [SEARCH]  # nothing is sent during the pause
+        return caught.value
+
+    error = drive(opted_in, store, scenario)
+    assert error.status == 302
+    assert store.kv_get(senate.KV_PAUSED)["status"] == 302
 
 
 class _Pieces(httpx.AsyncByteStream):

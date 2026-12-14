@@ -156,3 +156,18 @@ def test_an_answer_that_is_not_json_is_a_price_error(settings, store):
         run(go("GONE"))
     with pytest.raises(prices.PriceError, match=r"ODD did not return JSON \(HTTP 200\)"):
         run(go("ODD"))
+
+
+@respx.mock
+def test_an_answer_nested_too_deeply_to_read_is_a_price_error(settings, store):
+    """json.loads raises RecursionError, not ValueError, for an array nested a hundred thousand deep."""
+    respx.get("https://query1.finance.yahoo.com/v8/finance/chart/DEEP").mock(
+        return_value=httpx.Response(200, headers={"Content-Type": "application/json"}, content=b"[" * 100_000)
+    )
+
+    async def go():
+        async with Http(settings, store, sleep=no_sleep) as http:
+            return await prices.history(http, "DEEP", date(2026, 12, 1), date(2026, 12, 8))
+
+    with pytest.raises(prices.PriceError, match=r"DEEP did not return JSON \(HTTP 200\)"):
+        run(go())

@@ -713,9 +713,13 @@ def _header(headers: Mapping[str, str] | None, name: str) -> str:
 
 
 def _redirect_path(headers: Mapping[str, str] | None) -> str | None:
-    """The path a redirect points to when it stays on the eFD host, else None."""
-    target = urlsplit(urljoin(BASE_URL + "/", _header(headers, "Location").strip()))
-    return target.path if target.scheme == "https" and target.hostname == HOST else None
+    """The path a redirect points to when it stays on the eFD host, else None (a Location that cannot
+    be parsed, such as ``https://[invalid``, included: a redirect anywhere else is a refusal)."""
+    try:
+        target = urlsplit(urljoin(BASE_URL + "/", _header(headers, "Location").strip()))
+        return target.path if target.scheme == "https" and target.hostname == HOST else None
+    except ValueError:
+        return None
 
 
 # --- the agreement ----------------------------------------------------------------------------------

@@ -495,10 +495,11 @@ Published format: one JSON object whose values are
   failure is logged; when nothing is stored, the failure propagates. A missing contact is never
   papered over: `ConfigurationError` always propagates.
 - A refresh that gets no answer at all (status 0: nothing complete within the HTTP deadline, or no
-  connection) is remembered under `sec:tickers:unanswered_at`, and for five minutes the file is
-  not asked for again: `load_ticker_map` raises `EdgarError` at once. Otherwise a host that
-  trickles would cost one whole deadline for every ticker looked up, as the stored row hides the
-  failure from the caller. The next load that succeeds clears the record.
+  connection), a redirect (never followed) or a server error (5xx) is remembered under
+  `sec:tickers:unanswered_at`, and for five minutes the file is not asked for again:
+  `load_ticker_map` raises `EdgarError` at once. Otherwise a host that trickles would cost one
+  whole deadline, and an error page read for five seconds, for every ticker looked up, as the
+  stored row hides the failure from the caller. The next load that succeeds clears the record.
 
 ### 3.4 What a `FeedEntry` carries, by endpoint
 

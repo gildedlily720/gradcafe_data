@@ -2349,7 +2349,6 @@ def test_lookup_ticker_serves_the_stored_row_when_the_refresh_fails(
     tickers = respx.get(TICKERS_URL).mock(
         side_effect=[
             httpx.Response(503, text="unavailable"),
-            httpx.Response(503, text="unavailable"),
             httpx.Response(200, text="<html>busy</html>"),
             httpx.Response(200, text="<html>busy</html>"),
             httpx.Response(403, text="Undeclared Automated Tool"),
@@ -2358,12 +2357,18 @@ def test_lookup_ticker_serves_the_stored_row_when_the_refresh_fails(
 
     async def go() -> None:
         async with client(settings, store, retries=0) as http:
-            for expected in (HTTPError, EdgarError):
-                known = await edgar.lookup_ticker(http, store, "AAPL")
-                assert known is not None and (known["cik"], known["sector"]) == ("0000320193", "technology")
-                with pytest.raises(expected):  # nothing stored for it: the failure is the answer
-                    await edgar.lookup_ticker(http, store, "ZZZZ")
-            assert tickers.call_count == 4
+            known = await edgar.lookup_ticker(http, store, "AAPL")  # a server error: the stored row
+            assert known is not None and (known["cik"], known["sector"]) == ("0000320193", "technology")
+            assert (await edgar.lookup_ticker(http, store, "AAPL"))["sic"] == "3571"  # not asked again
+            with pytest.raises(EdgarError, match="not asked for again until"):  # nothing stored for it
+                await edgar.lookup_ticker(http, store, "ZZZZ")
+            assert tickers.call_count == 1
+            store.kv_set("sec:tickers:unanswered_at", iso(utcnow() - timedelta(minutes=6)))
+            # an answer that is not the file is no reason to wait: the next lookup asks again
+            assert (await edgar.lookup_ticker(http, store, "AAPL"))["sic"] == "3571"
+            with pytest.raises(EdgarError):  # nothing stored for it: the failure is the answer
+                await edgar.lookup_ticker(http, store, "ZZZZ")
+            assert tickers.call_count == 3
             assert (await edgar.lookup_ticker(http, store, "AAPL"))["sic"] == "3571"  # refused: 403
             assert http.blocked_for("www.sec.gov") > 600
             # cooling down: the host is not asked, and the stored row is still served
@@ -2372,10 +2377,42 @@ def test_lookup_ticker_serves_the_stored_row_when_the_refresh_fails(
                 await edgar.lookup_ticker(http, store, "ZZZZ")
 
     run(go())
-    assert tickers.call_count == 5
+    assert tickers.call_count == 4
     assert store.kv_get("sec:tickers:loaded_at") is None
-    assert caplog.text.count("SEC ticker file could not be refreshed") == 4
+    assert caplog.text.count("SEC ticker file could not be refreshed") == 5
     assert settings.sec_user_agent not in caplog.text  # the contact declaration never reaches the log
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "answer",
+    [
+        lambda: httpx.Response(302, headers={"Location": "https://www.sec.gov/challenge"}),
+        lambda: httpx.Response(301, headers={"Location": "https://example.org/"}),
+        lambda: httpx.Response(503, text="unavailable"),
+    ],
+    ids=["302", "301", "503"],
+)
+def test_a_ticker_file_answered_by_a_redirect_or_a_server_error_is_not_asked_for_again_for_a_while(
+    settings: Settings, store: Store, answer
+):
+    """A redirect (never followed) or a server error was asked for again for every ticker looked up, and
+    each can cost an error page read for seconds: up to forty tickers a pass."""
+    tickers = respx.get(TICKERS_URL).mock(side_effect=lambda request: answer())
+
+    async def go() -> None:
+        async with client(settings, store, retries=0) as http:
+            with pytest.raises((HTTPError, EdgarError)):
+                await edgar.lookup_ticker(http, store, "AAPL")
+            with pytest.raises(EdgarError, match="not asked for again until"):
+                await edgar.lookup_ticker(http, store, "MSFT")
+            assert tickers.call_count == 1
+            store.kv_set("sec:tickers:unanswered_at", iso(utcnow() - timedelta(minutes=6)))
+            with pytest.raises((HTTPError, EdgarError)):
+                await edgar.lookup_ticker(http, store, "MSFT")
+            assert tickers.call_count == 2  # asked again once the five minutes are over
+
+    run(go())
 
 
 # --- the evidence itself --------------------------------------------------------------------------------
