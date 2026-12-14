@@ -209,7 +209,23 @@ def _desk_busy(exc: Exception) -> int:
     out(
         "Stop that desk first. To look at it meanwhile, `insiderdesk serve` opens a read-only view on another port."
     )
+    if _service_installed():
+        out(
+            "It may be the background service: `insiderdesk service status` shows it, and `insiderdesk "
+            "service uninstall` stops it. Ending its process does not: the service starts it again."
+        )
     return 2
+
+
+def _service_installed() -> bool:
+    """Whether `insiderdesk service install` has left its file for this user."""
+    from . import service
+
+    try:
+        backend = service.backend_for()
+        return backend is not None and backend.path.exists()
+    except OSError:
+        return False
 
 
 def _sample_desk(
@@ -248,7 +264,10 @@ async def _open_desk(settings: Settings, bot_names: list[str] | None, *, web: bo
         except OSError as exc:
             out(f"cannot open the terminal on {settings.host}:{settings.port}: {exc}")
             # Not a desk on this database: the lock above would have said so.
-            out("Another program is using that port; pick another one with --port or INSIDERDESK_PORT.")
+            out(
+                "Another program is using that port; pick another one with --port, or with "
+                "INSIDERDESK_PORT in the .env file (the only way for the background service)."
+            )
             return 2
     engine = Engine(settings, bot_names=bot_names)
     try:

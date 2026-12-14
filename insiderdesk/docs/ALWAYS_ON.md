@@ -13,7 +13,7 @@ the computer you already have.
 
 1. If the desk is open in a Terminal window, press Control-C there to close it.
 2. In the project folder, fetch the latest version with `git pull`.
-3. Run `.venv/bin/insiderdesk service install`.
+3. Run `.venv/bin/insiderdesk service install`, as yourself: not with `sudo`, which it refuses.
 
 It ends by saying whether the desk started and where its terminal answers
 (<http://127.0.0.1:8765/>). From then on:
