@@ -11,13 +11,15 @@ an HTTP server.
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -629,9 +631,19 @@ def create_app(
     @app.get("/api/rubric")
     def api_rubric() -> Any:
         try:
-            return rubric_view(settings)
+            view = rubric_view(settings)
         except RubricError as exc:  # the desk answers; its rubric setting is what is wrong, and says why
             return {"error": str(exc)}
+        try:  # load_rubric refuses what JSON cannot carry; anything that still slips by is said, not a 500
+            body = json.dumps(
+                jsonable_encoder(view), ensure_ascii=False, allow_nan=False, separators=(",", ":")
+            )
+        except (TypeError, ValueError, RecursionError) as exc:
+            log.warning("the scoring rubric loaded but cannot be served: %s: %s", type(exc).__name__, exc)
+            return {
+                "error": f"the scoring rubric loaded but cannot be served as JSON ({type(exc).__name__}: {exc})"
+            }
+        return Response(body, media_type="application/json")
 
     index = STATIC_DIR / "index.html"
 

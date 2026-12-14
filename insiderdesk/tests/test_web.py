@@ -10,6 +10,7 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -148,6 +149,42 @@ def test_paper_whales_rubric_and_health(client):
     assert rubric["threshold"] == 80 and "f4_sale" in rubric["kill_reasons"]
     assert client.get("/healthz").json()["ok"] is True
     assert client.get("/api/overview?window=bogus").status_code == 400
+
+
+def test_the_rubric_view_serves_the_rubric_in_effect_as_json(client, settings):
+    resp = client.get("/api/rubric")
+    assert resp.status_code == 200 and resp.headers["content-type"] == "application/json"
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.json() == json.loads(json.dumps(web.rubric_view(settings)))
+
+
+def _looped() -> dict:
+    loop: list = []
+    loop.append(loop)
+    return {"loop": loop}
+
+
+@pytest.mark.parametrize(
+    "section, problem",
+    [(lambda: {"logo": b"\xff"}, "UnicodeDecodeError"), (lambda: {"notes": float("nan")}, "ValueError"),
+     (_looped, "RecursionError")],
+    ids=["binary", "nan", "loop"],
+)  # fmt: skip
+def test_a_rubric_json_cannot_carry_is_said_by_the_rubric_view_not_a_500(
+    client, monkeypatch, caplog, section, problem
+):
+    """load_rubric refuses what JSON cannot carry (tests/test_scoring.py). Should anything still slip
+    by it, the rubric view answers with the problem, as for a rubric that does not load, and the
+    terminal shows it as a refused view: never an internal error that says nothing."""
+    real = web.load_rubric
+    monkeypatch.setattr(web, "load_rubric", lambda settings: replace(real(settings), insider_buy=section()))
+    with caplog.at_level(logging.WARNING, logger="insiderdesk.web"):
+        resp = client.get("/api/rubric")
+    assert resp.status_code == 200, resp.text
+    error = resp.json()["error"]
+    assert error.startswith(f"the scoring rubric loaded but cannot be served as JSON ({problem}: "), error
+    assert "cannot be served" in caplog.text
+    assert client.get("/api/overview").status_code == 200
 
 
 def test_the_api_is_read_only_and_sets_safe_headers(client):

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import re
+import time
 from dataclasses import replace
 
 import pytest
@@ -171,8 +172,19 @@ def test_yaml_nested_past_the_parsers_depth_is_a_rubric_error(tmp_path):
     [
         ('version: "2026.12-1"', "version: 2026-13-01", "cannot read the value '2026-13-01'"),
         ("alert_cooldown_hours: 24", "alert_cooldown_hours: 1000000000", "at most 876000; it is 1000000000"),
+        # values the scorer never reads, but the terminal serves (R6M-01)
+        (
+            "  base: 35 ",
+            '  base: 35\n  logo: !!binary "/w=="\n ',
+            "insider_buy.logo is binary data (!!binary)",
+        ),
+        (
+            "  base: 35 ",
+            "  base: 35\n  loop: &loop [*loop]\n ",
+            "insider_buy.loop contains itself (at insider_buy.loop[0])",
+        ),
     ],
-    ids=["yaml", "value"],
+    ids=["yaml", "value", "binary", "loop"],
 )
 def test_doctor_and_the_terminal_report_a_rubric_they_cannot_use(
     settings, store, tmp_path, capsys, old, new, problem
@@ -197,6 +209,71 @@ def test_doctor_and_the_terminal_report_a_rubric_they_cannot_use(
     out = capsys.readouterr().out
     (line,) = [row for row in out.splitlines() if row.split()[:3] == ["FAIL", "scoring", "rubric"]]
     assert problem in line, out
+
+
+def override(tmp_path, old: str, new: str):
+    text = DEFAULT_RUBRIC_PATH.read_text(encoding="utf-8")
+    assert text.count(old) == 1, old
+    path = tmp_path / "scoring.yaml"
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    "old, new, problem",
+    [
+        ("    - {min: 5000000, points: 25}", "    - {min: 5000000, points: 25, logo: !!binary aGVsbG8=}", "insider_buy.size[0].logo is binary data (!!binary), which JSON cannot carry"),
+        ("  base: 35 ", "  base: 35\n  ? !!binary /w==\n  : 1\n ", "a key of insider_buy is binary data (!!binary)"),
+        ("  base: 35 ", "  base: 35\n  tags: !!set {? !!binary /w==}\n ", "insider_buy.tags[0] is binary data (!!binary)"),
+        ("  base: 35 ", "  base: 35\n  notes: .nan\n ", "insider_buy.notes is nan, which JSON cannot carry"),
+        ("informative: {low: 0.10, high: 0.90, points: 8}", "informative: {low: 0.10, high: 0.90, points: 8, note: -.inf}", "whale_cluster.price_room.informative.note is -inf"),
+        ("  base: 35 ", "  base: 35\n  loop: &m {self: *m}\n ", "insider_buy.loop contains itself (at insider_buy.loop.self) through a YAML alias"),
+        ("  base: 35 ", "  base: 35\n  order: &o !!omap [{a: *o}]\n ", "insider_buy.order contains itself (at insider_buy.order[0][1])"),
+        ("  base: 40", "  base: 40\n  again: &w [1, [2, *w]]", "whale_cluster.again contains itself (at whale_cluster.again[1][1])"),
+    ],
+    ids=["binary-in-a-tier", "binary-key", "binary-in-a-set", "nan", "inf-in-a-rule", "mapping-loop", "omap-loop", "nested-loop"],
+)  # fmt: skip
+def test_a_value_json_cannot_carry_is_a_rubric_error_that_names_where_it_is(tmp_path, old, new, problem):
+    """The terminal serves every section as it is (/api/rubric), values the scorer never reads
+    included: binary data, a number that is not finite or, through an alias, a list or mapping that
+    contains itself is refused when the rubric loads, by name, never left to fail as a 500 there."""
+    with pytest.raises(RubricError, match=re.escape(problem)):
+        load_rubric(path=override(tmp_path, old, new))
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        "  base: 35\n  a: &shared [1, 2]\n  b: *shared\n ",  # an alias used twice contains nothing of itself
+        "  base: 35\n  reviewed: 2026-12-01\n  tags: !!set {a, b}\n  note: plain text\n ",
+        "  base: 35\n  1: one\n  big: 123456789012345678901234567890\n ",
+        "  <<: {base: 35}\n ",
+    ],
+    ids=["shared-alias", "date-set-text", "number-key-big-int", "merge-key"],
+)
+def test_plain_values_the_scorer_does_not_read_still_load_and_are_served(settings, store, tmp_path, new):
+    from fastapi.testclient import TestClient
+
+    from insiderdesk.web import create_app
+
+    settings.scoring_path = override(tmp_path, "  base: 35 ", new)
+    loaded = load_rubric(settings)
+    served = TestClient(create_app(settings, store), base_url="http://127.0.0.1").get("/api/rubric")
+    assert served.status_code == 200 and "error" not in served.json()
+    assert served.json()["insider_buy"]["base"] == loaded.insider_buy["base"] == 35
+
+
+def test_aliases_that_expand_past_any_hand_written_rubric_are_refused_quickly(tmp_path):
+    """Aliases can repeat a part of the file without end in sight (a million values from six lines
+    here). The check that walks every value stops at 100,000 (MAX_SECTION_VALUES) instead of serving
+    them all."""
+    lines = ["  l0: &l0 [x, x, x, x, x, x, x, x, x, x]"]
+    lines += [f"  l{n}: &l{n} [{', '.join([f'*l{n - 1}'] * 10)}]" for n in range(1, 6)]
+    path = override(tmp_path, "  base: 35 ", "  base: 35\n" + "\n".join(lines) + "\n ")
+    started = time.monotonic()
+    with pytest.raises(RubricError, match="insider_buy holds more than 100,000 values once its YAML aliases"):
+        load_rubric(path=path)
+    assert time.monotonic() - started < 10
 
 
 def test_a_number_yaml_reads_as_text_is_still_a_number(tmp_path):

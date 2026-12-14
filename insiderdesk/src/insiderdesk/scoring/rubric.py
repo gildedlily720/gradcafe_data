@@ -44,6 +44,10 @@ WHALE_RULES = {
     "dissolved": ("points",),
     "contradicted_on_chain": ("points",),
 }
+# The terminal serves each section as it is (/api/rubric), and an alias can repeat a part of it any
+# number of times: more values than this, counting every repeat, is no rubric anyone wrote by hand.
+MAX_SECTION_VALUES = 100_000
+_NOT_JSON = "which JSON cannot carry (the terminal serves the rubric as JSON)"
 
 
 class RubricError(ValueError):
@@ -144,6 +148,56 @@ def _tiers(section: str, name: str, tiers: Any, key: str) -> None:
         previous = value
 
 
+def _unservable(value: Any) -> str | None:
+    """What a single YAML value is when JSON has no form for it, else None."""
+    if isinstance(value, (bytes, bytearray)):
+        return "binary data (!!binary)"
+    if isinstance(value, float) and not math.isfinite(value):
+        return repr(value)  # nan, inf, -inf
+    return None
+
+
+def _plain(section: str, root: Any) -> None:
+    """Every value in a section, including those the scorer does not read, must be something JSON
+    can carry: text, a finite number, true or false, empty, a date, or a list or mapping of those.
+    YAML can also build binary data (``!!binary``), numbers that are not finite and, through an
+    alias, a list or mapping that contains itself. Each raises RubricError naming where it is."""
+    seen = 0
+    inside: dict[int, str] = {}  # the lists and mappings that hold the value at hand, and where
+    todo: list[tuple[bool, Any, str, str]] = [(False, root, section, "")]  # no recursion: any depth
+    while todo:
+        leaving, value, parent, step = todo.pop()
+        if leaving:
+            del inside[id(value)]
+            continue
+        seen += 1
+        if seen > MAX_SECTION_VALUES:
+            raise RubricError(
+                f"{section} holds more than {MAX_SECTION_VALUES:,} values once its YAML aliases are "
+                "expanded, more than the terminal serves"
+            )
+        problem = _unservable(value)
+        if problem:
+            raise RubricError(f"{parent}{step} is {problem}, {_NOT_JSON}")
+        if not isinstance(value, (dict, list, tuple, set, frozenset)):
+            continue
+        where = parent + step
+        if id(value) in inside:
+            raise RubricError(
+                f"{inside[id(value)]} contains itself (at {where}) through a YAML alias, {_NOT_JSON}"
+            )
+        inside[id(value)] = where
+        todo.append((True, value, where, ""))
+        if isinstance(value, dict):
+            for key, item in value.items():
+                problem = _unservable(key)
+                if problem:
+                    raise RubricError(f"a key of {where} is {problem}, {_NOT_JSON}")
+                todo.append((False, item, where, f".{key}"))
+        else:
+            todo.extend((False, item, where, f"[{n}]") for n, item in enumerate(value))
+
+
 def validate(raw: dict[str, Any]) -> None:
     for section in REQUIRED_SECTIONS:
         if not isinstance(raw.get(section), dict):
@@ -176,6 +230,9 @@ def validate(raw: dict[str, Any]) -> None:
     for name, fields in WHALE_RULES.items():
         parent, _, part = name.rpartition(".")
         _rule("whale_cluster", name, (room if parent else wc).get(part), fields)
+    # And every value at all, read or not, so that a rubric that loads can also be shown.
+    for section in REQUIRED_SECTIONS:
+        _plain(section, raw[section])
 
 
 def load_rubric(settings: Settings | None = None, path: Path | None = None) -> Rubric:

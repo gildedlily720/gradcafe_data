@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
-from insiderdesk.config import Settings
+from insiderdesk.config import ENV_VARS, Settings
 
 
 def load(**env: str) -> Settings:
@@ -40,3 +42,73 @@ def test_a_tracked_list_smaller_than_a_cluster_is_refused():
     with pytest.raises(ValueError, match="WHALE_TOP_N=2 must be at least WHALE_MIN_WALLETS=3"):
         load(WHALE_TOP_N="2", WHALE_MIN_WALLETS="3")
     assert load(WHALE_TOP_N="3", WHALE_MIN_WALLETS="3").whale_top_n == 3
+
+
+# Every numeric setting: a default that reads as a number.
+NUMERIC = [name for name, (default, _) in ENV_VARS.items() if re.fullmatch(r"\d+(\.\d+)?", default)]
+
+
+@pytest.mark.parametrize("raw", ["inf", "-inf", "nan", "1e999"])
+def test_a_number_that_is_not_finite_is_refused_for_every_numeric_setting(raw):
+    """NaN passes every minimum unseen and infinity passes any minimum; neither means anything for a
+    setting, and the time arithmetic of intervals, windows and age limits overflows on them (R6M-02).
+    Each is refused when the settings are read, by name."""
+    assert len(NUMERIC) >= 20 and "ALERT_MAX_AGE_HOURS" in NUMERIC
+    accepted = []
+    for name in NUMERIC:
+        try:
+            load(**{name: raw})
+        except ValueError as exc:
+            assert str(exc).startswith(f"{name}={raw!r} "), exc
+        else:
+            accepted.append(name)
+    assert not accepted, f"{raw} accepted for {', '.join(accepted)}"
+
+
+def test_the_alert_age_limit_has_a_finite_maximum():
+    """Past 876,000 hours (100 years, as the rubric's cool-down) a limit is no different in practice,
+    and counting it from a publication time leaves the calendar: CONVERGENCE then failed to score
+    every signal (score_error), so nothing could be briefed. 0 still turns the limit off."""
+    assert load(ALERT_MAX_AGE_HOURS="876000").alert_max_age_hours == 876_000
+    assert load(ALERT_MAX_AGE_HOURS="0").alert_max_age_hours == 0
+    for raw in ("876000.5", "1000000000", "1e9"):
+        with pytest.raises(ValueError, match=rf"^ALERT_MAX_AGE_HOURS='{re.escape(raw)}' must be <= 876000$"):
+            load(ALERT_MAX_AGE_HOURS=raw)
+    assert "At most 876000 (100 years); 0 turns the limit off." in ENV_VARS["ALERT_MAX_AGE_HOURS"][1]
+
+
+@pytest.mark.parametrize("raw", ["inf", "nan", "1000000000"])
+def test_doctor_names_an_alert_age_limit_it_cannot_use(raw, tmp_path, monkeypatch, capsys):
+    from insiderdesk import cli, config
+
+    monkeypatch.setattr(config, "_env_files", lambda: [])
+    for name in config.ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("INSIDERDESK_DB", str(tmp_path / "desk.db"))
+    monkeypatch.setenv("PRICE_PROVIDER", "none")
+    monkeypatch.setenv("ALERT_MAX_AGE_HOURS", raw)
+    assert cli.main(["doctor", "--offline"]) == 2
+    out = capsys.readouterr().out
+    assert out.startswith(f"configuration error: ALERT_MAX_AGE_HOURS={raw!r} must be "), out
+    assert not (tmp_path / "desk.db").exists()
+
+
+def test_convergence_and_brief_work_at_the_largest_alert_age_limit(settings, store, capsys):
+    """The maximum itself keeps every deadline inside the calendar: a fresh signal is scored and
+    briefed, with no score error."""
+    from factories import insider_signal
+    from helpers import no_sleep, run
+    from insiderdesk.bots.base import Context
+    from insiderdesk.bots.brief import Brief
+    from insiderdesk.bots.convergence import Convergence
+    from insiderdesk.http import Http
+    from insiderdesk.timeutil import iso, utcnow
+
+    settings.alert_max_age_hours = load(ALERT_MAX_AGE_HOURS="876000").alert_max_age_hours
+    now = utcnow()
+    ctx = Context(settings=settings, store=store, http=Http(settings, store, sleep=no_sleep), now=lambda: now)
+    sid, _ = store.upsert_signal(insider_signal(published_at=iso(now)))
+    stats = run(Convergence(ctx).run_once())
+    assert (stats.errors, store.get_signal(sid)["status"]) == (0, "passed")
+    assert run(Brief(ctx).run_once()).errors == 0
+    assert store.get_signal(sid)["status"] == "briefed" and "INSIDER BUY" in capsys.readouterr().out

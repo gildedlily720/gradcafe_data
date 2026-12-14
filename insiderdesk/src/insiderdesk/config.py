@@ -11,6 +11,7 @@ operator's contact address, and is only ever sent to sec.gov hosts) and ``DISCOR
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -28,6 +29,9 @@ PROJECT_DIR = (
 )
 
 GENERIC_USER_AGENT = f"insiderdesk/{__version__} (public filings monitor)"
+# 100 years, as the rubric's cool-down: a longer limit is no different in practice, and the date
+# arithmetic that counts it from a publication time must stay inside the calendar.
+MAX_ALERT_AGE_HOURS = 876_000.0
 
 # name -> (default, description). Keep in sync with .env.example and README.md.
 ENV_VARS: dict[str, tuple[str, str]] = {
@@ -128,7 +132,8 @@ ENV_VARS: dict[str, tuple[str, str]] = {
     # --- bot 5: BRIEF -----------------------------------------------------------------------
     "ALERT_MAX_AGE_HOURS": (
         "48",
-        "Never brief a signal whose official publication is older than this (startup backlog protection).",
+        "Never brief a signal whose official publication is older than this (startup backlog protection). "
+        f"At most {MAX_ALERT_AGE_HOURS:g} (100 years); 0 turns the limit off.",
     ),
     # --- optional helpers -------------------------------------------------------------------
     "PRICE_PROVIDER": (
@@ -318,14 +323,22 @@ def load_env(environ: dict[str, str] | None = None, *, use_files: bool = True) -
     return {k: v for k, v in merged.items() if v != "" and k in ENV_VARS}
 
 
-def _num(env: dict[str, str], key: str, cast=float, minimum: float | None = None):
+def _num(
+    env: dict[str, str], key: str, cast=float, minimum: float | None = None, maximum: float | None = None
+):
     raw = env.get(key, ENV_VARS[key][0])
     try:
         value = cast(raw)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{key}={raw!r} is not a valid {cast.__name__}") from exc
+    if isinstance(value, float) and not math.isfinite(value):
+        # inf, nan, 1e999: no setting means anything by them, NaN passes every bound unseen, and the
+        # time arithmetic of intervals, windows and age limits overflows on them.
+        raise ValueError(f"{key}={raw!r} must be a finite number")
     if minimum is not None and value < minimum:
         raise ValueError(f"{key}={raw!r} must be >= {minimum}")
+    if maximum is not None and value > maximum:
+        raise ValueError(f"{key}={raw!r} must be <= {maximum:g}")
     return value
 
 
@@ -438,7 +451,7 @@ class Settings:
             whale_leaderboard_refresh_seconds=_num(env, "WHALE_LEADERBOARD_REFRESH_SECONDS", float, 300),
             convergence_threshold=threshold,
             scoring_path=Path(scoring).expanduser() if scoring else None,
-            alert_max_age_hours=_num(env, "ALERT_MAX_AGE_HOURS", float, 0),
+            alert_max_age_hours=_num(env, "ALERT_MAX_AGE_HOURS", float, 0, MAX_ALERT_AGE_HOURS),
             price_provider=provider,
             polygon_rpc_url="none" if rpc.lower() in _OFF else rpc,
             paper_stake_usd=_num(env, "PAPER_STAKE_USD", float, 0),

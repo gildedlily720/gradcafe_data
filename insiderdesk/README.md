@@ -310,7 +310,7 @@ All settings are environment variables, read from the real environment first and
 
 | Setting | Default | What it does |
 |---|---|---|
-| `ALERT_MAX_AGE_HOURS` | `48` | Never brief a signal whose official publication is older than this (startup backlog protection). |
+| `ALERT_MAX_AGE_HOURS` | `48` | Never brief a signal whose official publication is older than this (startup backlog protection). At most 876000 (100 years); 0 turns the limit off. |
 
 **Optional helpers**
 

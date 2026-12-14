@@ -32,10 +32,13 @@
 //      the purchase it counts from; a congressional report's rows carry the report's own numbers
 //      (the Senate lists them in reverse) and the signal's row is marked; a signal suppressed when
 //      a stronger one superseded its own brief before it was sent is told from that brief's reason;
+//      a signal held back is called at or above the threshold only when its score is (scored again
+//      as old news it can fall under it), and a superseded one never claims a brief went out;
 //   5. a slow answer for an earlier choice never paints over a later one (window, tape source,
 //      signal history);
 //   6. a view the desk refuses says so in its panel and in the masthead and is asked for again on
-//      the next poll, without waiting for the desk to change;
+//      the next poll, without waiting for the desk to change; so does a rubric the desk cannot
+//      serve, whose answer says why (200 with an error), and the panel fills in once it is served;
 //   7. hostile strings in every outside field of the API (all strings but ids, enum codes and
 //      times) render as plain text and never become elements, handlers or links; direction
 //      overrides are taken out; long unbroken text wraps, so the page never scrolls sideways; one
@@ -774,6 +777,67 @@ async function supersededBriefToldFromItsAlert(page) {
   }
 }
 
+/** A duplicate is held back at a score that passed, but scored again once it is old news it stays
+ * held back whatever it scores: the detail calls the score at or above the threshold only when it
+ * is, and a superseded signal states the rule without claiming a brief on the subject went out. */
+async function heldBackScoreToldAsItIs(page) {
+  const button = page.locator("#sig-body tr button.open").first();
+  const id = await button.evaluate((el) => el.closest("tr").dataset.key);
+  const isDetail = (url) => isApi(url, `/api/signals/${id}`);
+  const reason = "superseded by a stronger signal on SMPL (signal 999, score 98)";
+  const veto = "the market was dissolved (sample)";
+  const cases = [
+    { score: 63, superseded: true, says: "Scored again later: 63, below the threshold of 80." },
+    { score: 80, superseded: true, says: "Scored 80, at or above the threshold of 80." },
+    { score: 0, veto, superseded: false, says: `Scored again later: 0, below the threshold of 80, vetoed: ${veto}.` },
+  ];
+  let shown = cases[0];
+  const rewrite = async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const alert = {
+      id: 999, signal_id: data.id, kind: data.kind, kind_label: data.kind_label, subject: data.subject,
+      score: 85, lines: ["a brief that never went out"], created_at: data.created_at, delivered_at: null,
+      channel: null, delivery_error: null, attempts: 0, status: "withdrawn",
+      status_reason: `withdrawn before it was sent: ${reason}`, official_url: data.official_url,
+    };
+    await route.fulfill({
+      response,
+      json: {
+        ...data, status: "suppressed", score: shown.score, threshold: 80, veto: shown.veto || null,
+        kill_reason: "duplicate_recent_alert", alert: shown.superseded ? alert : null,
+      },
+    });
+  };
+  await page.route(isDetail, rewrite);
+  try {
+    for (const one of cases) {
+      shown = one;
+      await button.focus();
+      await page.keyboard.press("Enter");
+      await detailOpen(page);
+      const why = await page.$$eval("#detail-body .dt-verdict .dt-why", (els) => els.map((el) => el.textContent).join(" "));
+      await page.keyboard.press("Escape");
+      await detailClosed(page);
+      const which = `${one.superseded ? "a superseded signal" : "a repeat"} scored ${one.score}`;
+      assert(why.includes(one.says), `${which}: the detail does not say "${one.says}": "${why}"`);
+      if (one.score < 80) assert(!why.includes("at or above"), `${which}: the detail calls it at or above the threshold: "${why}"`);
+      if (one.superseded) {
+        assert(why.includes(`withdrawn before it was sent: ${reason}.`), `${which}: the detail leaves out the brief's own reason: "${why}"`);
+        assert(
+          why.includes("Of two briefs on one subject that have not gone out, only the stronger may be sent."),
+          `${which}: the detail does not state the rule: "${why}"`,
+        );
+        assert(!/\b(?:goes|went) out\b/.test(why), `${which}: the detail claims a brief on the subject went out: "${why}"`);
+      } else {
+        assert(why.includes("It was held back as a repeat: the same subject was already briefed"), `${which}: the detail does not say why it was held back: "${why}"`);
+      }
+    }
+  } finally {
+    await page.unroute(isDetail, rewrite);
+  }
+}
+
 // --- 5. a slow answer never paints over a later choice -------------------------------------------
 async function slowWindowAnswerIsDropped(page) {
   const current = await checkedWindow(page);
@@ -917,6 +981,53 @@ async function refusedViewIsRetried(page) {
     await page.unroute(isTape, refuse);
     await restoreToken();
     page.outage = false;
+  }
+}
+
+/** A rubric the desk cannot serve comes back as an answer that says why (200 with an error), never
+ * as a rubric: on a page that has not loaded it yet, the panel says it could not be loaded and why,
+ * the masthead names the rubric, the next poll asks again without the desk changing, and the panel
+ * fills in once the desk serves the rubric. */
+async function unusableRubricIsARefusal(browser) {
+  const { context, page } = await newPage(browser, "rubric refused");
+  const problem = "insider_buy.logo is binary data (!!binary), which JSON cannot carry (the terminal serves the rubric as JSON)";
+  const isRubric = (url) => isApi(url, "/api/rubric");
+  let asked = 0;
+  const refuse = async (route) => {
+    asked += 1;
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ error: problem }) });
+  };
+  await page.route(isRubric, refuse);
+  try {
+    await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('#conn[data-state="partial"]', { timeout: 20000 });
+    const refused = await page.evaluate(() => ({
+      note: document.getElementById("rubric-note").hidden ? "" : document.getElementById("rubric-note").textContent,
+      detail: document.getElementById("conn-detail").textContent,
+      bar: document.getElementById("connbar").hidden ? "" : document.getElementById("connbar-text").textContent,
+      shown: document.getElementById("rubric-body").childElementCount,
+      rows: document.querySelectorAll("#tape-body tr").length,
+      others: [...document.querySelectorAll(".pnote")].filter((el) => !el.hidden && el.id !== "rubric-note").map((el) => el.id),
+    }));
+    assert(refused.note.startsWith(`Could not be loaded: ${problem}.`), `the rubric's note reads "${refused.note}"`);
+    assert(refused.detail.includes("the rubric did not refresh"), `the masthead says "${refused.detail}"`);
+    assert(refused.bar.includes(`the rubric (${problem})`), `the connection notice reads "${refused.bar}"`);
+    assert(refused.shown === 0, "the rubric panel shows something from an answer that refused the rubric");
+    assert(refused.rows > 0, "the tape is empty while only the rubric was refused");
+    assert(!refused.others.length, `notes on panels that did load: ${refused.others.join(", ")}`);
+    const before = asked;
+    for (let waited = 0; asked === before && waited < 15000; waited += 250) await sleep(250);
+    assert(asked > before, `the rubric was not asked for again within 15 s of its refusal (asked ${asked} time(s))`);
+    await page.unroute(isRubric, refuse);
+    await page.waitForSelector('#conn[data-state="live"]', { timeout: 20000 });
+    await page.waitForSelector("#rubric-body table", { state: "attached", timeout: 10000 });
+    const after = await page.evaluate(() => ({
+      note: !document.getElementById("rubric-note").hidden,
+      bar: !document.getElementById("connbar").hidden,
+    }));
+    assert(!after.note && !after.bar, "a note stayed up after the desk served the rubric");
+  } finally {
+    await context.close();
   }
 }
 
@@ -1417,10 +1528,14 @@ try {
     await onDesk("a filing lag names the purchase it counts from", filedLagNamesItsStart);
     await onDesk("a report's rows carry its own numbers and the signal's row is marked", rowsNumberedAsTheReport);
     await onDesk("a signal whose brief was superseded is told from the brief's own reason", supersededBriefToldFromItsAlert);
+    await onDesk("a signal held back is called at or above the threshold only when its score is", heldBackScoreToldAsItIs);
     await onDesk("a slow answer for an earlier window never paints over the window chosen last", slowWindowAnswerIsDropped);
     await onDesk("a slow tape answer never paints over the source chosen since", slowTapeAnswerIsDropped);
     await onDesk("a slow signals answer never paints over the history setting chosen since", slowSignalsAnswerIsDropped);
     await onDesk("a refused view says so and is asked for again on the next poll", refusedViewIsRetried);
+    await check("a rubric the desk cannot serve says why, is asked for again and fills in once served", () =>
+      unusableRubricIsARefusal(browser),
+    );
     await check("hostile API strings render as text, never as markup, handlers or links, and never widen the page", () =>
       hostileStringsStayText(browser),
     );

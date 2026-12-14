@@ -179,6 +179,8 @@ validates it, `insiderdesk rubric` prints what is in effect, and every stored sc
 rubric version it was computed with. Re-scoring happens on the next CONVERGENCE pass for signals
 that receive new evidence; older scores keep the version they were scored under. A copy with
 anything the desk cannot use is refused with the field or the YAML line named: a number left
-empty or written as words, a value YAML cannot build (a date such as `2026-13-01`), or an
-`alert_cooldown_hours` over 876000 (100 years). `doctor` reports it, CONVERGENCE will not start on
-it, and the terminal shows the problem where the rubric would be.
+empty or written as words, a value YAML cannot build (a date such as `2026-13-01`), a value JSON
+cannot carry, even one the scorer does not read (binary data written with `!!binary`, `.nan` or
+`.inf`, a list or mapping that contains itself through an alias), or an `alert_cooldown_hours` over
+876000 (100 years). `doctor` reports it, CONVERGENCE will not start on it, and the terminal shows
+the problem where the rubric would be.

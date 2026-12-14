@@ -270,14 +270,17 @@ function verdict(sig, ctx) {
     // stronger signal on the subject passed. The alert's reason names that signal.
     const why = alert.status_reason.replace(/^withdrawn before it was sent:\s*/i, "").replace(/\.\s*$/, "");
     lines.push(
-      `Scored ${score(sig.score)}, at or above the threshold of ${score(t)}. Its own brief was written ${etStamp(alert.created_at)} and withdrawn before it was sent: ${why}. One brief on the subject goes out, not two.`,
+      `${heldScore(sig, s, t)} Its own brief was written ${etStamp(alert.created_at)} and withdrawn before it was sent: ${why}. Of two briefs on one subject that have not gone out, only the stronger may be sent.`,
     );
   } else if (sig.status === "suppressed") {
     const rubric = ctx.rubric || {};
     const cool = isNum(rubric.alert_cooldown_hours) ? `the ${int(rubric.alert_cooldown_hours)}-hour cool-down` : "the cool-down";
     const gain = isNum(rubric.realert_min_gain) ? ` and a repeat needs a score at least ${int(rubric.realert_min_gain)} points higher` : "";
+    const repeat = `the same subject was already briefed inside ${cool}${gain}, so no second brief went out`;
     lines.push(
-      `Scored ${score(sig.score)}, at or above the threshold of ${score(t)}, but the same subject was already briefed inside ${cool}${gain}, so no second brief went out.`,
+      has && s >= t
+        ? `Scored ${score(sig.score)}, at or above the threshold of ${score(t)}, but ${repeat}.`
+        : `${heldScore(sig, s, t)} It was held back as a repeat: ${repeat}.`,
     );
   } else if (sig.status === "killed") {
     lines.push(killedBecause(sig, ctx, s, t));
@@ -319,6 +322,16 @@ function verdict(sig, ctx) {
 /** A brief withdrawn before it was sent because a stronger signal on its subject superseded it. */
 function superseded(alert) {
   return Boolean(alert) && alert.status === "withdrawn" && isText(alert.status_reason) && /\bsuperseded by\b/i.test(alert.status_reason);
+}
+
+/** The score of a signal held back as a duplicate, set against the threshold. It was held back at a
+ * score that passed, but one scored again once it is old news stays held back whatever it scores
+ * now (a veto included), so that score can be under the threshold. */
+function heldScore(sig, s, t) {
+  if (s === null) return "No score is recorded for it.";
+  if (s >= t) return `Scored ${score(sig.score)}, at or above the threshold of ${score(t)}.`;
+  const veto = isText(sig.veto) ? `, vetoed: ${sig.veto}` : "";
+  return `Scored again later: ${score(sig.score)}, below the threshold of ${score(t)}${veto}.`;
 }
 
 function killedBecause(sig, ctx, s, t) {
