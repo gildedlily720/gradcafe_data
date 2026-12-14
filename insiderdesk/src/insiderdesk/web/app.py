@@ -270,9 +270,9 @@ def overview(
 
     try:
         rubric = load_rubric(settings)
-        threshold, rubric_version = rubric.threshold, rubric.version
-    except RubricError:
-        threshold, rubric_version = settings.convergence_threshold, None
+        threshold, rubric_version, rubric_error = rubric.threshold, rubric.version, None
+    except RubricError as exc:
+        threshold, rubric_version, rubric_error = settings.convergence_threshold, None, str(exc)
 
     return {
         "now": iso(utcnow()),
@@ -298,6 +298,7 @@ def overview(
         "bots": bots,
         "threshold": threshold,
         "rubric_version": rubric_version,
+        "rubric_error": rubric_error,
         "config": settings.public_view(),
         "http": engine.http.snapshot() if engine is not None else None,
     }
@@ -629,8 +630,8 @@ def create_app(
     def api_rubric() -> Any:
         try:
             return rubric_view(settings)
-        except RubricError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=500)
+        except RubricError as exc:  # the desk answers; its rubric setting is what is wrong, and says why
+            return {"error": str(exc)}
 
     index = STATIC_DIR / "index.html"
 

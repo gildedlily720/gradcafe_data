@@ -55,12 +55,16 @@ cannot drift from the code.
      higher even when `realert_min_gain` is 0. A signal that beats such a brief by
      `realert_min_gain` supersedes it: the brief is withdrawn before it is sent (superseded by a
      stronger signal) and its signal is suppressed as a duplicate, so one brief on the subject
-     goes out, not two. A brief that was withdrawn or given up never went out, so it holds
-     nothing back: the duplicates decided within the cool-down before its signal was first
-     recorded, or since, are scored again (in the same pass when a re-score of its own signal
-     withdraws it, otherwise in the next one), and one of them that is old news by then stays
-     suppressed. A signal that passed and was then suppressed while it waited for BRIEF counts as
-     decided when it was suppressed;
+     goes out, not two. That holds whichever arrived first: when a re-score lowers its own
+     signal's score, the duplicates the brief held back are scored again in that pass. A brief
+     that was withdrawn or given up never went out, so it holds nothing back: the duplicates
+     decided within the cool-down before its signal was first recorded, or since, are scored
+     again (in the same pass when a re-score of its own signal withdraws it, otherwise in the
+     next one), and one of them that is old news by then stays suppressed. A signal waiting for
+     BRIEF holds its duplicates back the same way: when a re-score finds that it no longer
+     passes, cannot score it, or scores it lower, they are scored again in that pass, and the
+     strongest one that is still news can go out. A signal that passed and was then suppressed
+     while it waited for BRIEF counts as decided when it was suppressed;
    - otherwise it passes, and BRIEF writes the five-line message once and delivers it. Delivery is
      at-least-once: a post that timed out may have arrived and is sent again.
 5. **When new evidence arrives the signal is re-scored**, from either source: an insider purchase
@@ -170,4 +174,8 @@ certain about the next trade.
 Copy `scoring.yaml`, edit it, and point `INSIDERDESK_SCORING` at your copy. `insiderdesk doctor`
 validates it, `insiderdesk rubric` prints what is in effect, and every stored score records the
 rubric version it was computed with. Re-scoring happens on the next CONVERGENCE pass for signals
-that receive new evidence; older scores keep the version they were scored under.
+that receive new evidence; older scores keep the version they were scored under. A copy with
+anything the desk cannot use is refused with the field or the YAML line named: a number left
+empty or written as words, a value YAML cannot build (a date such as `2026-13-01`), or an
+`alert_cooldown_hours` over 876000 (100 years). `doctor` reports it, CONVERGENCE will not start on
+it, and the terminal shows the problem where the rubric would be.

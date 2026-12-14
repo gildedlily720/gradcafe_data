@@ -30,7 +30,8 @@
 //      (#signal-<id>) reopens it after a reload; a re-scored stale signal is told from its own times,
 //      and a stamp that is only a date is named by its own day; an insider buy's filing lag names
 //      the purchase it counts from; a congressional report's rows carry the report's own numbers
-//      (the Senate lists them in reverse) and the signal's row is marked;
+//      (the Senate lists them in reverse) and the signal's row is marked; a signal suppressed when
+//      a stronger one superseded its own brief before it was sent is told from that brief's reason;
 //   5. a slow answer for an earlier choice never paints over a later one (window, tape source,
 //      signal history);
 //   6. a view the desk refuses says so in its panel and in the masthead and is asked for again on
@@ -735,6 +736,44 @@ async function rowsNumberedAsTheReport(page) {
   }
 }
 
+/** A signal whose own brief was withdrawn before it went out, superseded by a stronger signal on
+ * the subject, is suppressed as a duplicate: the detail tells that from the brief's own reason,
+ * not as a repeat the subject's earlier brief held back. */
+async function supersededBriefToldFromItsAlert(page) {
+  const button = page.locator("#sig-body tr button.open").first();
+  const id = await button.evaluate((el) => el.closest("tr").dataset.key);
+  const isDetail = (url) => isApi(url, `/api/signals/${id}`);
+  const reason = "superseded by a stronger signal on SMPL (signal 999, score 98)";
+  const rewrite = async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const alert = {
+      id: 999, signal_id: data.id, kind: data.kind, kind_label: data.kind_label, subject: data.subject,
+      score: 85, lines: ["a brief that never went out"], created_at: data.created_at, delivered_at: null,
+      channel: null, delivery_error: null, attempts: 0, status: "withdrawn",
+      status_reason: `withdrawn before it was sent: ${reason}`, official_url: data.official_url,
+    };
+    await route.fulfill({
+      response,
+      json: { ...data, status: "suppressed", score: 85, kill_reason: "duplicate_recent_alert", alert },
+    });
+  };
+  await page.route(isDetail, rewrite);
+  try {
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await detailOpen(page);
+    const why = await page.$$eval("#detail-body .dt-verdict .dt-why", (els) => els.map((el) => el.textContent).join(" "));
+    await page.keyboard.press("Escape");
+    await detailClosed(page);
+    assert(why.includes("Its own brief was written"), `the detail does not say the signal's own brief was written: "${why}"`);
+    assert(why.includes(`withdrawn before it was sent: ${reason}.`), `the detail leaves out the brief's own reason: "${why}"`);
+    assert(!why.includes("no second brief went out"), `the detail tells a superseded signal as a repeat: "${why}"`);
+  } finally {
+    await page.unroute(isDetail, rewrite);
+  }
+}
+
 // --- 5. a slow answer never paints over a later choice -------------------------------------------
 async function slowWindowAnswerIsDropped(page) {
   const current = await checkedWindow(page);
@@ -1377,6 +1416,7 @@ try {
     await onDesk("a re-scored stale signal is told from its own times", staleRescoreToldFromTimes);
     await onDesk("a filing lag names the purchase it counts from", filedLagNamesItsStart);
     await onDesk("a report's rows carry its own numbers and the signal's row is marked", rowsNumberedAsTheReport);
+    await onDesk("a signal whose brief was superseded is told from the brief's own reason", supersededBriefToldFromItsAlert);
     await onDesk("a slow answer for an earlier window never paints over the window chosen last", slowWindowAnswerIsDropped);
     await onDesk("a slow tape answer never paints over the source chosen since", slowTapeAnswerIsDropped);
     await onDesk("a slow signals answer never paints over the history setting chosen since", slowSignalsAnswerIsDropped);

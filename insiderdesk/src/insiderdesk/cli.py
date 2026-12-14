@@ -920,9 +920,17 @@ def cmd_explain(args: argparse.Namespace) -> int:
     else:
         threshold = data.get("threshold")
         verdict = f" (threshold {threshold:g})" if threshold is not None else ""
+        why = flat(data["kill_reason_label"]) if data["kill_reason"] else ""
+        brief = data.get("alert") or {}
+        if (
+            data["status"] == "suppressed"
+            and brief.get("status") == "withdrawn"
+            and "superseded by" in (brief.get("status_reason") or "")
+        ):  # not a repeat held back: its own brief was written, then a stronger signal superseded it
+            why = f"its own brief was written, then {_undelivered(brief)}"
         out(
             f"score     {data['score']:g}/100{verdict} -> {flat(data['status'])}"
-            + (f": {flat(data['kill_reason_label'])}" if data["kill_reason"] else "")
+            + (f": {why}" if why else "")
         )
         out(
             table(

@@ -159,13 +159,15 @@ async function load(names) {
     // A newer request for this view left after this one, or the reader changed what the view
     // asks for: this answer is out of date and is dropped.
     if (issued.get(job.name) !== job.n || pathFor(job.name) !== job.path) return;
-    if (result.status === "fulfilled") {
+    // An answer can say why the desk cannot give the view (a scoring rubric it cannot use).
+    const problem = result.status === "fulfilled" ? problemOf(result.value.data) : "";
+    if (result.status === "fulfilled" && !problem) {
       settle(job.name, result.value);
-    } else if (result.reason instanceof ApiError && result.reason.status >= 400) {
+    } else if (problem || (result.reason instanceof ApiError && result.reason.status >= 400)) {
       // The desk answered but refused this view: say so in its panels, keep the rest live.
       raw.delete(job.name);
       unanswered.delete(job.name);
-      failing.set(job.name, result.reason.message);
+      failing.set(job.name, problem || result.reason.message);
     } else {
       unanswered.add(job.name);
       if (!unreachable) unreachable = result.reason;
@@ -174,6 +176,10 @@ async function load(names) {
   renderNotes();
   if (unreachable) throw unreachable;
   live.lastDataAt = Date.now();
+}
+
+function problemOf(data) {
+  return data && typeof data === "object" && typeof data.error === "string" ? data.error.trim() : "";
 }
 
 function settle(name, { data, raw: text }) {

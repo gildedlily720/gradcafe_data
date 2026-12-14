@@ -13,10 +13,58 @@ from ..config import DATA_DIR, Settings
 
 DEFAULT_RUBRIC_PATH = DATA_DIR / "scoring.yaml"
 REQUIRED_SECTIONS = ("insider_buy", "congress_trade", "whale_cluster")
+# A cool-down longer than this is no different in practice, and the date arithmetic that counts it
+# back from a signal's first record must stay inside the calendar.
+MAX_COOLDOWN_HOURS = 876_000.0  # 100 years
+
+# What the scorer (and CONVERGENCE) read from each section besides its tier lists. A plain number
+# may be left out (it counts 0 then, or its default), but one that is there must be a number.
+NUMBERS = {
+    "insider_buy": (
+        "base", "cluster_min_usd", "timely", "late", "congress_overlap", "congress_committee_overlap"
+    ),
+    "congress_trade": ("leadership", "late", "option", "insider_overlap"),
+    "whale_cluster": ("base",),
+}  # fmt: skip
+# Mappings of names to points: (name, whether the scorer needs it).
+POINT_MAPS = {
+    "insider_buy": (("role", True), ("penalties", False)),
+    "congress_trade": (("base", True), ("committee", True), ("owner", True)),
+    "whale_cluster": (("rank", False),),
+}
+# Whale rules the scorer applies only when they are set, and the numbers each one then needs.
+WHALE_RULES = {
+    "price_room.informative": ("low", "high", "points"),
+    "price_room.near_certain": ("above", "points"),
+    "price_room.long_shot": ("below", "points"),
+    "tight": ("within_seconds", "points"),
+    "every_wallet_meaningful": ("min_usd", "points"),
+    "opposing": ("per_wallet", "floor"),
+    "thin_market": ("below_liquidity_usd", "points"),
+    "dissolved": ("points",),
+    "contradicted_on_chain": ("points",),
+}
 
 
 class RubricError(ValueError):
     pass
+
+
+class _Loader(yaml.SafeLoader):
+    """``yaml.safe_load``'s loader, except that a value the parser cannot build (an impossible date
+    such as 2026-13-01, ``!!float ten``, ``!!bool maybe``) is a YAML error naming its line, not a
+    ValueError or KeyError from inside the parser."""
+
+    def construct_object(self, node: yaml.Node, deep: bool = False) -> Any:
+        try:
+            return super().construct_object(node, deep=deep)
+        except (yaml.YAMLError, RecursionError):
+            raise
+        except Exception as exc:
+            what = f"the value {node.value!r}" if isinstance(node, yaml.ScalarNode) else f"this {node.id}"
+            raise yaml.constructor.ConstructorError(
+                None, None, f"cannot read {what} ({type(exc).__name__}: {exc})", node.start_mark
+            ) from exc
 
 
 @dataclass(frozen=True)
@@ -31,23 +79,51 @@ class Rubric:
     path: str = ""
 
 
-def _number(value: Any, field: str, *, minimum: float | None = None) -> float:
+def _number(value: Any, field: str, *, minimum: float | None = None, maximum: float | None = None) -> float:
     """A numeric field of the rubric as a float. An empty field, text that is not a number, a list,
-    yes/no or a value that is not finite (or under ``minimum``) raises RubricError naming the field:
-    the error every caller that handles a bad rubric expects (CONVERGENCE, BRIEF, ``doctor``, the
-    terminal). A number YAML reads as text, such as 1e6, is still a number, as it is to the scorer."""
+    yes/no or a value that is not finite (or outside ``minimum`` and ``maximum``) raises RubricError
+    naming the field: the error every caller that handles a bad rubric expects (CONVERGENCE, BRIEF,
+    ``doctor``, the terminal). A number YAML reads as text, such as 1e6, is still a number, as it is
+    to the scorer."""
     number = math.nan
     if isinstance(value, (int, float, str)) and not isinstance(value, bool):
         try:
             number = float(value)
         except (ValueError, OverflowError):  # text that is not a number; an integer too large for a float
             pass
-    if not math.isfinite(number) or (minimum is not None and number < minimum):
-        bound = f" of at least {minimum:g}" if minimum is not None else ""
+    bounds = []
+    if minimum is not None:
+        bounds.append(f"at least {minimum:g}")
+    if maximum is not None:
+        bounds.append(f"at most {maximum:g}")
+    outside = (minimum is not None and number < minimum) or (maximum is not None and number > maximum)
+    if not math.isfinite(number) or outside:
+        bound = f" of {' and '.join(bounds)}" if bounds else ""
         raise RubricError(
             f"{field} must be a number{bound}; it is {'empty' if value is None else repr(value)}"
         )
     return number
+
+
+def _points(section: str, name: str, value: Any, *, required: bool) -> None:
+    """A mapping of names to points (role classes, owners, penalties, ...)."""
+    if not value and not required:
+        return  # left out: none of its points apply
+    if not isinstance(value, dict):
+        what = "role classes" if name == "role" else "names"
+        raise RubricError(f"{section}.{name} must map {what} to points")
+    for key, points in value.items():
+        _number(points, f"{section}.{name}.{key}")
+
+
+def _rule(section: str, name: str, value: Any, fields: tuple[str, ...]) -> None:
+    """A rule the scorer applies only when it is set; then it needs every one of its numbers."""
+    if not value:
+        return  # left out: the rule is off
+    if not isinstance(value, dict) or any(field not in value for field in fields):
+        raise RubricError(f"{section}.{name} must be a mapping with {', '.join(fields)}")
+    for field in fields:
+        _number(value[field], f"{section}.{name}.{field}")
 
 
 def _tiers(section: str, name: str, tiers: Any, key: str) -> None:
@@ -58,6 +134,7 @@ def _tiers(section: str, name: str, tiers: Any, key: str) -> None:
         if not isinstance(tier, dict) or key not in tier or "points" not in tier:
             raise RubricError(f"{section}.{name}: every tier needs '{key}' and 'points'")
         value = _number(tier[key], f"{section}.{name}: '{key}'")
+        _number(tier["points"], f"{section}.{name}: 'points'")
         # 'min' tiers must descend and 'max' tiers must ascend, so "first match wins" is well defined.
         if previous is not None and (
             (key == "min" and value >= previous) or (key == "max" and value <= previous)
@@ -79,28 +156,45 @@ def validate(raw: dict[str, Any]) -> None:
     _tiers("insider_buy", "cluster", ib.get("cluster"), "min")
     conviction = ib.get("conviction") if isinstance(ib.get("conviction"), dict) else {}
     _tiers("insider_buy", "conviction.tiers", conviction.get("tiers"), "min")
-    if not isinstance(ib.get("role"), dict):
-        raise RubricError("insider_buy.role must map role classes to points")
+    if "new_position" in conviction:
+        _number(conviction["new_position"], "insider_buy.conviction.new_position")
     _tiers("congress_trade", "amount", ct.get("amount"), "min")
     _tiers("congress_trade", "cluster", ct.get("cluster"), "min")
     _tiers("congress_trade", "freshness", ct.get("freshness"), "max")
-    for key in ("base", "committee", "owner"):
-        if not isinstance(ct.get(key), dict):
-            raise RubricError(f"congress_trade.{key} must be a mapping")
     _tiers("whale_cluster", "wallets", wc.get("wallets"), "min")
     _tiers("whale_cluster", "size", wc.get("size"), "min")
+    # Every other value the scorer reads, so that a rubric that loads can score every signal.
+    for section in REQUIRED_SECTIONS:
+        for name, required in POINT_MAPS[section]:
+            _points(section, name, raw[section].get(name), required=required)
+        for key in NUMBERS[section]:
+            if key in raw[section]:
+                _number(raw[section][key], f"{section}.{key}")
+    room = wc.get("price_room") or {}
+    if not isinstance(room, dict):
+        raise RubricError("whale_cluster.price_room must be a mapping")
+    for name, fields in WHALE_RULES.items():
+        parent, _, part = name.rpartition(".")
+        _rule("whale_cluster", name, (room if parent else wc).get(part), fields)
 
 
 def load_rubric(settings: Settings | None = None, path: Path | None = None) -> Rubric:
     """Load the rubric. ``settings.scoring_path`` overrides the packaged file; the environment's
-    CONVERGENCE_THRESHOLD overrides the file's ``threshold`` when it differs from the default."""
+    CONVERGENCE_THRESHOLD overrides the file's ``threshold`` when it differs from the default.
+    Anything in it that cannot be used, the YAML itself or a value, raises RubricError."""
     source = path or (settings.scoring_path if settings and settings.scoring_path else DEFAULT_RUBRIC_PATH)
     try:
-        raw = yaml.safe_load(Path(source).read_text(encoding="utf-8"))
+        text = Path(source).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise RubricError(f"cannot read scoring rubric {source}: {exc}") from exc
+    try:
+        raw = yaml.load(text, Loader=_Loader)  # a SafeLoader: no Python objects are built
     except yaml.YAMLError as exc:
         raise RubricError(f"scoring rubric {source} is not valid YAML: {exc}") from exc
+    except Exception as exc:  # the parser's own limits, such as nesting too deep
+        raise RubricError(
+            f"scoring rubric {source} cannot be read as YAML: {type(exc).__name__}: {exc}"
+        ) from exc
     if not isinstance(raw, dict):
         raise RubricError(f"scoring rubric {source} must be a mapping")
     validate(raw)
@@ -111,7 +205,10 @@ def load_rubric(settings: Settings | None = None, path: Path | None = None) -> R
         version=str(raw.get("version", "unversioned")),
         threshold=threshold,
         alert_cooldown_hours=_number(
-            raw.get("alert_cooldown_hours", 24), "rubric alert_cooldown_hours", minimum=0
+            raw.get("alert_cooldown_hours", 24),
+            "rubric alert_cooldown_hours",
+            minimum=0,
+            maximum=MAX_COOLDOWN_HOURS,
         ),
         realert_min_gain=_number(raw.get("realert_min_gain", 10), "rubric realert_min_gain", minimum=0),
         insider_buy=raw["insider_buy"],

@@ -93,9 +93,9 @@ def test_unreadable_rubric(tmp_path):
 @pytest.mark.parametrize(
     "mutate, message",
     [
-        (lambda r: r.__setitem__("alert_cooldown_hours", None), "rubric alert_cooldown_hours must be a number of at least 0; it is empty"),
-        (lambda r: r.__setitem__("alert_cooldown_hours", "a day"), "rubric alert_cooldown_hours must be a number of at least 0; it is 'a day'"),
-        (lambda r: r.__setitem__("alert_cooldown_hours", -1), "rubric alert_cooldown_hours must be a number of at least 0; it is -1"),
+        (lambda r: r.__setitem__("alert_cooldown_hours", None), "rubric alert_cooldown_hours must be a number of at least 0 and at most 876000; it is empty"),
+        (lambda r: r.__setitem__("alert_cooldown_hours", "a day"), "rubric alert_cooldown_hours must be a number of at least 0 and at most 876000; it is 'a day'"),
+        (lambda r: r.__setitem__("alert_cooldown_hours", -1), "rubric alert_cooldown_hours must be a number of at least 0 and at most 876000; it is -1"),
         (lambda r: r.__setitem__("realert_min_gain", [10]), "rubric realert_min_gain must be a number of at least 0; it is [10]"),
         (lambda r: r.__setitem__("realert_min_gain", float("nan")), "rubric realert_min_gain must be a number of at least 0; it is nan"),
         (lambda r: r["insider_buy"]["size"][0].__setitem__("min", "lots"), "insider_buy.size: 'min' must be a number; it is 'lots'"),
@@ -103,6 +103,19 @@ def test_unreadable_rubric(tmp_path):
         (lambda r: r["whale_cluster"]["wallets"][0].__setitem__("min", True), "whale_cluster.wallets: 'min' must be a number; it is True"),
         (lambda r: r["insider_buy"].__setitem__("conviction", [8]), "insider_buy.conviction.tiers must be a non-empty list"),
         (lambda r: r.__setitem__("threshold", True), "rubric threshold must be a number between 0 and 100"),
+        # a cool-down the calendar cannot count back (a billion hours is 114,000 years)
+        (lambda r: r.__setitem__("alert_cooldown_hours", 1e9), "rubric alert_cooldown_hours must be a number of at least 0 and at most 876000; it is 1000000000.0"),
+        # every other value the scorer reads
+        (lambda r: r["insider_buy"]["size"][0].__setitem__("points", ""), "insider_buy.size: 'points' must be a number; it is ''"),
+        (lambda r: r["insider_buy"].__setitem__("cluster_min_usd", None), "insider_buy.cluster_min_usd must be a number; it is empty"),
+        (lambda r: r["insider_buy"]["conviction"].__setitem__("new_position", "yes"), "insider_buy.conviction.new_position must be a number; it is 'yes'"),
+        (lambda r: r["insider_buy"]["role"].__setitem__("ceo", "lots"), "insider_buy.role.ceo must be a number; it is 'lots'"),
+        (lambda r: r["insider_buy"].__setitem__("penalties", [-15]), "insider_buy.penalties must map names to points"),
+        (lambda r: r["congress_trade"]["owner"].__setitem__("self", None), "congress_trade.owner.self must be a number; it is empty"),
+        (lambda r: r["congress_trade"].__setitem__("late", "five"), "congress_trade.late must be a number; it is 'five'"),
+        (lambda r: r["whale_cluster"]["tight"].pop("within_seconds"), "whale_cluster.tight must be a mapping with within_seconds, points"),
+        (lambda r: r["whale_cluster"]["price_room"]["informative"].__setitem__("high", "ninety"), "whale_cluster.price_room.informative.high must be a number; it is 'ninety'"),
+        (lambda r: r["whale_cluster"].__setitem__("price_room", [8]), "whale_cluster.price_room must be a mapping"),
     ],
 )  # fmt: skip
 def test_a_bad_value_in_an_override_is_a_rubric_error_that_names_the_field(
@@ -118,6 +131,72 @@ def test_a_bad_value_in_an_override_is_a_rubric_error_that_names_the_field(
     settings.scoring_path = path
     with pytest.raises(RubricError, match=re.escape(message)):
         load_rubric(settings)
+
+
+@pytest.mark.parametrize(
+    "old, new, problem",
+    [
+        ('version: "2026.12-1"', "version: 2026-13-01", "cannot read the value '2026-13-01' (ValueError: month must be in 1..12)"),
+        ('version: "2026.12-1"', "version: !!timestamp someday", "cannot read the value 'someday'"),
+        ("threshold: 80", "threshold: !!int eighty", "cannot read the value 'eighty'"),
+        ("realert_min_gain: 10", "realert_min_gain: !!float ten", "cannot read the value 'ten'"),
+        ("realert_min_gain: 10", "realert_min_gain: !!bool maybe", "cannot read the value 'maybe' (KeyError"),
+        # still the safe loader: no Python object is ever built from the file
+        ("alert_cooldown_hours: 24", 'alert_cooldown_hours: !!python/object/apply:os.system ["true"]', "could not determine a constructor"),
+    ],
+)  # fmt: skip
+def test_yaml_the_parser_cannot_build_is_a_rubric_error_that_names_the_line(tmp_path, old, new, problem):
+    """A value the YAML parser itself cannot build (an impossible date, a tag forced on a value that
+    does not fit it) is a RubricError naming the value and its line, like any other YAML error: never
+    a ValueError or KeyError from inside the parser, which no caller expects."""
+    text = DEFAULT_RUBRIC_PATH.read_text(encoding="utf-8")
+    assert old in text
+    path = tmp_path / "scoring.yaml"
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    line = next(n for n, row in enumerate(text.splitlines(), 1) if row.startswith(old))
+    with pytest.raises(RubricError, match="is not valid YAML") as caught:
+        load_rubric(path=path)
+    assert problem in str(caught.value) and f"line {line}," in str(caught.value), caught.value
+
+
+def test_yaml_nested_past_the_parsers_depth_is_a_rubric_error(tmp_path):
+    path = tmp_path / "scoring.yaml"
+    path.write_text("threshold: " + "[" * 5000 + "]" * 5000 + "\n", encoding="utf-8")
+    with pytest.raises(RubricError, match="cannot be read as YAML: RecursionError"):
+        load_rubric(path=path)
+
+
+@pytest.mark.parametrize(
+    "old, new, problem",
+    [
+        ('version: "2026.12-1"', "version: 2026-13-01", "cannot read the value '2026-13-01'"),
+        ("alert_cooldown_hours: 24", "alert_cooldown_hours: 1000000000", "at most 876000; it is 1000000000"),
+    ],
+    ids=["yaml", "value"],
+)
+def test_doctor_and_the_terminal_report_a_rubric_they_cannot_use(
+    settings, store, tmp_path, capsys, old, new, problem
+):
+    """``doctor`` fails the rubric check with the problem and goes on; the terminal's overview and
+    rubric views answer, carrying the problem, never an internal error."""
+    from fastapi.testclient import TestClient
+
+    from helpers import run
+    from insiderdesk import cli
+    from insiderdesk.web import create_app
+
+    path = tmp_path / "scoring.yaml"
+    path.write_text(DEFAULT_RUBRIC_PATH.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+    settings.scoring_path = path
+    client = TestClient(create_app(settings, store), base_url="http://127.0.0.1")
+    overview, rubric = client.get("/api/overview"), client.get("/api/rubric")
+    assert (overview.status_code, rubric.status_code) == (200, 200)
+    assert problem in overview.json()["rubric_error"] and overview.json()["rubric_version"] is None
+    assert problem in rubric.json()["error"]
+    assert run(cli._doctor(settings, offline=True)) == 1
+    out = capsys.readouterr().out
+    (line,) = [row for row in out.splitlines() if row.split()[:3] == ["FAIL", "scoring", "rubric"]]
+    assert problem in line, out
 
 
 def test_a_number_yaml_reads_as_text_is_still_a_number(tmp_path):

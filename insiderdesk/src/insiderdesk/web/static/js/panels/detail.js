@@ -265,6 +265,13 @@ function verdict(sig, ctx) {
     }
   } else if (sig.status === "passed") {
     lines.push(`Scored ${score(sig.score)}, at or above the threshold of ${score(t)}. BRIEF sends it on its next run.`);
+  } else if (sig.status === "suppressed" && superseded(alert)) {
+    // Not a repeat held back: its own brief was written, and withdrawn before it went out when a
+    // stronger signal on the subject passed. The alert's reason names that signal.
+    const why = alert.status_reason.replace(/^withdrawn before it was sent:\s*/i, "").replace(/\.\s*$/, "");
+    lines.push(
+      `Scored ${score(sig.score)}, at or above the threshold of ${score(t)}. Its own brief was written ${etStamp(alert.created_at)} and withdrawn before it was sent: ${why}. One brief on the subject goes out, not two.`,
+    );
   } else if (sig.status === "suppressed") {
     const rubric = ctx.rubric || {};
     const cool = isNum(rubric.alert_cooldown_hours) ? `the ${int(rubric.alert_cooldown_hours)}-hour cool-down` : "the cool-down";
@@ -307,6 +314,11 @@ function verdict(sig, ctx) {
       ...lines.map((line) => h("p", { class: "dt-why" }, line)),
     ),
   );
+}
+
+/** A brief withdrawn before it was sent because a stronger signal on its subject superseded it. */
+function superseded(alert) {
+  return Boolean(alert) && alert.status === "withdrawn" && isText(alert.status_reason) && /\bsuperseded by\b/i.test(alert.status_reason);
 }
 
 function killedBecause(sig, ctx, s, t) {

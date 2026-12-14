@@ -255,13 +255,10 @@ class Brief(Bot):
                 stats.errors += 1
                 # Parked like a signal that cannot be scored; the duplicates it held back are
                 # scored again, so the strongest of them can still go out.
-                first, hours = parse_iso(signal.get("created_at")), self.cooldown_hours
-                since = iso(first - timedelta(hours=hours)) if first and hours is not None else None
+                hours = self.cooldown_hours
                 with self.store.atomic():
                     self.store.set_signal_status(signal["id"], SIG_KILLED, "score_error")
-                    self.store.reopen_suppressed(
-                        signal["kind"], signal["subject"], exclude_id=signal["id"], since=since
-                    )
+                    self.store.reopen_held_back(signal["id"], hours)
                 continue
             _, created = self.store.create_alert(
                 signal["id"],

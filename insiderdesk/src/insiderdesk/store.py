@@ -1291,6 +1291,29 @@ class Store:
         with self.tx() as conn:
             return self._reopen(conn, kind, subject, exclude_id=exclude_id, since=since)
 
+    def reopen_held_back(self, signal_id: int, cooldown_hours: float | None) -> int:
+        """Re-open the duplicates a passed signal may have held back, now that it will not be briefed
+        or will go out at a lower score. With a brief not sent yet, those the brief held back
+        (:meth:`_reopen_held_back`); while it waits for BRIEF, those decided in the pass that passed
+        it or later: the suppressed signals on its subject decided at most ``cooldown_hours`` before
+        it was first recorded, or since (all of them when ``cooldown_hours`` is None)."""
+        with self.tx() as conn:
+            pending = conn.execute(
+                "SELECT id FROM alerts WHERE signal_id = ? AND status = ?", (signal_id, ALERT_PENDING)
+            ).fetchone()
+            if pending is not None:
+                return self._reopen_held_back(conn, int(pending["id"]), cooldown_hours)
+            row = conn.execute(
+                "SELECT kind, subject, created_at FROM signals WHERE id = ?", (signal_id,)
+            ).fetchone()
+            if row is None:
+                return 0
+            first = parse_iso(row["created_at"])
+            since = (
+                iso(first - timedelta(hours=cooldown_hours)) if first and cooldown_hours is not None else None
+            )
+            return self._reopen(conn, row["kind"], row["subject"], exclude_id=signal_id, since=since)
+
     @staticmethod
     def _reopen(
         conn: sqlite3.Connection, kind: str, subject: str, *, exclude_id: int | None, since: str | None

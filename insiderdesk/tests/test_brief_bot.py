@@ -18,7 +18,8 @@ from insiderdesk.bots.brief import MAX_ATTEMPTS, RETRY_CAP_SECONDS, Brief, retry
 from insiderdesk.bots.convergence import Convergence
 from insiderdesk.http import Http, HTTPError
 from insiderdesk.paper import Ledger
-from insiderdesk.scoring.rubric import DEFAULT_RUBRIC_PATH
+from insiderdesk.scoring import load_rubric
+from insiderdesk.scoring.rubric import DEFAULT_RUBRIC_PATH, RubricError
 from insiderdesk.sources import discord
 from insiderdesk.store import SIG_BRIEFED, SIG_KILLED, SIG_SUPPRESSED
 from insiderdesk.timeutil import utcnow
@@ -611,3 +612,39 @@ def test_a_broken_rubric_override_never_stops_a_delivery(settings, store, tmp_pa
     assert store.get_signal(signal_id)["status"] == SIG_BRIEFED
     assert reads == []  # neither the failed attempt nor the delivery needed it
     assert bot.cooldown_hours is None and reads == [override]
+
+
+@respx.mock
+def test_a_cool_down_too_long_to_count_never_stops_the_next_delivery(settings, store, tmp_path):
+    """The override's cool-down is set to a billion hours while two briefs wait for a retry, and one
+    of them stops passing (its signal could not be scored again). The rubric refuses a cool-down that
+    long, so BRIEF withdraws that brief re-opening every duplicate on its subject (as when it cannot
+    read the rubric at all), and the other brief, in the same pass, still goes out."""
+    settings.discord_webhook_url = WEBHOOK
+    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(503, text="upstream down"))
+    beta = insider_signal(accession="0000999002-26-000010", ticker="BETA", owner_cik="0001700009")
+    bot, clock, (first, second), http = pipeline(settings, store, [insider_signal(), beta])
+    run(bot.run_once())  # Discord is down: both briefs wait for a retry
+    store.execute(
+        "UPDATE signals SET status = ?, kill_reason = 'score_error' WHERE id = ?", (SIG_KILLED, first)
+    )
+    override = tmp_path / "scoring.yaml"
+    override.write_text(
+        DEFAULT_RUBRIC_PATH.read_text().replace(
+            "alert_cooldown_hours: 24", "alert_cooldown_hours: 1000000000"
+        )
+    )
+    settings.scoring_path = override
+    with pytest.raises(
+        RubricError, match="alert_cooldown_hours must be a number of at least 0 and at most 876000"
+    ):
+        load_rubric(settings)
+    route.mock(return_value=httpx.Response(204))
+    clock.advance(retry_wait(1) + 1)
+    stats = run(bot.run_once())
+    run(http.aclose())
+    assert bot.cooldown_hours is None and (stats.signals, stats.errors) == (1, 0)
+    assert {a["signal_id"]: a["status"] for a in store.recent_alerts()} == {
+        first: "withdrawn",
+        second: "delivered",
+    }
