@@ -1309,3 +1309,127 @@ def test_discord_rate_limit_waits_the_capped_time_for_a_huge_integer(
 
     assert guarded(go()) == {"id": "1"} and server.requests == 2
     assert waited in slept  # beside the pacing, which never sleeps for 0 s or for two minutes
+
+
+# --- a redirect that comes back unfollowed is decided by its status line -------------------------------
+@pytest.mark.parametrize(
+    ("status", "headers", "follow"),
+    [
+        (302, {"Location": "https://example.org/challenge"}, False),  # the caller follows no redirect
+        (302, {}, None),  # nowhere to go
+        (300, {"Location": "/choice"}, None),  # not a redirect this client follows
+    ],
+    ids=["not-followed", "no-location", "300"],
+)
+def test_a_redirect_that_comes_back_is_read_for_seconds_not_for_the_deadline(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, status: int, headers: dict, follow: bool | None
+):
+    """R5H-01: a 3xx that came back was read like an answer, for the whole deadline, though every caller
+    goes by its status and Location alone (EDGAR, the House, the Senate, the roster): one whose body
+    trickled ended as DeadlineExceeded, so the Senate's refusal by redirect paused nothing."""
+    from insiderdesk import http as http_module
+
+    monkeypatch.setattr(http_module, "ERROR_PAGE_SECONDS", 0.3)
+    server = Server(lambda: (status, headers, Stream(forever(b"x"), every=0.05)))
+    http = Http(settings, sleep=no_sleep, transport=server)  # the default deadline
+
+    async def go():
+        try:
+            return await http.get(
+                "https://disclosures-clerk.house.gov/public_disc/x", follow_redirects=follow
+            )
+        finally:
+            await http.aclose()
+
+    started = time.monotonic()
+    resp = guarded(go())
+    assert time.monotonic() - started < 2.0
+    assert resp.status == status and set(resp.content) <= set(b"x") and server.requests == 1
+
+
+# --- a longer pause that a request in flight set is kept ----------------------------------------------
+class _TwoInFlight(httpx.AsyncBaseTransport):
+    """``/late`` is answered 403 only once ``/early`` has been answered 429 with Retry-After 3600."""
+
+    def __init__(self) -> None:
+        self.paths: list[str] = []
+        self.late_sent = asyncio.Event()
+        self.early_answered = asyncio.Event()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.paths.append(request.url.path)
+        if request.url.path == "/late":
+            self.late_sent.set()
+            await self.early_answered.wait()
+            return httpx.Response(403, content=b"refused")
+        return httpx.Response(429, headers={"Retry-After": "3600"}, content=b"slow down")
+
+
+def test_a_refusal_never_shortens_the_longer_pause_a_request_in_flight_set(settings: Settings):
+    """R5H-02 (the rule came with R4H-01, untested): two requests to one host are in flight; the
+    first answer is a 429 asking for an hour, the second a 403. The 403's own two minutes replaced
+    the hour, at its status line and again after its page."""
+
+    async def go():
+        server = _TwoInFlight()
+        async with Http(settings, sleep=no_sleep, transport=server, retries=0) as http:
+
+            async def late():
+                with pytest.raises(HostBlocked) as err:
+                    await http.get("https://data-api.polymarket.com/late")
+                return err.value
+
+            async def early():
+                await server.late_sent.wait()  # the 403 is already on its way: the host was not paused
+                try:
+                    with pytest.raises(HostBlocked) as err:
+                        await http.get("https://data-api.polymarket.com/early")
+                finally:
+                    server.early_answered.set()
+                return err.value
+
+            refused_late, refused_early = await asyncio.gather(late(), early())
+            return refused_late, refused_early, http.blocked_for("data-api.polymarket.com"), server.paths
+
+    late, early, blocked, paths = guarded(go())
+    assert paths == ["/late", "/early"]
+    assert (early.status, early.retry_in) == (429, 3600.0)
+    assert late.status == 403 and late.retry_in > 3000 and blocked > 3000
+
+
+# --- the page of an error status the caller takes gets longer, within the deadline ---------------------
+def test_an_error_status_the_caller_takes_gets_longer_for_its_page_but_not_the_whole_deadline(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+):
+    """R5H-03: the page of a 4xx listed in ``ok_statuses`` got the five seconds of a page whose status
+    line decides, but such a caller may tell its answers apart by the page: the Senate's CSRF page
+    (its words 829 bytes in) became a refusal, paused for a day, on a line slower than about 170
+    bytes a second. It now gets OK_STATUS_PAGE_SECONDS, and a page that never ends is still cut there."""
+    from insiderdesk import http as http_module
+
+    monkeypatch.setattr(http_module, "ERROR_PAGE_SECONDS", 0.1)
+    monkeypatch.setattr(http_module, "OK_STATUS_PAGE_SECONDS", 1.5)
+    page = b"<h1>Forbidden (403)</h1><p>CSRF verification failed. Request aborted.</p>"
+    answers = iter(
+        [
+            (403, {}, Stream([page[:20], page[20:]], every=0.25)),  # whole after half a second
+            (403, {}, Stream(forever(b"x"), every=0.05)),  # never whole
+        ]
+    )
+    server = Server(lambda: next(answers))
+    http = Http(settings, sleep=no_sleep, transport=server)  # the default deadline
+    url = "https://efdsearch.senate.gov/search/report/data/"
+
+    async def go():
+        try:
+            whole = await http.post(url, ok_statuses=(403,))
+            started = time.monotonic()
+            endless = await http.post(url, ok_statuses=(403,))
+            return whole, endless, time.monotonic() - started
+        finally:
+            await http.aclose()
+
+    whole, endless, took = guarded(go(), 6.0)
+    assert (whole.status, whole.content) == (403, page)
+    assert endless.status == 403 and set(endless.content) <= set(b"x") and 1.4 < took < 3.5
+    assert http.blocked_for(url) == 0 and server.requests == 2

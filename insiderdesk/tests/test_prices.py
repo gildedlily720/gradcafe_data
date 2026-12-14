@@ -94,3 +94,26 @@ def test_unknown_symbol_and_server_errors_raise_price_error(settings, store):
         run(go("DOWN"))
     with pytest.raises(prices.PriceError, match="before start"):
         run(prices.history(None, "X", date(2026, 12, 8), date(2026, 12, 1)))  # type: ignore[arg-type]
+
+
+@respx.mock
+def test_an_answer_that_is_not_json_is_a_price_error(settings, store):
+    """R5H-04: Response.json raises HTTPError, not ValueError, so a 404 page in HTML (or a JSON one cut
+    short because it came too slowly) escaped history as HTTPError: the paper ledger counted it as an
+    error at every round instead of starting the clock that gives a position up after ten days."""
+    html = {"Content-Type": "text/html"}
+    respx.get("https://query1.finance.yahoo.com/v8/finance/chart/GONE").mock(
+        return_value=httpx.Response(404, headers=html, content=b"<html><body>Not Found</body></html>")
+    )
+    respx.get("https://query1.finance.yahoo.com/v8/finance/chart/ODD").mock(
+        return_value=httpx.Response(200, headers=html, content=b"<html><body>Be right back</body></html>")
+    )
+
+    async def go(ticker):
+        async with Http(settings, store, sleep=no_sleep) as http:
+            return await prices.history(http, ticker, date(2026, 12, 1), date(2026, 12, 8))
+
+    with pytest.raises(prices.PriceError, match=r"GONE did not return JSON \(HTTP 404\)"):
+        run(go("GONE"))
+    with pytest.raises(prices.PriceError, match=r"ODD did not return JSON \(HTTP 200\)"):
+        run(go("ODD"))

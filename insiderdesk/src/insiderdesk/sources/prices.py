@@ -110,8 +110,8 @@ async def history(http: Http, ticker: str, start: date, end: date | None = None)
         raise PriceError(f"price lookup failed for {ticker}: HTTP {exc.status}") from exc
     try:
         payload = resp.json()
-    except ValueError as exc:
-        raise PriceError(f"price lookup for {ticker} did not return JSON") from exc
+    except (ValueError, HTTPError) as exc:  # Response.json raises HTTPError for a body that is not JSON
+        raise PriceError(f"price lookup for {ticker} did not return JSON (HTTP {resp.status})") from exc
     quote, bars = parse_chart(payload)
     return quote, [b for b in bars if start.isoformat() <= b.day <= end.isoformat()]
 

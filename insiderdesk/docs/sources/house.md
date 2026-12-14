@@ -1824,7 +1824,7 @@ below; the rest of 12.1 stands.
    was 15 minutes; a `Retry-After` of 7,200 s gave a 15-minute pause. Now the client reads 403, 407
    and 429 itself (it passes them to `Http.request` as accepted statuses with `retries=0`), so the
    2-minute cool-down of `Http` no longer starts for this host and `Retry-After` can be read.
-   `Http.request` hands such an answer back with only the start of its page (64 KiB, read for 5
+   `Http.request` hands such an answer back with only the start of its page (64 KiB, read for 20
    seconds at most), so a page that trickles, breaks off or comes in a coding it does not read
    cannot hide the refusal; before, it ended as an error of status 0 and no pause was recorded. The
    pause record (`house:pause`) is cleared only by an answer of the site to the same kind of request

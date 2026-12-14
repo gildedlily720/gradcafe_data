@@ -2085,6 +2085,33 @@ def test_two_odd_answers_to_documents_in_a_row_pause_the_feed(
     assert store.kv_get("house:pause")["request"] == "a PTR document"
 
 
+def test_two_redirects_whose_body_trickles_still_pause_the_feed(
+    site: FakeSite, settings: Settings, store: Store
+):
+    """R5H-01: a redirect comes back to this client unfollowed, and its body was read like an answer,
+    for the whole deadline: one that trickled ended as an error of status 0, which is no answer at all,
+    so a site that redirected every request that way was asked again and again, never paused."""
+    for doc_id in ("20037958", "20038015"):
+        site.canned[f"GET ptr 2026/{doc_id}"] = lambda: httpx.Response(
+            302, headers={"Location": "https://disclosures-clerk.house.gov/"}, stream=_SlowPage()
+        )
+
+    async def scenario(client: HouseClerk, http: Http):
+        http.deadline = 0.5
+        with pytest.raises(HouseError, match="a redirect; it is not followed"):
+            await client.fetch(stored_ref("20037958"))
+        with pytest.raises(HostBlocked) as second:
+            await client.fetch(stored_ref("20038015"))
+        with pytest.raises(HostBlocked) as third:  # nothing is sent while the pause runs
+            await client.fetch(stored_ref("20037958"))
+        return second.value.status, third.value.status
+
+    assert drive(settings, store, scenario) == (302, 0)
+    assert site.log == ["GET ptr 2026/20037958", "GET ptr 2026/20038015"]
+    pause = store.kv_get("house:pause")
+    assert (pause["request"], pause["status"], pause["minutes"]) == ("a PTR document", 302, 15)
+
+
 def test_a_desk_that_never_read_the_index_does_not_pass_old_documents_off_as_new(
     site: FakeSite, settings: Settings, store: Store
 ):

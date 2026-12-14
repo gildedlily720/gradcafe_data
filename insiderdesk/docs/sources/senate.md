@@ -482,9 +482,15 @@ Notes:
 - Two of the 403 bodies are ordinary application answers, not refusals. Tell them apart by body
   before applying any "back off on 403" rule. **DESIGN**: the client asks the shared HTTP layer to
   hand back every 4xx untouched (a 3xx comes back anyway, because redirects are not followed).
-  Each 4xx comes back with only the start of its page: the first 64 KiB, read for 5 s at most.
+  Each 4xx comes back with only the start of its page: the first 64 KiB, read for 20 s at most.
   `classify` needs no more, and a page that trickles or breaks off cannot hide the status (a 429
   whose page trickled past the deadline used to end as `DeadlineExceeded`, with no pause recorded).
+  The 20 s are for the two gate pages, which only their words tell apart from a refusal: with the
+  5 s the HTTP layer gives an error page whose status decides, the CSRF page (its words 829 bytes
+  in) became a refusal and a day's pause on a line slower than about 170 bytes a second. A CSRF
+  page slower than about 43 bytes a second is still taken for a refusal. A 3xx is decided by its
+  status and `Location` alone: its body is read for 5 s at most, so a redirect to another place
+  whose body trickles is a refusal too; it used to end as `DeadlineExceeded` and pause nothing.
   So every answer below 500 reaches `classify`, any 4xx that is not one of the known answers
   pauses the source like a 403, and the HTTP layer's own cool-down for 403 and 429 is not
   triggered by an application answer. Tests check that `http.blocked_for(url)` stays 0, that

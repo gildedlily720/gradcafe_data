@@ -1916,6 +1916,78 @@ def test_a_refusal_whose_page_trickles_still_stops_the_feed(site: FakeSite, opte
     assert (pause["status"], pause["until"]) == (429, "2026-12-14T05:00:00Z")
 
 
+def test_a_redirect_elsewhere_whose_body_trickles_still_stops_the_feed(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    """R5H-01: a 3xx comes back to this client unfollowed, and its body was read like an answer, for the
+    whole deadline: a redirect to another site (a refusal for ``classify``) whose body trickled gave
+    DeadlineExceeded, no pause was recorded, and the next poll sent the search again."""
+    headers = [("Location", "https://example.org/challenge"), ("X-Request-ID", REQUEST_ID)]
+
+    async def scenario(client: SenateEFD, http: Http):
+        await client.discover(SINCE)
+        site.log.clear()
+        site.canned[SEARCH] = lambda: httpx.Response(302, headers=headers, stream=_Trickle())
+        http.deadline = 0.5
+        with pytest.raises(SenateRefused) as caught:
+            await client.discover(SINCE)
+        with pytest.raises(SenateRefused):  # the next poll
+            await client.discover(SINCE)
+        assert site.log == [SEARCH]  # one request: not retried, and nothing is sent during the pause
+        return caught.value
+
+    error = drive(opted_in, store, scenario)
+    assert (error.status, error.request_id) == (302, REQUEST_ID)
+    pause = store.kv_get(senate.KV_PAUSED)
+    assert (pause["status"], pause["until"]) == (302, "2026-12-14T05:00:00Z")
+
+
+class _Pieces(httpx.AsyncByteStream):
+    """A page in four pieces, ``every`` seconds apart: whole only after four times that."""
+
+    def __init__(self, page: bytes, every: float) -> None:
+        size = -(-len(page) // 4)
+        self.pieces = [page[at : at + size] for at in range(0, len(page), size)]
+        self.every = every
+
+    async def __aiter__(self):
+        for piece in self.pieces:
+            await asyncio.sleep(self.every)
+            yield piece
+
+
+@pytest.mark.parametrize(
+    ("page", "sent"),
+    [
+        ("data_403_csrf_failed.html", [SEARCH, "GET /search/", SEARCH]),
+        ("data_403_agreement_required.txt", [SEARCH, *HANDSHAKE, SEARCH]),
+    ],
+)
+def test_a_gate_page_that_arrives_slowly_is_still_told_apart_from_a_refusal(
+    site: FakeSite, opted_in: Settings, store: Store, monkeypatch: pytest.MonkeyPatch, page: str, sent
+):
+    """R5H-03: the site's own two 403 pages differ from a refusal only in their words, and the page of
+    every 4xx was read for the five seconds of an error page whose status line decides
+    (``ERROR_PAGE_SECONDS``, a tenth of a second here): on a slow line the CSRF page (its words 829
+    bytes in) or the agreement sentence was cut before its words, so one reload of the search page, or
+    one handshake, became a refusal and a day without polls."""
+    from insiderdesk import http as http_module
+
+    monkeypatch.setattr(http_module, "ERROR_PAGE_SECONDS", 0.1)
+    headers = [("Content-Type", "text/html; charset=utf-8"), ("X-Request-ID", REQUEST_ID)]
+    answers = [lambda: httpx.Response(403, headers=headers, stream=_Pieces(raw(page), 0.15))]
+
+    async def scenario(client: SenateEFD, http: Http):
+        await client.discover(SINCE)
+        site.log.clear()
+        site.canned[SEARCH] = lambda: answers.pop()() if answers else None  # once, then the site's own
+        return await client.discover(SINCE)
+
+    refs = drive(opted_in, store, scenario)
+    assert len(refs) == 11 and site.log == sent
+    assert store.kv_get(senate.KV_PAUSED) is None
+
+
 REPORT_VIEW = "GET /search/view/ptr/5ecc9b5c-07c1-4ec1-bd4a-2db759eff299/"
 
 

@@ -23,8 +23,11 @@ Every network call a bot makes goes through :class:`Http`, which guarantees:
   never by httpx; a body in any other coding, two layers included, is not decoded and raises
   :class:`UnsupportedEncoding`. A caller with a larger legitimate download passes a higher
   ``max_bytes`` (or ``deadline``) for that request. An answer whose status line has decided
-  already gets less time: the start of an error page five seconds at most (``ERROR_PAGE_SECONDS``),
-  the body of a redirect being followed a second at most (``REDIRECT_DRAIN_SECONDS``).
+  already gets less time: the start of an error page, or of the body of a redirect that is not
+  followed, five seconds at most (``ERROR_PAGE_SECONDS``), the body of a redirect being followed a
+  second at most (``REDIRECT_DRAIN_SECONDS``). The start of the page of an error status the caller
+  takes (``ok_statuses``) gets twenty seconds (``OK_STATUS_PAGE_SECONDS``), since the caller may
+  tell such answers apart by it.
 * **Backing off.** 5xx and transport errors are retried with jittered exponential backoff and
   ``Retry-After``. A refusal (403 or 429) puts the host in a cool-down at once, from its status
   line and before its page is read, instead of being asked again: SEC, for one, blocks an address
@@ -119,6 +122,10 @@ ERROR_BODY_BYTES = 64 * 1024
 # Seconds that start may take to arrive. The status line has decided already, so a page that trickles
 # holds neither the caller nor a refusal's cool-down for the rest of the deadline.
 ERROR_PAGE_SECONDS = 5.0
+# Seconds the start of the page of an error status listed in ok_statuses may take, within the deadline.
+# Such an answer goes back to the caller, which may tell it apart by its page (two of the Senate's own
+# 403 pages differ from a refusal only there), so a slow line must not cut it at five seconds.
+OK_STATUS_PAGE_SECONDS = 20.0
 # Seconds the body of a redirect being followed may take to drain before the next hop, and never more
 # than half of what is left of the deadline; a slower one is closed unread (its connection is not
 # reused) and the next hop gets the rest.
@@ -535,10 +542,10 @@ async def _read(
 
 async def _start_of(resp: httpx.Response, budget: _Budget, url: str, seconds: float) -> bytes:
     """The first :data:`ERROR_BODY_BYTES` of an answer whose status line has already decided what
-    happens (an error page, a redirect being followed), as far as it arrives within ``seconds`` and
-    the budget. A page that is slow, cut off, broken or encoded in a way this client does not read
-    gives what came before that, or nothing: it never changes the outcome. Reading it lets the
-    connection be used again."""
+    happens (an error page, a redirect), or of an error status the caller takes, as far as it arrives
+    within ``seconds`` and the budget. A page that is slow, cut off, broken or encoded in a way this
+    client does not read gives what came before that, or nothing: it never changes the status.
+    Reading it lets the connection be used again."""
     got: list[bytes] = []
     try:
         await budget.run(_read(resp, ERROR_BODY_BYTES, url, cut=True, into=got), cap=seconds)
@@ -736,7 +743,8 @@ class Http:
         Redirects are followed within one site (:func:`same_site`), never from https to http and
         never when the method would change (a POST answered with 301, 302 or 303); such a redirect,
         or a sixth one, raises :class:`HTTPError`. ``follow_redirects=False`` returns the redirect
-        itself.
+        itself; like any 3xx that comes back, it is answered by its status line and ``Location``, and
+        its ``content`` is only the start of its body, read like an error page.
 
         Every attempt, redirect hop and body read of the call share one ``deadline`` (seconds of
         waiting on the network, default :attr:`deadline`); when it runs out the request is abandoned
@@ -748,7 +756,8 @@ class Http:
         a page that does not (slow, cut off, unreadable) leaves the body empty, not the outcome.
         "In time" is :data:`ERROR_PAGE_SECONDS` at most, and an error status listed in
         ``ok_statuses`` is returned with that start (:data:`ERROR_BODY_BYTES` at most) as its
-        ``content``, so the caller always gets the status.
+        ``content``, so the caller always gets the status. As the caller may judge such an answer by
+        its page, that page gets :data:`OK_STATUS_PAGE_SECONDS`.
         """
         host = host_of(url)
         stats = self._stats(host)
@@ -861,7 +870,9 @@ class Http:
                         raise HostBlocked(status, url, self._block(host, at_least=pause), body)
                     raise HTTPError(status, url, body)
 
-                if status >= 400:  # listed in ok_statuses: the status is the answer, the page only its start
+                if status >= 400:  # listed in ok_statuses: the caller decides, perhaps by the page
+                    content = await _start_of(resp, budget, url, OK_STATUS_PAGE_SECONDS)
+                elif status >= 300:  # a redirect not followed: its status and Location are the answer
                     content = await _start_of(resp, budget, url, ERROR_PAGE_SECONDS)
                 else:
                     content = await budget.run(_read(resp, limit, url))
