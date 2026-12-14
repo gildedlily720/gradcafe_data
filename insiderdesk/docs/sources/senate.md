@@ -176,7 +176,12 @@ The left-hand column of the same page states the coverage of the site, also verb
   or `reversed` on a list, `value` on an item, `style`, `hidden`, `dir`) counts;
 - an element around the card is not a `div`, `main`, `body` or `html` element, or has an
   attribute other than `class`, `id` and `lang` (`AROUND_CARD`): an `<s>` or `<font>` around the
-  card, or a `style` or `hidden` attribute on one of its parents, changes how it is shown;
+  card, or a `style` or `hidden` attribute on one of its parents, changes how it is shown. This
+  is checked on the card's parents in BeautifulSoup's tree and on the elements still open, token
+  by token, at the card's start tag: BeautifulSoup takes `spacer`, `menuitem`, `command`,
+  `isindex` and `nextid` to have no end tag, a browser does not. The page's own `html` and `body`
+  must be open there too, because a browser puts a card placed before `<body>` or after
+  `</body>` into the body element all the same, with the attributes of the page's `<body>` tag;
 - the page holds a style sheet of its own: a `<style>` element anywhere, or a stylesheet link
   to a `data:` address, read the way a browser reads an address (tabs and line breaks dropped,
   controls and spaces trimmed from both ends). The page of 2026-12-13 has none, and one can add
@@ -188,11 +193,14 @@ The left-hand column of the same page states the coverage of the site, also verb
   `<![CDATA[...]]>`, a processing instruction, a second doctype or one after the first element;
   a comment the parser ends elsewhere than a browser (`<!-->` and `<!--->` on Python 3.10.20,
   `--!>` on older releases), or a comment, markup or an end tag inside an element a browser
-  reads as text (on releases without the 2025 fixes); a script holding both `<!--` and
-  `<script`; an `svg`, `math`, `noscript`, `template` or `frameset` element. In the card, also
-  any comment, a named character reference without its semicolon or with a name HTML does not
-  have, and a character in an attribute value that Python counts as a space and HTML does not
-  (a no-break space, for one).
+  reads as text (on releases without the 2025 fixes, which read no agreement page at all; see
+  below); a script holding both `<!--` and `<script`; an `svg`, `math`, `noscript`, `template`
+  or `frameset` element; a start or end tag whose name has a character that is not ASCII
+  (`html.parser` lowercases names with `str.lower()`, which also turns the Kelvin sign into `k`,
+  so `</mar\u212a>` ends a `<mark>` for it and not for a browser, which lowercases A to Z only).
+  In the card, also any comment, a named character reference without its semicolon or with a
+  name HTML does not have, and a character in an attribute value that Python counts as a space
+  and HTML does not (a no-break space, for one).
 
 The fingerprint (section 2.2) covers the nine strings but neither the heading nor the nesting,
 so both are checked here. Words the fingerprint would not cover must never be accepted unseen,
@@ -205,18 +213,38 @@ instead: it arrived incomplete, which is not a change of the agreement.
 The markup is checked because it can change what a browser shows without changing a word: the
 numbers, hidden or struck-through words, generated text. The page is read with `html.parser`
 through BeautifulSoup, not with a browser's parser (html5lib, which follows the browsers' rules,
-is not a dependency). BeautifulSoup repairs faulty markup by rules of its own and keeps the last
-value of an attribute written twice where a browser keeps the first, and `html.parser` does not
-know a browser's rules for script data, for SVG and MathML, or, before the 2025 fixes, for
-`<title>`, `<textarea>` and some comments. Where the two can disagree the page is refused, not
-read. This was checked offline, not on the live site: the made-up pages in `tests/test_senate.py`
-that are refused for this reason were accepted, with the fingerprint of section 2.2, before the
-check existed (under Python 3.10.20, 3.13.18 or an emulated older parser), and headless Chromium
-with every request blocked showed the card otherwise: struck through, hidden, in white or in
-italics, with a word or a text box added, a word written otherwise, an item moved, or not at
-all. A processing instruction and a space in a class name that a browser does not split at
-change nothing visible by themselves; they are refused because the two parsers read them
-differently.
+is not a dependency). BeautifulSoup repairs faulty markup by rules of its own, keeps the last
+value of an attribute written twice where a browser keeps the first, and takes five elements a
+browser reads as ordinary ones to have no end tag. `html.parser` lowercases tag names by Python's
+rules, not a browser's, and does not know a browser's rules for script data, for SVG and MathML,
+or, before the 2025 fixes, for `<title>`, `<textarea>` and some comments. Where the two can
+disagree the page is refused, not read. This was checked offline, not on the live site: the
+made-up pages in `tests/test_senate.py` that are refused for this reason were accepted, with the
+fingerprint of section 2.2, before the check existed (under Python 3.10.20, 3.13.18 or an
+emulated older parser), and headless Chromium with every request blocked showed the card
+otherwise: struck through, hidden, in white or in italics, with a word or a text box added, a
+word written otherwise, an item moved, or not at all. A processing instruction and a space in a
+class name that a browser does not split at change nothing visible by themselves; they are
+refused because the two parsers read them differently.
+
+**Python releases.** `html.parser` reads attributes, end tags, comments and the content of the
+elements a browser reads as text (`title`, `textarea`, `xmp`, `plaintext` and others) as a browser
+does only with fixes it got in 2025. All of them are first together in CPython 3.10.20, 3.11.15,
+3.12.13, 3.13.10 and 3.14.1, so the Senate source needs one of those releases or a later one, or a
+build with the same fixes: Ubuntu's 3.12.3-1ubuntu0.17 package has them. 3.10.19, 3.11.14,
+3.12.12, 3.13.6 to 3.13.9 and 3.14.0 have all but the fix for `xmp`, `plaintext` and the other
+raw-text elements; 3.10.18, 3.11.13, 3.12.11, 3.13.5 and 3.12.7 have none (checked on uv's builds
+of each). A parser without them reads `type=="hidden"`, or a no-break space or a vertical tab
+before the `=`, as `type="hidden"`, and `</ s>` as the end tag of `<s>`. On CPython 3.12.7 such
+pages, whose token field a browser shows as a text box holding an added term or whose card it
+strikes through or shows in white, passed every check above with the fingerprint of section 2.2,
+and no check of the tokens such a parser hands on can see the difference. So before it reads the
+card, `parse_agreement` gives `html.parser` six short pieces of markup, one for each fix
+(`_PARSER_CHECKS`), and compares the tokens it reads with the tokens a browser reads. If any
+differ, it raises `SenateError` with the difference and the releases above, and reads no
+agreement page; nothing is submitted and nothing is recorded (section 2.3). The check is made on
+every call and goes by what the parser does, not by a version number: a build with the fixes
+backported passes, and a parser that a test patches to read as an older one is refused.
 
 Not covered, because the words and markup outside the card are not compared and nothing is run
 or fetched:
@@ -250,7 +278,9 @@ Value on 2026-12-13: `a28497d13861e886c61c800339d2956bc3cdcab9e3610e973f0c74952b
    form no longer has the layout of sections 2.1 and 3.1, nothing is submitted, the record
    `senate_efd_agreement_changed` is written, and the source reports itself off. It stays off
    until the operator has read the new text and set its fingerprint or, after a change of
-   layout, until the page can be read again.
+   layout, until the page can be read again. If `html.parser` lacks the 2025 fixes (section
+   2.1), nothing is submitted and nothing is recorded: the source reports itself off, sends no
+   request, and `doctor` fails its "Senate parser" check until Python is updated.
 5. Each submission is recorded under `senate_efd_agreement_accepted` (time and fingerprint).
 6. The agreement restates legal limits on how the reports may be obtained and used. Whether a
    given use of insiderdesk's output fits within them is the operator's own judgement. Neither

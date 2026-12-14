@@ -81,7 +81,11 @@ Outside the card, insiderdesk checks what can change how the card itself is show
 - The elements around the card must be `div`, `main`, `body` and `html` elements with no
   attribute other than `class`, `id` and `lang`, as on 2026-12-13. An `<s>` or `<font>` element
   around the card, or a `style`, `hidden` or `dir` attribute on one of the elements around it,
-  counts as a change.
+  counts as a change. This is checked on the tree the parser builds and on the tags still open
+  where the card starts, because the parser takes `<spacer>`, `<menuitem>`, `<command>`,
+  `<isindex>` and `<nextid>` to have no end tag and a browser does not. The page's own `<html>`
+  and `<body>` must be among them: a browser puts a card placed before `<body>` or after
+  `</body>` into the body element all the same, with the attributes of the page's `<body>` tag.
 - The page may hold no style sheet of its own: no `<style>` element with anything in it, and no
   stylesheet link to a `data:` address (read the way a browser reads an address, so a tab or a
   line break inside `data:` does not hide one). The page of 2026-12-13 has none, and one could
@@ -95,13 +99,27 @@ Outside the card, insiderdesk checks what can change how the card itself is show
   processing instruction (`<?...?>`); a second doctype, or one after the first element; a comment
   that a browser ends at another place (`<!-->`, `<!--->`, `--!>`); a script that holds both
   `<!--` and `<script`; an `<svg>`, `<math>`, `<noscript>`, `<template>` or `<frameset>` element;
-  with a Python release older than the 2025 fixes to `html.parser`, markup, a comment or an end
-  tag inside an element a browser reads as text, such as `<title>`. In the card, so does any
-  comment, a character reference without its semicolon or with a name HTML does not know (a
-  browser shows `&semi` as written, not as ";"), and a character in an attribute that Python
-  counts as a space and a browser does not (a no-break space, for one). Both pages captured on
-  2026-12-13 hold none of these. The differences were checked with `html.parser` as Python
-  3.10.20 and 3.13.18 ship it and in headless Chromium, with every request blocked.
+  a tag name with a character that is not ASCII (the parser lowercases it by Python's rules,
+  which turn the Kelvin sign into a `k`, so such a tag can close an element a browser keeps
+  open). In the card, so does any comment, a character reference without its semicolon or with
+  a name HTML does not know (a browser shows `&semi` as written, not as ";"), and a character in
+  an attribute that Python counts as a space and a browser does not (a no-break space, for one).
+  Both pages captured on 2026-12-13 hold none of these. The differences were checked with
+  `html.parser` as Python 3.10.20 and 3.13.18 ship it and in headless Chromium, with every
+  request blocked.
+- `html.parser` reads attributes, end tags, comments and the content of elements such as
+  `<title>` and `<xmp>` as a browser does only with fixes it got in 2025. All of them are in
+  Python 3.10.20, 3.11.15, 3.12.13, 3.13.10, 3.14.1 and later releases, so the Senate feed needs
+  one of those, or a build with the same fixes (a Linux distribution can add them to an older
+  release number; Ubuntu's 3.12.3 package has them). An older parser reads `type=="hidden"` as
+  `type="hidden"` and `</ s>` as the end of `<s>`, so a page whose token field a browser shows as
+  a text box with an added term, or whose card it strikes through, would pass the checks above.
+  Before it reads the card, insiderdesk therefore gives `html.parser` six short pieces of markup
+  and compares what it reads with what a browser reads. If they differ, no agreement page is
+  read and nothing is submitted: the Senate feed stays off and sends nothing, `insiderdesk
+  doctor` fails with an error that names the problem and the releases above, and `insiderdesk
+  senate-agreement` prints it. The check looks at what the parser does, not at its version
+  number, and runs every time the feed is asked whether it is on and every time a page is read.
 
 What insiderdesk cannot see:
 
@@ -164,7 +182,9 @@ fingerprint above. From then on insiderdesk acts for you:
    command says what no longer matches and prints the card's text as plain text (without the
    page's numbering, so it is for reading, not a text you can accept), and the feed stays off
    until the command can read the page again: after the site has gone back to the layout above,
-   or with a version of insiderdesk that reads the new layout.
+   or with a version of insiderdesk that reads the new layout. With a Python whose `html.parser`
+   lacks the 2025 fixes (see "The fingerprint") it stops before it reads the text: nothing is
+   submitted or recorded, and the feed stays off until Python is updated.
 
 What it does not do:
 

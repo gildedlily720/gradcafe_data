@@ -860,17 +860,117 @@ def test_markup_html_parser_reads_otherwise_than_a_browser_is_a_change_of_layout
     assert caught.value.page_text and "x" * 64 not in str(caught.value)
 
 
+KELVIN = "\u212a"  # the Kelvin sign: str.lower() turns it into "k", a browser keeps it
+CARD_BOX = r'(<div class="card card__info">.*?</form>\s*</div>\s*</div>)'  # the card and the box around it
+CARD_BOX_START = r'(<div class="card card__info">)'
+
+
+def _card_box_moved(after_body: bool) -> str:
+    """The captured page with the card's box cut out and put back between </head> and a <body hidden>, or
+    after the </body> of a <body style="color:#ffffff">."""
+    page = raw("home_agreement.html").decode("utf-8")
+    box = re.search(CARD_BOX, page, flags=re.S)
+    assert box is not None
+    rest = page[: box.start()] + page[box.end() :]
+    if after_body:
+        rest = rest.replace("<body>", '<body style="color:#ffffff">', 1)
+        return rest.replace("</body>", "</body>" + box[0], 1)
+    return rest.replace("</head>", "</head>" + box[0], 1).replace("<body>", "<body hidden>", 1)
+
+
+@pytest.mark.parametrize(
+    "new_page",
+    [
+        lambda: edited("home_agreement.html", CARD_BOX, r"<spacer hidden>\1</spacer>"),
+        lambda: edited(
+            "home_agreement.html", CARD_BOX, r'<menuitem style="text-decoration:line-through">\1</menuitem>'
+        ),
+        lambda: edited("home_agreement.html", CARD_BOX, r'<command style="color:#ffffff">\1</command>'),
+        lambda: edited("home_agreement.html", CARD_BOX, r"<isindex hidden>\1</isindex>"),
+        lambda: edited("home_agreement.html", CARD_BOX, r'<nextid style="color:#ffffff">\1</nextid>'),
+        lambda: edited("home_agreement.html", CARD_BOX_START, rf"<lin{KELVIN} hidden>\1"),
+        lambda: edited("home_agreement.html", CARD_BOX_START, rf'<trac{KELVIN} style="font-style:italic">\1'),
+        lambda: edited("home_agreement.html", CARD_BOX_START, rf"<mark hidden></mar{KELVIN}>\1"),
+        lambda: edited("home_agreement.html", r"(<body>)", rf"\1<mark hidden></mar{KELVIN}>"),
+        lambda: edited("home_agreement.html", r'(<div class="card-body">)', rf"<strike></stri{KELVIN}e>\1"),
+        lambda: edited("home_agreement.html", CARD_BOX_START, "<x\u00c0 hidden></x\u00e0>" + r"\1"),
+        lambda: edited(
+            "home_agreement.html",
+            CARD_BOX_START,
+            '<x\u0394 style="text-decoration:line-through"></x\u03b4>' + r"\1",
+        ),
+        lambda: _card_box_moved(after_body=False),
+        lambda: _card_box_moved(after_body=True),
+    ],
+    ids=[
+        "spacer",
+        "menuitem",
+        "command",
+        "isindex",
+        "nextid",
+        "Kelvin sign in <link>",
+        "Kelvin sign in <track>",
+        "Kelvin sign in </mark>",
+        "Kelvin sign in </mark> after <body>",
+        "Kelvin sign in </strike> in the card's box",
+        "Latin capital in a tag name",
+        "Greek capital in a tag name",
+        "card before <body hidden>",
+        "card after </body>",
+    ],
+)
+def test_an_element_a_browser_shows_around_the_card_is_a_change_of_layout(new_page):
+    """Made up: the card keeps its words and its parents in the tree read here, while a browser shows it
+    inside another element. BeautifulSoup reads spacer, menuitem, command, isindex and nextid as having
+    no end tag. html.parser lowers tag names with str.lower(), which also lowers letters outside A to Z
+    and turns the Kelvin sign into k: it reads "lin" with a Kelvin sign as <link>, which has no end tag,
+    and an end tag "mar" with a Kelvin sign as </mark>, where a browser lowers A to Z only. A card
+    outside <body> a browser puts into the body element, with the attributes of the page's <body> tag.
+    In headless Chromium with every request blocked, the card of each page is hidden, struck through,
+    in white or in italics."""
+    with pytest.raises(AgreementChanged, match="layout") as caught:
+        parse_agreement(new_page())
+    assert caught.value.page_text and "x" * 64 not in str(caught.value)
+
+
+def test_elements_that_are_closed_before_the_card_are_not_a_change():
+    """The same elements, closed before the card with an end tag a browser reads alike, hold nothing
+    and change nothing in headless Chromium."""
+    page = raw("home_agreement.html").decode("utf-8")
+    for before, at in (
+        ("<mark hidden></mark>", '<div class="card card__info">'),
+        ("<spacer hidden></spacer>", '<div class="card-body">'),
+    ):
+        assert parse_agreement(page.replace(at, before + at, 1)).sha256 == ACCEPTED_SHA256
+
+
+def test_a_tag_with_thousands_of_attributes_is_checked_in_linear_time():
+    """Made up: a <meta> with 40000 attribute names, a page of 274 KiB. When the check for an attribute
+    written twice counted each name anew in the whole list, this page took 16 s to read."""
+    import time
+
+    meta = "<meta " + " ".join(f"a{i}" for i in range(40000)) + ">"
+    page = raw("home_agreement.html").decode("utf-8").replace("</head>", meta + "</head>", 1)
+    started = time.perf_counter()
+    assert parse_agreement(page).sha256 == ACCEPTED_SHA256
+    assert time.perf_counter() - started < 4
+
+
 def test_markup_an_older_html_parser_reads_otherwise_is_a_change_of_layout_too(monkeypatch):
-    """Made up, and read the way html.parser of Python releases without the 2025 fixes reads pages
-    (requires-python allows them): <title> and <noembed> as markup, and only "-->" ending a comment.
-    A browser applies the style sheet of each page below, which such a parser files under a title
-    or a comment."""
+    """Made up, and read the way html.parser of Python releases without the 2025 fixes reads pages:
+    <title> and <noembed> as markup, and only "-->" ending a comment. Such a parser reads no agreement
+    page at all (see the next test). With that check set aside, the checks of the tokens still refuse
+    each page below, whose style sheet a browser applies and such a parser files under a title or a
+    comment."""
     import html.parser
 
     monkeypatch.setattr(html.parser.HTMLParser, "CDATA_CONTENT_ELEMENTS", ("script", "style"))
-    monkeypatch.setattr(html.parser.HTMLParser, "RCDATA_CONTENT_ELEMENTS", ())
+    monkeypatch.setattr(html.parser.HTMLParser, "RCDATA_CONTENT_ELEMENTS", (), raising=False)
     monkeypatch.setattr(html.parser, "commentclose", re.compile(r"--\s*>"))
     page = raw("home_agreement.html").decode("utf-8")
+    with pytest.raises(SenateError, match="html.parser"):
+        parse_agreement(page)
+    monkeypatch.setattr(senate, "_html_parser_misreads", lambda: None)
     assert parse_agreement(page).sha256 == ACCEPTED_SHA256
     for extra in (
         f"<title><!--</title><style>{ADDED_STYLE}</style><!-- --></title>",
@@ -879,6 +979,95 @@ def test_markup_an_older_html_parser_reads_otherwise_is_a_change_of_layout_too(m
     ):
         with pytest.raises(AgreementChanged, match="layout"):
             parse_agreement(page.replace("</head>", extra + "</head>", 1))
+
+
+# html.parser of CPython 3.10.18, from before the 2025 fixes, as far as the tests below need it
+OLD_ATTRFIND = re.compile(
+    r'((?<=[\'"\s/])[^\s/>][^\s/=>]*)(\s*=+\s*'
+    r'(\'[^\']*\'|"[^"]*"|(?![\'"])[^>\s]*))?(?:\s|/(?!>))*'
+)
+OLD_TAGFIND = re.compile(r"([a-zA-Z][^\t\n\r\f />\x00]*)(?:\s|/(?!>))*")
+OLD_ENDTAGFIND = re.compile(r"</\s*([a-zA-Z][-.a-zA-Z0-9:_]*)\s*>")
+
+
+def _old_parse_endtag(self, i):
+    """HTMLParser.parse_endtag of CPython 3.10.18, which reads '</ a>' as the end tag of <a>."""
+    rawdata = self.rawdata
+    gtpos = rawdata.find(">", i + 1) + 1
+    if not gtpos:
+        return -1
+    match = OLD_ENDTAGFIND.match(rawdata, i)
+    if not match:
+        if self.cdata_elem is not None:
+            self.handle_data(rawdata[i:gtpos])
+            return gtpos
+        namematch = OLD_TAGFIND.match(rawdata, i + 2)
+        if not namematch:
+            return i + 3 if rawdata[i : i + 3] == "</>" else self.parse_bogus_comment(i)
+        self.handle_endtag(namematch.group(1).lower())
+        return rawdata.find(">", namematch.end()) + 1
+    elem = match.group(1).lower()
+    if self.cdata_elem is not None and elem != self.cdata_elem:
+        self.handle_data(rawdata[i:gtpos])
+        return gtpos
+    self.handle_endtag(elem)
+    self.clear_cdata_mode()
+    return gtpos
+
+
+def _parser_before_2025(monkeypatch, what: str) -> None:
+    """Make html.parser read ``what`` as releases without the 2025 fixes do, and nothing else."""
+    import html.parser
+
+    parser = html.parser.HTMLParser
+    if what == "attributes":
+        monkeypatch.setattr(html.parser, "attrfind_tolerant", OLD_ATTRFIND)
+    elif what == "end tags":
+        monkeypatch.setattr(parser, "parse_endtag", _old_parse_endtag)
+    elif what == "comments":
+        monkeypatch.setattr(html.parser, "commentclose", re.compile(r"--\s*>"))
+    elif what == "title":
+        monkeypatch.setattr(parser, "RCDATA_CONTENT_ELEMENTS", (), raising=False)
+    elif what == "xmp":
+        monkeypatch.setattr(parser, "CDATA_CONTENT_ELEMENTS", ("script", "style"))
+    else:
+        assert what == "plaintext"
+        set_cdata_mode = parser.set_cdata_mode
+
+        def without_plaintext(self, elem, **kwargs):
+            if elem != "plaintext":
+                set_cdata_mode(self, elem, **kwargs)
+
+        monkeypatch.setattr(parser, "set_cdata_mode", without_plaintext)
+
+
+TOKEN_INPUT = r'<input type="hidden" name="csrfmiddlewaretoken" value="x{64}">'
+READ_OTHERWISE_BEFORE_2025 = [
+    (TOKEN_INPUT, f'<input type=="hidden" name="csrfmiddlewaretoken" value="{EXTRA_TERMS}">'),
+    (TOKEN_INPUT, f'<input type\x0b="hidden" name="csrfmiddlewaretoken" value="{EXTRA_TERMS}">'),
+    (TOKEN_INPUT, f'<input type\xa0="hidden" name="csrfmiddlewaretoken" value="{EXTRA_TERMS}">'),
+    (r'<input type="checkbox"', '<input type=="checkbox"'),
+    (CARD_BOX_START, r"<s>x</ s>\1"),
+    (CARD_BOX_START, r'<font color="#ffffff">x</ font>\1'),
+]
+
+
+@pytest.mark.parametrize("what", ["attributes", "end tags", "comments", "title", "xmp", "plaintext"])
+def test_an_html_parser_without_the_2025_fixes_reads_no_agreement_page(monkeypatch, what: str):
+    """Made up, and read the way html.parser of Python releases without the 2025 fixes reads pages,
+    one difference at a time (requires-python allows such releases). With the first two differences
+    such a parser accepts pages whose token input a browser shows as a text box holding an added term,
+    or whose card it strikes through or shows in white, and no check of the tokens it hands on can see
+    that. So it reads no agreement page at all, the captured ones neither, and the error says why."""
+    assert senate._html_parser_misreads() is None  # the html.parser of this Python has every fix
+    _parser_before_2025(monkeypatch, what)
+    pages = [raw(name).decode("utf-8") for name in HOME_FIXTURES]
+    pages += [edited("home_agreement.html", pattern, new) for pattern, new in READ_OTHERWISE_BEFORE_2025]
+    for page in pages:
+        with pytest.raises(SenateError, match="html.parser") as caught:
+            parse_agreement(page)
+        assert not isinstance(caught.value, AgreementChanged)
+        assert f"needs Python {senate.NEEDED_PYTHON}" in str(caught.value)
 
 
 def test_markup_html_parser_and_a_browser_read_alike_is_not_a_change():
@@ -1280,6 +1469,61 @@ def test_an_agreement_page_with_a_new_layout_switches_the_feed_off(
     assert site.log == ["GET /search/home/"]  # read, not submitted
     assert on is False and "layout" in why and "`insiderdesk senate-agreement`" in why
     assert store.kv_get(senate.KV_CHANGED)["sha256"] is None
+    assert store.kv_get(senate.KV_ACCEPTED) is None and store.kv_get(senate.KV_SESSION) is None
+
+
+@pytest.mark.parametrize(
+    "new_page",
+    [
+        lambda: edited("home_agreement.html", CARD_BOX, r"<spacer hidden>\1</spacer>"),
+        lambda: edited("home_agreement.html", CARD_BOX_START, rf"<lin{KELVIN} hidden>\1"),
+        lambda: edited("home_agreement.html", CARD_BOX_START, rf"<mark hidden></mar{KELVIN}>\1"),
+        lambda: _card_box_moved(after_body=False),
+    ],
+    ids=["spacer", "Kelvin sign in <link>", "Kelvin sign in </mark>", "card before <body hidden>"],
+)
+def test_a_card_a_browser_shows_inside_another_element_is_not_accepted(
+    site: FakeSite, opted_in: Settings, store: Store, new_page
+):
+    """Made up: pages whose card a browser hides, though it keeps its words and its parents in the tree
+    read here (see test_an_element_a_browser_shows_around_the_card_is_a_change_of_layout)."""
+    site.home_page = new_page().encode()
+
+    async def scenario(client: SenateEFD, http: Http):
+        with pytest.raises(AgreementChanged, match="layout"):
+            await client.discover(SINCE)
+
+    drive(opted_in, store, scenario)
+    assert site.log == ["GET /search/home/"]  # read, not submitted
+    assert store.kv_get(senate.KV_CHANGED)["sha256"] is None
+    assert store.kv_get(senate.KV_ACCEPTED) is None and store.kv_get(senate.KV_SESSION) is None
+
+
+def test_an_html_parser_without_the_2025_fixes_keeps_the_feed_off_and_sends_nothing(
+    site: FakeSite, opted_in: Settings, store: Store, monkeypatch
+):
+    """Made up: html.parser reads attributes as releases without the 2025 fixes do. No agreement page
+    could be read, so the feed is off, says why and names the releases it needs, and sends nothing.
+    Nothing is recorded as a new text or layout, since the page did not change; reading the agreement
+    by hand (`insiderdesk senate-agreement`) gets the page and stops with the same reason."""
+    _parser_before_2025(monkeypatch, "attributes")
+
+    async def scenario(client: SenateEFD, http: Http):
+        on, why = client.enabled()
+        assert on is False and why.startswith("Senate feed is off: the html.parser of this Python")
+        assert f"needs Python {senate.NEEDED_PYTHON}" in why
+        for call in (client.discover(SINCE), client.fetch(ref_for("ptr_exchange_row.html"))):
+            with pytest.raises(SenateError, match="html.parser") as caught:
+                await call
+            assert not isinstance(caught.value, AgreementChanged)
+        assert site.log == []
+        with pytest.raises(SenateError, match="nothing was submitted") as caught:
+            await client.agreement()
+        assert f"needs Python {senate.NEEDED_PYTHON}" in str(caught.value)
+
+    drive(opted_in, store, scenario)
+    assert site.log == ["GET /search/home/"]  # read by hand, not submitted
+    assert store.kv_get(senate.KV_CHANGED) is None
     assert store.kv_get(senate.KV_ACCEPTED) is None and store.kv_get(senate.KV_SESSION) is None
 
 

@@ -35,7 +35,9 @@ import asyncio
 import hashlib
 import json
 import logging
+import platform
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -365,14 +367,119 @@ def _surroundings_difference(card: Tag) -> str | None:
     return None
 
 
+# Markup that html.parser reads as a browser does only with the fixes it got in 2025, all of them first
+# together in CPython 3.10.20, 3.11.15, 3.12.13, 3.13.10 and 3.14.1: each one, the tokens a browser reads in
+# it, and what it is. A parser without them reads attributes and end tags otherwise in a way no check of the
+# tokens it hands on can see (docs/sources/senate.md, section 2.1), so such a parser reads no agreement page.
+_PARSER_CHECKS: tuple[tuple[str, list[tuple[Any, ...]], str], ...] = (
+    (
+        '<a b=="c" d\xa0=e f\x0b=g>',
+        [("start", "a", [("b", '="c"'), ("d\xa0", "e"), ("f\x0b", "g")])],
+        "attributes written with '==' or with a no-break space or vertical tab before '='",
+    ),
+    ("<a></ a>", [("start", "a", []), ("comment", " a")], "an end tag written with a space after '</'"),
+    (
+        "<!-- a -- >b--!>c",
+        [("comment", " a -- >b"), ("data", "c")],
+        "comments holding '-- >' or ending in '--!>'",
+    ),
+    (
+        "<title><b></title>",
+        [("start", "title", []), ("data", "<b>"), ("end", "title")],
+        "markup in a <title>",
+    ),
+    ("<xmp><b></xmp>", [("start", "xmp", []), ("data", "<b>"), ("end", "xmp")], "markup in an <xmp>"),
+    (
+        "<plaintext><b></plaintext>",
+        [("start", "plaintext", []), ("data", "<b></plaintext>")],
+        "what follows a <plaintext>",
+    ),
+)
+NEEDED_PYTHON = "3.10.20, 3.11.15, 3.12.13, 3.13.10, 3.14.1 or later"
+
+
+class _TokenLog(HTMLParser):
+    """The tokens html.parser reads in a string, run as BeautifulSoup runs it; adjacent text is joined."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.tokens: list[tuple[Any, ...]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.tokens.append(("start", tag, attrs))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.tokens.append(("startend", tag, attrs))
+
+    def handle_endtag(self, tag: str) -> None:
+        self.tokens.append(("end", tag))
+
+    def handle_data(self, data: str) -> None:
+        if self.tokens and self.tokens[-1][0] == "data":
+            self.tokens[-1] = ("data", self.tokens[-1][1] + data)
+        else:
+            self.tokens.append(("data", data))
+
+    def handle_comment(self, data: str) -> None:
+        self.tokens.append(("comment", data))
+
+    def handle_decl(self, decl: str) -> None:
+        self.tokens.append(("decl", decl))
+
+    def unknown_decl(self, data: str) -> None:
+        self.tokens.append(("marked section", data))
+
+    def handle_pi(self, data: str) -> None:
+        self.tokens.append(("pi", data))
+
+    def handle_entityref(self, name: str) -> None:
+        self.tokens.append(("entityref", name))
+
+    def handle_charref(self, name: str) -> None:
+        self.tokens.append(("charref", name))
+
+
+def _html_parser_misreads() -> str | None:
+    """What the html.parser in use reads otherwise than a browser among :data:`_PARSER_CHECKS`, or None.
+
+    It is asked again on every call, never remembered: what counts is the parser that reads the page now.
+    """
+    for markup, browser_reads, what in _PARSER_CHECKS:
+        log = _TokenLog()
+        log.feed(markup)
+        log.close()
+        if log.tokens != browser_reads:
+            return what
+    return None
+
+
+def html_parser_problem() -> str | None:
+    """Why no agreement page can be read with the html.parser in use, in words for the operator, or
+    None when that parser reads every piece of :data:`_PARSER_CHECKS` as a browser does."""
+    misread = _html_parser_misreads()
+    if misread is None:
+        return None
+    return (
+        f"the html.parser of this Python ({platform.python_version()}) reads {misread} otherwise than a "
+        "browser does, as html.parser did before its fixes of 2025, so the card read here could differ "
+        f"from the card a browser shows. The Senate source needs Python {NEEDED_PYTHON}, or a build "
+        "with the same fixes (docs/sources/senate.md, section 2.1)"
+    )
+
+
+_START_TAG_NAME = re.compile(r"<([^\t\n\r\f />]*)")  # the name in a start tag, as html.parser takes it
+_END_TAG_NAME = re.compile(r"</([^\t\n\r\f />]*)")
+
+
 class _PageReader(HTMLParser):
     """The page read token by token, by the tokenizer BeautifulSoup builds its tree from.
 
     ``html.parser`` reads some markup otherwise than a browser does, and BeautifulSoup repairs
-    faulty markup by rules of its own and keeps the last value of an attribute written twice where
-    a browser keeps the first. :meth:`read` returns the first construct of the page where the tree
-    checked here and the page a browser shows can part, described for a message, or None. Both
-    captured pages hold none.
+    faulty markup by rules of its own, keeps the last value of an attribute written twice where
+    a browser keeps the first, and reads some elements as having no end tag that a browser reads as
+    ordinary ones (spacer, menuitem, command, isindex, nextid). :meth:`read` returns the first
+    construct of the page where the tree checked here and the page a browser shows can part,
+    described for a message, or None. Both captured pages hold none.
     """
 
     def __init__(self, page: str, card_at: tuple[int | None, int | None]) -> None:
@@ -381,7 +488,7 @@ class _PageReader(HTMLParser):
         self._line_starts = [0, *(found.end() for found in re.finditer("\n", page))]
         self._card_at = card_at  # (line, column) of the card's start tag, as BeautifulSoup saw it
         self._card = 0  # the depth of the card while it is open, -1 once it is closed
-        self._open: list[tuple[str, int]] = []  # the open elements: name, line of the start tag
+        self._open: list[tuple[str, int, tuple[str, ...]]] = []  # open elements: name, line, attribute names
         self._seen: dict[str, int] = {}
         self._text: list[str] = []  # the text of an open element that a browser reads as text
         self.problem: str | None = None
@@ -399,9 +506,24 @@ class _PageReader(HTMLParser):
         if self.problem is None:
             self.problem = f"line {line or self.getpos()[0]} {problem}"
 
+    def _odd_name(self, written: re.Match[str] | None, tag: str) -> bool:
+        """True, and the page refused, when a tag name is written with a character outside ASCII.
+
+        A browser changes only the letters A to Z to lower case, html.parser all of them with str.lower,
+        which also turns the Kelvin sign into k: '</mar\\u212a>' closes <mark> for it, not for a browser.
+        """
+        if written is None or written.group(1).isascii():
+            return False
+        self._found(
+            f"writes the tag name {ascii(written.group(1)[:40])}, which html.parser reads as {tag[:40]!r} "
+            "and a browser does not (it changes only the letters A to Z to lower case)"
+        )
+        return True
+
     def _start(self, tag: str, attrs: list[tuple[str, str | None]], in_card: bool) -> None:
-        names = [name for name, _ in attrs]
-        repeated = next((name for name in names if names.count(name) > 1), None)
+        self._odd_name(_START_TAG_NAME.match(self.get_starttag_text() or ""), tag)
+        counts = Counter(name for name, _ in attrs)
+        repeated = next((name for name, _ in attrs if counts[name] > 1), None)
         if repeated is not None:
             self._found(
                 f"repeats the attribute {repeated} in a <{tag}> tag (a browser keeps the first value)"
@@ -420,11 +542,36 @@ class _PageReader(HTMLParser):
         if tag in ("html", "head", "body") and self._seen[tag] > 1:
             self._found(f"opens a second <{tag}>, whose attributes a browser adds to the first one")
 
+    def _around_card(self) -> None:
+        """Check the elements open at the card's start tag as :func:`_surroundings_difference` checks parents.
+
+        An element BeautifulSoup reads as having no end tag is no parent of the card in its tree, but a
+        browser shows the card inside it. A card outside the page's <body> or <html> a browser puts into
+        that element all the same, with the attributes of the page's own tag, wherever that tag stands.
+        """
+        names, attributes = AROUND_CARD
+        for name, line, attribute_names in self._open:
+            if name not in names or not set(attribute_names) <= set(attributes):
+                shown = " ".join((name, *attribute_names))
+                self._found(
+                    f"puts the agreement card inside <{shown[:80]}>, which a browser shows around it", line
+                )
+                return
+        for name in ("html", "body"):
+            if all(open_name != name for open_name, _, _ in self._open):
+                self._found(
+                    f"puts the agreement card outside <{name}>: a browser puts it into the {name} element "
+                    f"all the same, with the attributes of the page's <{name}> tag"
+                )
+                return
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         at_card = self._card == 0 and self.getpos() == self._card_at
         self._start(tag, attrs, at_card or self._card > 0)
+        if at_card:
+            self._around_card()
         if tag not in _VOID:
-            self._open.append((tag, self.getpos()[0]))
+            self._open.append((tag, self.getpos()[0], tuple(name for name, _ in attrs)))
             self._text = []
             if at_card:
                 self._card = len(self._open)
@@ -435,6 +582,9 @@ class _PageReader(HTMLParser):
             self._found(f"writes <{tag}/>, which a browser reads as <{tag}> left open")
 
     def handle_endtag(self, tag: str) -> None:
+        line, column = self.getpos()  # the '</' of this end tag
+        if self._odd_name(_END_TAG_NAME.match(self._page, self._line_starts[line - 1] + column), tag):
+            return  # a browser ignores it, and the element stays open
         if not self._open or self._open[-1][0] != tag:
             where = f"while <{self._open[-1][0]}> is open" if self._open else "while nothing is open"
             self._found(
@@ -442,7 +592,7 @@ class _PageReader(HTMLParser):
                 "formatting into the card or move a list item to another level"
             )
             return
-        name, line = self._open.pop()
+        name, line, _ = self._open.pop()
         text = "".join(self._text)
         if name in _TEXT_ONLY and re.search(rf"</{name}[\t\n\f\r />]", text, re.I):
             self._found(f"has </{name} inside a <{name}>, where a browser ends the element", line)
@@ -563,19 +713,22 @@ def parse_agreement(html: str | bytes) -> Agreement:
     and consists of the heading ``Get Access``, two paragraphs, an ordered list (item 1 with one
     nested ordered list of four sub-items, item 2 with none) and the checkbox label.
 
-    Raises :class:`SenateError` when the page is not the agreement page or arrived incomplete, and
-    :class:`AgreementChanged` when it is but the card or its form no longer has that layout: text
-    this function would leave out of the fingerprint must never be accepted unseen. That covers
-    the heading (its words are not in the fingerprint) and the nesting of the list (the
-    fingerprint holds the items and sub-items as one flat sequence, so a sub-item moved up to the
-    outer list, which changes the numbering item 2 refers to, would keep the fingerprint). It
-    also covers markup that changes what a browser shows without changing a word: the card and
-    everything in it must have exactly the elements and attributes of :data:`AGREEMENT_MARKUP`,
-    the elements around the card must be ones :data:`AROUND_CARD` allows, the page may hold no
-    style sheet of its own, and it may hold nothing that ``html.parser`` reads otherwise than a
-    browser (:class:`_PageReader`). A text change that keeps this layout parses, with another
-    fingerprint. What the page's scripts and the style sheet files it links to do in a browser, and
-    what the page shows outside the card, cannot be seen here (``docs/SENATE_AGREEMENT.md``).
+    Raises :class:`SenateError` when the page is not the agreement page or arrived incomplete, or
+    when the ``html.parser`` in use lacks fixes of 2025 (:func:`_html_parser_misreads`, asked on
+    every call), and :class:`AgreementChanged` when the page is the agreement page but the card or
+    its form no longer has that layout: text this function would leave out of the fingerprint must
+    never be accepted unseen. That covers the heading (its words are not in the fingerprint) and
+    the nesting of the list (the fingerprint holds the items and sub-items as one flat sequence, so
+    a sub-item moved up to the outer list, which changes the numbering item 2 refers to, would keep
+    the fingerprint). It also covers markup that changes what a browser shows without changing a
+    word: the card and everything in it must have exactly the elements and attributes of
+    :data:`AGREEMENT_MARKUP`, the elements around the card (its parents in BeautifulSoup's tree and
+    the elements open at its start tag) must be ones :data:`AROUND_CARD` allows, with the page's
+    own <html> and <body> among them, the page may hold no style sheet of its own, and it may hold
+    nothing that ``html.parser`` reads otherwise than a browser (:class:`_PageReader`). A text
+    change that keeps this layout parses, with another fingerprint. What the page's scripts and the
+    style sheet files it links to do in a browser, and what the page shows outside the card, cannot
+    be seen here (``docs/SENATE_AGREEMENT.md``).
     """
     page = _decode(html)
     soup = _soup(page)
@@ -585,6 +738,9 @@ def parse_agreement(html: str | bytes) -> Agreement:
             f"this is not the eFD agreement page (title {_text(soup.title)!r}): form#agreement_form is missing"
         )
     _require_whole(page, "agreement")
+    problem = html_parser_problem()
+    if problem is not None:
+        raise SenateError(f"the agreement page was not read and nothing was submitted: {problem}")
     card = form.find_parent("div", class_="card-body")
     heading = card.find(["h1", "h2", "h3", "h4", "h5", "h6"], recursive=False) if card else None
     paragraphs = card.find_all("p", recursive=False) if card else []
@@ -1272,8 +1428,9 @@ class SenateEFD:
     def enabled(self) -> tuple[bool, str]:
         """``(True, "")`` when the feed may be polled, else ``(False, why)`` in words for the operator.
 
-        Off unless ``SENATE_EFD_ACCEPT_AGREEMENT`` is true; off while the site's agreement text is
-        not the accepted one; off for a day after the site refused a request.
+        Off unless ``SENATE_EFD_ACCEPT_AGREEMENT`` is true; off while this Python's html.parser lacks
+        the fixes of 2025 (:func:`html_parser_problem`); off while the site's agreement text is not
+        the accepted one; off for a day after the site refused a request.
         """
         blocker = self._blocker()
         return (True, "") if blocker is None else (False, str(blocker))
@@ -1286,6 +1443,9 @@ class SenateEFD:
                 "for obtaining and using its reports. Read it with `insiderdesk senate-agreement` (or in "
                 "docs/SENATE_AGREEMENT.md); if you accept it, set SENATE_EFD_ACCEPT_AGREEMENT=true."
             )
+        problem = html_parser_problem()
+        if problem is not None:  # nothing to send: no agreement page could be read
+            return SenateError(f"Senate feed is off: {problem}.")
         flag = self._changed_flag()
         if flag is not None:
             return AgreementChanged(self._changed_reason(flag))

@@ -427,6 +427,7 @@ SENATE_FIXTURES = PROJECT / "tests" / "fixtures" / "senate"
 PROMISE = "I understand the prohibitions on obtaining and use of financial disclosure reports."
 
 
+@pytest.mark.senate_parser
 def test_senate_agreement_shows_the_live_text_and_submits_nothing(env, capsys):
     page = (SENATE_FIXTURES / "home_agreement.html").read_bytes()
     with respx.mock() as router:  # any request other than the one GET below would raise
@@ -448,6 +449,7 @@ def test_senate_agreement_shows_the_live_text_and_submits_nothing(env, capsys):
     assert "csrfmiddlewaretoken" not in out and "sessionid" not in out
 
 
+@pytest.mark.senate_parser
 def test_senate_agreement_reports_a_changed_text_instead_of_accepting_it(env, monkeypatch, capsys):
     monkeypatch.setenv("SENATE_EFD_ACCEPT_AGREEMENT", "true")
     page = (SENATE_FIXTURES / "home_agreement.html").read_bytes()
@@ -471,6 +473,7 @@ def test_senate_agreement_fails_cleanly_when_the_site_does_not_answer(env, capsy
     assert code == 1 and "could not read the agreement page" in out
 
 
+@pytest.mark.senate_parser
 def test_senate_agreement_says_when_a_pause_was_lifted(env, monkeypatch, capsys):
     """After a refusal the feed pauses itself for a day; the operator's own check ends the pause."""
     from insiderdesk.http import Http
@@ -502,6 +505,7 @@ def test_senate_agreement_says_when_a_pause_was_lifted(env, monkeypatch, capsys)
     assert code == 0 and "Until this check" not in out and "on your behalf" in out
 
 
+@pytest.mark.senate_parser
 def test_senate_agreement_shows_the_new_page_when_its_layout_changed(env, monkeypatch, capsys):
     """A layout the desk does not know is never accepted, but the operator can still read the page."""
     monkeypatch.setenv("SENATE_EFD_ACCEPT_AGREEMENT", "true")

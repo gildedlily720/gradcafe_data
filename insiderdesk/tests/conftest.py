@@ -30,3 +30,18 @@ def store(settings: Settings):
     s = Store(settings.db_path)
     yield s
     s.close()
+
+
+def pytest_collection_modifyitems(config, items):
+    """On a Python whose html.parser lacks the fixes of 2025 the Senate source reads no page and its
+    feed stays off by design (README, docs/SENATE_AGREEMENT.md). The tests that read Senate pages
+    are skipped there, with that reason, instead of failing."""
+    from insiderdesk.sources.senate import html_parser_problem
+
+    problem = html_parser_problem()
+    if problem is None:
+        return
+    skip = pytest.mark.skip(reason=f"the Senate source does not run on this Python: {problem}")
+    for item in items:
+        if item.get_closest_marker("senate_parser") or item.path.name == "test_senate.py":
+            item.add_marker(skip)

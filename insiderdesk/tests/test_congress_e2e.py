@@ -843,6 +843,7 @@ def signal_sources(chain: Chain, signal: dict[str, Any]) -> tuple[GoldenReport, 
 
 
 # --- reports -----------------------------------------------------------------------------------------
+@pytest.mark.senate_parser
 def test_every_report_is_stored_once_with_the_outcome_its_golden_implies(chain: Chain) -> None:
     min_usd = chain.settings.congress_min_usd
     assert (min_usd, chain.settings.alert_max_age_hours) == (15_001.0, 48.0)
@@ -896,6 +897,7 @@ def test_every_report_is_stored_once_with_the_outcome_its_golden_implies(chain: 
     }
 
 
+@pytest.mark.senate_parser
 def test_date_only_stamps_of_both_chambers_are_written_at_midnight_in_washington(chain: Chain) -> None:
     """docs/ARCHITECTURE.md: a filing known only by its date is stamped 00:00 U.S. Eastern. The House
     source writes that already; the Senate source writes midnight UTC and the bot rewrites it."""
@@ -908,6 +910,7 @@ def test_date_only_stamps_of_both_chambers_are_written_at_midnight_in_washington
 
 
 # --- rows -----------------------------------------------------------------------------------------
+@pytest.mark.senate_parser
 def test_every_row_carries_the_reason_the_rules_give_its_golden(chain: Chain) -> None:
     min_usd = chain.settings.congress_min_usd
     rows = stored_rows(chain)
@@ -971,6 +974,7 @@ def test_the_one_self_contradicting_date_is_kept_as_written_and_named(chain: Cha
 LIVE = {"20036867", "20038015", "ptr_municipal_bonds_self_and_spouse", HELD_BACK}
 
 
+@pytest.mark.senate_parser
 def test_live_reports_and_history_are_kept_apart_from_the_first_poll_on(chain: Chain) -> None:
     assert {r.name for r in REPORTS if expected_live(r, chain.settings.alert_max_age_hours)} == LIVE
     for report in REPORTS:
@@ -1012,6 +1016,7 @@ def test_live_reports_and_history_are_kept_apart_from_the_first_poll_on(chain: C
     assert third.note == "House: nothing new; Senate: nothing new"
 
 
+@pytest.mark.senate_parser
 def test_convergence_scores_live_signals_on_merit_and_calls_history_stale(chain: Chain) -> None:
     signals = chain.second["signals"]
     by_key = {signal["key"]: signal for signal in signals}
@@ -1042,6 +1047,7 @@ def test_convergence_scores_live_signals_on_merit_and_calls_history_stale(chain:
 
 
 # --- the kept rows against the roster -----------------------------------------------------------------
+@pytest.mark.senate_parser
 def test_every_kept_row_names_the_member_role_committees_and_match_the_roster_implies(chain: Chain) -> None:
     roster = reference_roster()
     levels: Counter[str | None] = Counter()
@@ -1126,6 +1132,7 @@ def test_every_kept_row_names_the_member_role_committees_and_match_the_roster_im
     assert sorted(asked["pass 2"]) == ["DXCM", "PODD"] and "pass 3" not in asked
 
 
+@pytest.mark.senate_parser
 def test_the_lookups_left_out_are_counted_in_the_run_note(chain: Chain) -> None:
     left_out = {
         signal["subject"]
@@ -1146,6 +1153,7 @@ def test_the_lookups_left_out_are_counted_in_the_run_note(chain: Chain) -> None:
     )
 
 
+@pytest.mark.senate_parser
 def test_a_symbol_printed_in_front_of_an_asset_name_is_looked_up_and_the_row_says_why_it_was_not_taken(
     chain: Chain,
 ) -> None:
@@ -1175,6 +1183,7 @@ def test_a_symbol_printed_in_front_of_an_asset_name_is_looked_up_and_the_row_say
     }
 
 
+@pytest.mark.senate_parser
 def test_the_rows_of_an_amendment_whose_original_is_not_on_file_are_never_alerted(chain: Chain) -> None:
     """ptr_amendment_2 amends a report the look-back window does not reach (docs/sources/senate.md:
     most Senate amendments do): its rows cannot be compared with the original, so they are kept as
@@ -1214,6 +1223,7 @@ def expected_lines(signal: dict[str, Any], report: GoldenReport, golden: GoldenR
     ]
 
 
+@pytest.mark.senate_parser
 def test_the_briefs_show_only_values_from_the_source_documents(chain: Chain) -> None:
     briefs: dict[str, list[str]] = {}
     clipped: set[tuple[str, int]] = set()
@@ -1274,6 +1284,7 @@ def test_the_briefs_show_only_values_from_the_source_documents(chain: Chain) -> 
 
 
 # --- twice -------------------------------------------------------------------------------------------------
+@pytest.mark.senate_parser
 def test_a_second_process_over_the_same_answers_changes_nothing_and_asks_only_for_the_listings(
     chain: Chain,
 ) -> None:
@@ -1289,6 +1300,7 @@ def test_a_second_process_over_the_same_answers_changes_nothing_and_asks_only_fo
 
 
 # --- requests ---------------------------------------------------------------------------------------------
+@pytest.mark.senate_parser
 def test_the_requests_are_the_listings_documents_and_roster_and_carry_no_name(chain: Chain) -> None:
     sites = chain.sites
     assert sites.unexpected == []

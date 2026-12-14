@@ -905,7 +905,11 @@ class CongressRadar(Bot):
     def local_checks(self) -> list[Check]:
         """Each chamber as the desk last saw it (from the store, so a separate process sees it too),
         and the reference data. No request at all."""
-        return [*(self._chamber_check(source) for source in self._source_list()), self._reference_check()]
+        return [
+            *(self._chamber_check(source) for source in self._source_list()),
+            *self._parser_check(),
+            self._reference_check(),
+        ]
 
     async def doctor(self) -> list[Check]:
         """Each chamber as the desk last saw it, with the answer to one plain GET of its public page
@@ -918,6 +922,7 @@ class CongressRadar(Bot):
             if _is_on(source)[0]:
                 check = await self._probed(source, check)
             checks.append(check)
+        checks.extend(self._parser_check())
         checks.append(await self._roster_check())
         try:
             from ..sources.house import USE_NOTICE
@@ -927,6 +932,23 @@ class CongressRadar(Bot):
             checks.append(Check("House use notice", None, USE_NOTICE))
         checks.append(self._reference_check())
         return checks
+
+    def _parser_check(self) -> list[Check]:
+        """Once the Senate feed is asked for (``SENATE_EFD_ACCEPT_AGREEMENT``), whether this Python's
+        html.parser can read its agreement page: a release without the fixes of 2025 keeps the feed
+        off, and that is a failure to fix, not a setting."""
+        if not self.settings.senate_accept_agreement:
+            return []
+        try:
+            from ..sources.senate import html_parser_problem
+        except ImportError:
+            return []  # the Senate check already says that its module could not be loaded
+        problem = html_parser_problem()
+        if problem is None:
+            return [
+                Check("Senate parser", True, "html.parser has the fixes of 2025 the agreement check needs")
+            ]
+        return [Check("Senate parser", False, problem)]
 
     def _chamber_check(self, source: PtrSource) -> Check:
         """Off and why, or on with how its latest polls went (:func:`record_poll`): a chamber whose

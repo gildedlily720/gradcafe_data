@@ -82,6 +82,7 @@ from insiderdesk.sources.ptr import (
     PtrRow,
     ReportRef,
 )
+from insiderdesk.sources.senate import html_parser_problem
 from insiderdesk.store import SIG_KILLED, SIG_NEW, SIG_PASSED, SIG_SUPPRESSED, Store
 from insiderdesk.timeutil import iso, parse_date, parse_iso
 
@@ -3653,6 +3654,56 @@ def test_doctor_says_a_chamber_is_failing_from_how_the_desk_recorded_its_polls(
     )
 
 
+@pytest.mark.skipif(
+    html_parser_problem() is None, reason="runs only on an html.parser without the fixes of 2025"
+)
+def test_on_a_python_without_the_2025_fixes_the_senate_feed_is_off_and_doctor_says_why(
+    settings: Settings, store: Store
+) -> None:
+    """What an operator on such a Python sees, read off the real Senate client: the feed stays off,
+    sends nothing, and doctor fails its parser check with the releases the feed needs."""
+    from insiderdesk.sources import senate as senate_module
+
+    settings.senate_accept_agreement = True
+    clock = Clock()
+    http = Http(settings, store, sleep=no_sleep, retries=0)
+    bot = CongressRadar(
+        Context(settings=settings, store=store, http=http, now=clock),
+        roster_loader=FakeLoader(FakeRoster(), clock),
+        resolver=FakeResolver(),
+    )
+    with respx.mock(assert_all_called=False) as router:
+        router.route().mock(return_value=httpx.Response(404))
+        checks = {c.name: c for c in bot.local_checks()}
+        assert router.calls.call_count == 0
+    run(http.aclose())
+    assert checks["Senate PTR"].ok is None
+    assert checks["Senate PTR"].detail.startswith("off - Senate feed is off: the html.parser of this Python")
+    assert checks["Senate parser"].ok is False
+    assert f"needs Python {senate_module.NEEDED_PYTHON}" in checks["Senate parser"].detail
+
+
+@pytest.mark.senate_parser
+def test_doctor_fails_the_senate_parser_check_on_a_python_without_the_2025_fixes(
+    settings: Settings, store: Store, monkeypatch
+) -> None:
+    """The Senate feed reads its agreement page with html.parser; on a release without the 2025 fixes
+    it stays off. Once the operator has asked for the feed that is a failure to fix, not a setting."""
+    from insiderdesk.sources import senate as senate_module
+
+    d = desk(settings, store)
+    assert "Senate parser" not in {c.name for c in d.bot.local_checks()}  # the feed is not asked for
+    settings.senate_accept_agreement = True
+    parser = next(c for c in d.bot.local_checks() if c.name == "Senate parser")
+    assert parser.ok is True
+    monkeypatch.setattr(senate_module, "_html_parser_misreads", lambda: "attributes")
+    for checks in (d.bot.local_checks(), run(d.bot.doctor())):
+        parser = next(c for c in checks if c.name == "Senate parser")
+        assert parser.ok is False and "reads attributes otherwise than a browser does" in parser.detail
+        assert f"needs Python {senate_module.NEEDED_PYTHON}" in parser.detail
+
+
+@pytest.mark.senate_parser
 def test_doctor_asks_each_chamber_that_is_on_for_one_plain_page_and_never_a_form_or_a_report(
     settings: Settings, store: Store
 ) -> None:
@@ -3693,8 +3744,10 @@ def test_doctor_asks_each_chamber_that_is_on_for_one_plain_page_and_never_a_form
     assert [(c.name, c.ok) for c in offline] == [
         ("House PTR", True),
         ("Senate PTR", True),
+        ("Senate parser", True),  # the feed is asked for, and this Python's html.parser has the fixes
         ("reference data", True),
     ]
+    assert checks["Senate parser"].ok is True
 
 
 def test_doctor_says_a_chamber_is_failing_when_none_of_the_reports_it_asks_for_can_be_read(
@@ -3788,6 +3841,7 @@ def test_doctor_takes_a_missing_house_index_for_one_not_out_yet_only_in_january_
     )
 
 
+@pytest.mark.senate_parser
 def test_a_refusal_met_by_the_doctor_pauses_the_chamber_as_one_met_by_the_desk_does(
     settings: Settings, store: Store
 ) -> None:

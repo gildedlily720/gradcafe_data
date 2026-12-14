@@ -56,7 +56,10 @@ Nothing in this repository is investment advice.
 
 ## Quick start
 
-Requires Python 3.10 or newer.
+Requires Python 3.10 or newer. The Senate feed also needs a release whose `html.parser` has the
+fixes of 2025: 3.10.20, 3.11.15, 3.12.13, 3.13.10, 3.14.1 or later, or a build with the same
+fixes. On an older one that feed stays off and `insiderdesk doctor` says why
+([docs/SENATE_AGREEMENT.md](docs/SENATE_AGREEMENT.md)).
 
 ```bash
 cd insiderdesk
