@@ -228,6 +228,8 @@ def overview(
     since, label = window_since(store, window)
     funnel = store.funnel(since)
     history = store.history_counts()
+    # What the funnel leaves out of this window as history, by the funnel's own clocks.
+    window_history = store.history_counts(since) if since else history
     runs = store.bot_status(since)
     live = engine.status() if engine is not None else {}
     dated = all_time.get() if all_time is not None else all_time_stats(store)
@@ -272,6 +274,9 @@ def overview(
                 "last_run": recorded.get("last_run"),
                 "last_ok": recorded.get("last_ok"),
                 "totals": recorded.get("totals") or {},
+                # Of those totals, the history: a source bot's candidates (``signals``) that are
+                # history, or the history signals CONVERGENCE's scorings (``scanned``) scored.
+                "history": int(recorded.get("history") or 0),
             }
         )
 
@@ -299,7 +304,14 @@ def overview(
             "signals_by_kind": funnel["signals_by_kind"],
             "alerts": funnel["alerts"],
         },
-        "history": {"records": history["records"], "signals": history["signals"]},
+        "history": {"records": history["records"], "signals": history["signals"]},  # all time
+        # The window's history: older records first observed in it, and the signals made from
+        # history first recorded in it, by status. None of it is counted in the funnel.
+        "window_history": {
+            "records": window_history["records"],
+            "by_source": window_history["by_source"],
+            "signals": {"total": window_history["signals"], **window_history["signals_by_status"]},
+        },
         "sources": sources,
         "kill_reasons": _reasons(funnel["kill_reasons"]),
         "bots": bots,

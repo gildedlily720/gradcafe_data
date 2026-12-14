@@ -11,17 +11,22 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from factories import form4_filing
+from factories import congress_signal, form4_filing, house_filing
 from helpers import no_sleep, run
+from insiderdesk import store as store_module
+from insiderdesk.bots.base import Bot, Context
+from insiderdesk.bots.convergence import Convergence
 from insiderdesk.config import Settings
 from insiderdesk.engine import Engine
 from insiderdesk.http import Http
-from insiderdesk.models import KILLED, SRC_HOUSE, Filing, RunStats
+from insiderdesk.models import BOT_CONGRESS, BOT_CONVERGENCE, KILLED, SRC_HOUSE, Filing, RunStats
+from insiderdesk.timeutil import iso, utcnow
 from insiderdesk.web import app as web
 from insiderdesk.web import create_app
 from seeding import seed
@@ -76,6 +81,106 @@ def test_older_records_are_shown_as_history_and_stay_out_of_the_funnel(client, s
     assert by_key["form4"]["history"] == 1 and by_key["house_ptr"]["history"] == 0
     flagged = [i for i in client.get("/api/tape").json()["items"] if i["is_backfill"]]
     assert [i["id"] for i in flagged] == [f"f{store.find_filing(old.source, old.ext_id)['id']}"]
+
+
+def test_history_alone_reads_the_same_on_the_bot_cards_and_in_the_funnel(settings, store, monkeypatch):
+    """Right after the desk opens, CONGRESS RADAR's first poll may find only older reports: it stores
+    them as history and makes a candidate of each kept row, which CONVERGENCE scores only for the
+    record. The funnel counts none of it, so the overview says, for the chosen window, how much
+    history the funnel left out and how many of each bot's candidates are history."""
+    clock = {"now": utcnow()}
+    monkeypatch.setattr(store_module, "_now", lambda: iso(clock["now"]))  # the store stamps on this clock
+
+    def report(doc_id: str, ticker: str, *, history: bool) -> Filing:
+        published = "2026-10-01T00:00:00Z" if history else iso(clock["now"])
+        filing = house_filing(doc_id=doc_id, ticker=ticker, published_at=published)
+        filing.is_backfill = history
+        store.save_filing(filing)
+        return filing
+
+    def candidate(filing: Filing, ticker: str) -> None:
+        signal = congress_signal(doc_id=filing.ext_id, ticker=ticker, published_at=filing.published_at)
+        signal.is_backfill = filing.is_backfill
+        store.upsert_signal(signal)
+
+    def first_poll() -> RunStats:  # three older reports, two of them with a kept row
+        for doc_id in ("20038001", "20038002", "20038003"):
+            older = report(doc_id, "ACME", history=True)
+            if doc_id != "20038003":
+                candidate(older, "ACME")
+        return RunStats(signals=2)  # every new candidate, history too, as the source bots count them
+
+    def second_poll() -> RunStats:  # a new report, on another company
+        candidate(report("20039001", "BETA", history=False), "BETA")
+        return RunStats(scanned=1, kept=1, signals=1)
+
+    def broken_poll() -> RunStats:  # an older report stored before the listing broke off
+        candidate(report("20038004", "ACME", history=True), "ACME")
+        raise RuntimeError("the listing broke off")
+
+    polls = [first_poll, second_poll, broken_poll]
+
+    class Radar(Bot):
+        name = BOT_CONGRESS
+
+        async def run_once(self) -> RunStats:
+            return polls.pop(0)()
+
+    def now():
+        return clock["now"]
+
+    http = Http(settings, store, sleep=no_sleep)
+    ctx = Context(settings=settings, store=store, http=http, now=now)
+    bots = {bot.name: bot for bot in (Radar(ctx), Convergence(ctx))}
+    engine = Engine(settings, store=store, http=http, bots=bots, now=now)
+
+    def cycle() -> tuple[dict, dict, dict]:
+        run(engine.run_cycle())
+        clock["now"] += timedelta(minutes=5)
+        data = web.overview(store, settings, engine, "session")
+        cards = {b["name"]: b for b in data["bots"]}
+        return data, cards[BOT_CONGRESS], cards[BOT_CONVERGENCE]
+
+    data, radar, scorer = cycle()
+    assert data["funnel"]["scanned"] == 0 and data["funnel"]["signals"]["total"] == 0
+    assert data["window_history"] == {
+        "records": 3,
+        "by_source": {"form4": 0, "house_ptr": 3, "senate_ptr": 0, "polymarket": 0},
+        "signals": {"total": 2, "new": 0, "killed": 2, "passed": 0, "briefed": 0, "suppressed": 0},
+    }
+    assert data["history"] == {"records": 3, "signals": 2}  # all time, as before
+    assert (radar["totals"]["signals"], radar["history"]) == (2, 2)  # "2 candidates, 2 of them from history"
+    assert (scorer["totals"]["scanned"], scorer["totals"]["killed"], scorer["history"]) == (2, 2, 2)
+    reasons = {s["kill_reason"] for s in store.query("SELECT kill_reason FROM signals")}
+    assert reasons == {"stale_at_first_sight"}  # scored only for the record
+
+    second = iso(clock["now"])
+    data, radar, scorer = cycle()
+    assert data["funnel"]["signals"]["total"] == 1 and data["window_history"]["signals"]["total"] == 2
+    assert (radar["totals"]["signals"], radar["history"]) == (3, 2)
+    assert (scorer["totals"]["scanned"], scorer["history"]) == (3, 2)
+
+    # A run that fails counts no candidates, so nothing it stored is called its history; the funnel
+    # leaves that out as history all the same, and CONVERGENCE scores it, only for the record.
+    data, radar, scorer = cycle()
+    assert radar["totals"]["failed"] == 1 and (radar["totals"]["signals"], radar["history"]) == (3, 2)
+    assert (data["window_history"]["records"], data["window_history"]["signals"]["total"]) == (4, 3)
+    assert (scorer["totals"]["scanned"], scorer["history"]) == (4, 3)
+
+    everything = web.overview(store, settings, engine, "all")
+    assert everything["funnel"]["signals"]["total"] == 1  # the new report's candidate alone
+    assert everything["window_history"]["records"] == everything["history"]["records"] == 4
+    assert everything["window_history"]["signals"]["total"] == everything["history"]["signals"] == 3
+
+    # A window that opens with the second poll holds the broken poll's history alone ...
+    assert (store.history_counts(second)["records"], store.history_counts(second)["signals"]) == (1, 1)
+    runs = store.bot_status(second)
+    assert (runs[BOT_CONGRESS]["totals"]["signals"], runs[BOT_CONGRESS]["history"]) == (1, 0)
+    assert (runs[BOT_CONVERGENCE]["totals"]["scanned"], runs[BOT_CONVERGENCE]["history"]) == (2, 1)
+    later = iso(clock["now"])  # ... and one that opens after all of it counts none of it
+    assert store.history_counts(later)["records"] == store.history_counts(later)["signals"] == 0
+    assert all(status["history"] == 0 for status in store.bot_status(later).values())
+    run(http.aclose())
 
 
 def test_tape_merges_filings_and_fills_newest_first(client):

@@ -27,7 +27,8 @@ Two things are adjusted so that the result is repeatable and reads as one desk:
   last 30 hours. The moves keep the order of events: a filing is never observed before it was
   published, a signal is never scored before it was emitted, an alert never precedes its signal
   and a paper position never precedes its alert. Records carry the start time of the bot run that
-  found them, so the funnel and the per-bot run totals agree for every window.
+  found them, so the funnel, with the history it leaves out, and the per-bot run totals agree for
+  every window.
 * **The settings that shape the sample are reset to the packaged defaults on the ``settings``
   object passed in** (thresholds, windows, cadences, rubric, alert age limit, price source, paper
   stake and holding period), and the Discord webhook is cleared. A terminal served from the same
@@ -1363,7 +1364,7 @@ class Desk:
                 signal_id, created = self.store.upsert_signal(signal)
                 if created:
                     self._signal_stamps.append((stamp, stamp, signal_id))
-                    stats.signals += not signal.is_backfill
+                    stats.signals += 1  # every new signal, history too, as the source bots count them
                 else:  # the same cluster again, recomputed: its facts are refreshed and it is re-scored
                     self._refresh_stamps.append((stamp, signal_id))
                 self._flag_neighbours(signal, signal_id)

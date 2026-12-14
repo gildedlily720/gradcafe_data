@@ -1,6 +1,7 @@
 // 02 The five bots: state (running, idle with the next run, off with the API's reason in full,
 // failing with the last error), the last run and its note, a few settings in words, the rest
-// under Settings, and totals for the chosen window.
+// under Settings, and totals for the chosen window, with how much of them is history: the funnel
+// leaves history out, so a card that counts it says so.
 
 import { byId, fill, h, reconcile, setAttr, setText } from "../dom.js";
 import { DASH, ago, duration, etParts, etStamp, every, figure, humanize, int, interval, isNum, isText, nextRun, parseTs, price, usd } from "../format.js";
@@ -234,8 +235,15 @@ function update(li, bot, overview, ctx) {
     if (isNum(totals.failed) && totals.failed > 0) {
       parts.push(h("span", { class: "tot is-attn" }, h("b", null, int(totals.failed)), " failed"));
     }
+    // Of a source bot's candidates, those made from older records (history); of CONVERGENCE's
+    // scorings, the history candidates, which it scores only for the record.
+    const history = isNum(bot.history) && bot.history > 0 ? bot.history : 0;
     for (const [key, label] of TOTALS[kind]) {
-      parts.push(h("span", { class: "tot" }, h("b", null, int(totals[key])), ` ${label}`));
+      const ofThem = history && kind === "source" && key === "signals" ? [", ", h("b", null, int(history)), " of them from history"] : [];
+      parts.push(h("span", { class: "tot" }, h("b", null, int(totals[key])), ` ${label}`, ...ofThem));
+      if (history && kind === "convergence" && key === "scanned") {
+        parts.push(h("span", { class: "tot" }, h("b", null, int(history)), " from history, scored only for the record"));
+      }
     }
     // A real separator, read and copied with the numbers so they never run together.
     const joined = parts.flatMap((part, i) => (i ? [h("span", { class: "tot-sep" }, " · "), part] : [part]));

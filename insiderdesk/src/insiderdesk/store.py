@@ -32,6 +32,8 @@ from pathlib import Path
 from typing import Any
 
 from .models import (
+    BOT_BRIEF,
+    BOT_CONVERGENCE,
     ERROR,
     KEPT,
     KILLED,
@@ -1535,11 +1537,21 @@ class Store:
         )
 
     def bot_status(self, since: str | None = None) -> dict[str, dict[str, Any]]:
-        """Per bot: the latest run, the latest successful run, and totals since ``since``.
+        """Per bot: the latest run, the latest successful run, totals since ``since``, and ``history``:
+        how much of those totals was history (``is_backfill``), which the funnel leaves out.
+
+        Both are read off the signals, and never exceed the totals they qualify. For a source bot,
+        ``history`` is how many of its new signals (``totals["signals"]``) are history: those each
+        successful run stored between its start and its end, at most the run's own count (a failed
+        run records no counts, so what it stored before failing is left out here too). For
+        CONVERGENCE, how many history signals its scorings (``totals["scanned"]``) scored, each
+        counted once: those last scored from the start of its first successful run that scored any
+        to the end of its last. BRIEF never handles history.
 
         The bots and their latest runs are index lookups, and a window's totals read only that
         window's runs, so the cost does not grow with the months of runs kept (all-time totals still
-        read every run)."""
+        read every run). The signals are read through the indexes on when they were recorded and
+        scored, for the runs that stored or scored some."""
         out: dict[str, dict[str, Any]] = {}
         bots = self.query(  # each distinct bot by one index step, not a scan of every run
             "WITH RECURSIVE b(bot) AS (SELECT MIN(bot) FROM bot_runs UNION ALL "
@@ -1555,22 +1567,61 @@ class Store:
                     "SELECT * FROM bot_runs WHERE bot = ? AND ok = 1 ORDER BY id DESC LIMIT 1", (bot,)
                 ),
                 "totals": {},
+                "history": 0,
             }
-        where, params = "finished_at IS NOT NULL", []
+        where, params = "r.finished_at IS NOT NULL", [BOT_CONVERGENCE, BOT_BRIEF]
         if since:
-            where += " AND started_at >= ?"
+            where += " AND r.started_at >= ?"
             params.append(since)
         for row in self.query(
-            "SELECT bot, COUNT(*) AS runs, SUM(ok = 0) AS failed, SUM(scanned) AS scanned, SUM(kept) AS kept, "
-            "SUM(killed) AS killed, SUM(unparsed) AS unparsed, SUM(errors) AS errors, SUM(signals) AS signals, "
-            # "+bot": grouping by the bare column would walk bot_runs_bot through every run kept
+            "SELECT r.bot AS bot, COUNT(*) AS runs, SUM(r.ok = 0) AS failed, SUM(r.scanned) AS scanned, "
+            "SUM(r.kept) AS kept, SUM(r.killed) AS killed, SUM(r.unparsed) AS unparsed, SUM(r.errors) AS errors, "
+            "SUM(r.signals) AS signals, SUM(r.requests) AS requests, "
+            # A source bot's history: what each successful run stored of its own (the signals index
+            # is read once for each run that stored a signal, never for the others).
+            "SUM(CASE WHEN r.signals > 0 AND r.ok = 1 AND r.bot NOT IN (?, ?) THEN MIN(r.signals, "
+            "(SELECT COUNT(*) FROM signals s WHERE s.is_backfill = 1 "
+            "AND s.created_at BETWEEN r.started_at AND r.finished_at AND s.bot = r.bot)) ELSE 0 END) AS history "
+            # "+r.bot": grouping by the bare column would walk bot_runs_bot through every run kept
             # instead of reading the window's runs through bot_runs_started.
-            f"SUM(requests) AS requests FROM bot_runs WHERE {where} GROUP BY +bot",
+            f"FROM bot_runs r WHERE {where} GROUP BY +r.bot",
             params,
         ):
             bot = row.pop("bot")
-            out.setdefault(bot, {"last_run": None, "last_ok": None, "totals": {}})["totals"] = row
+            history = int(row.pop("history") or 0)
+            entry = out.setdefault(bot, {"last_run": None, "last_ok": None, "totals": {}, "history": 0})
+            entry["totals"] = row
+            if bot == BOT_CONVERGENCE:
+                scored = int(row["scanned"] or 0)
+                history = min(scored, self._history_scored(since)) if scored else 0
+            entry["history"] = history
         return out
+
+    def _history_scored(self, since: str | None) -> int:
+        """History signals last scored by CONVERGENCE's successful runs since ``since``: from the start
+        of the first run that scored any to the end of the last.
+
+        The two runs are found by walking the runs from each end of the window, which stops at the
+        first one that fits. The signals are read through signals_changed: an index on an expression
+        is used for bounds given as values (a correlated subquery's bounds leave it walked end to
+        end), and the "+" keeps the planner off the index that leads with is_backfill, which would
+        read every history signal ever stored."""
+        scoring = (
+            "SELECT {col} FROM bot_runs WHERE started_at >= ? AND +bot = ? AND ok = 1 AND scanned > 0 "
+            "AND finished_at IS NOT NULL ORDER BY started_at {order} LIMIT 1"
+        )
+        first = self.scalar(scoring.format(col="started_at", order="ASC"), (since or "", BOT_CONVERGENCE))
+        last = self.scalar(scoring.format(col="finished_at", order="DESC"), (since or "", BOT_CONVERGENCE))
+        if first is None or last is None:
+            return 0
+        return int(
+            self.scalar(
+                "SELECT COUNT(*) FROM signals WHERE COALESCE(scored_at, updated_at) BETWEEN ? AND ? "
+                "AND scored_at BETWEEN ? AND ? AND +is_backfill = 1",
+                (first, last, first, last),
+            )
+            or 0
+        )
 
     # -- reference data --------------------------------------------------------------------------
     def get_entity(self, ticker: str) -> dict[str, Any] | None:
@@ -1781,25 +1832,43 @@ class Store:
             "alerts": {"total": sum(alerts.values()), **alerts},
         }
 
-    def history_counts(self) -> dict[str, Any]:
+    def history_counts(self, since: str | None = None) -> dict[str, Any]:
         """Older records loaded as context (``is_backfill``): stored and shown, but never counted
-        in the funnel and never alerted."""
+        in the funnel and never alerted. CONVERGENCE scores their signals only for the record: a
+        scored one is killed as stale at first sight.
+
+        ``since`` counts only what was stored since then, by the clocks :meth:`funnel` uses for
+        the records and signals it counts: a record from when this installation first observed it,
+        a signal from when it was first recorded. ``signals_by_status`` splits ``signals`` by
+        status, every status present."""
+        observed, created, params = ["is_backfill = 1"], ["is_backfill = 1"], []
+        if since:
+            observed.append("observed_at >= ?")
+            created.append("created_at >= ?")
+            params.append(since)
+        records, signals = " AND ".join(observed), " AND ".join(created)
         by_source = {s: 0 for s in SOURCES}
         for row in self.conn.execute(
-            "SELECT source, COUNT(*) AS n FROM filings WHERE is_backfill = 1 GROUP BY source"
+            f"SELECT source, COUNT(*) AS n FROM filings WHERE {records} GROUP BY source", params
         ):
             by_source[row["source"]] = by_source.get(row["source"], 0) + row["n"]
         by_source[SRC_POLYMARKET] += int(
-            self.scalar("SELECT COUNT(*) FROM whale_trades WHERE is_backfill = 1") or 0
+            self.scalar(f"SELECT COUNT(*) FROM whale_trades WHERE {records}", params) or 0
         )
         for row in self.conn.execute(
-            "SELECT source, COUNT(*) AS n FROM unreadable_rows WHERE is_backfill = 1 GROUP BY source"
+            f"SELECT source, COUNT(*) AS n FROM unreadable_rows WHERE {records} GROUP BY source", params
         ):
             by_source[row["source"]] = by_source.get(row["source"], 0) + row["n"]
+        statuses = {status: 0 for status in SIGNAL_STATUSES}
+        for row in self.conn.execute(
+            f"SELECT status, COUNT(*) AS n FROM signals WHERE {signals} GROUP BY status", params
+        ):
+            statuses[row["status"]] = statuses.get(row["status"], 0) + row["n"]
         return {
             "records": sum(by_source.values()),
             "by_source": by_source,
-            "signals": int(self.scalar("SELECT COUNT(*) FROM signals WHERE is_backfill = 1") or 0),
+            "signals": sum(statuses.values()),
+            "signals_by_status": statuses,
         }
 
     def lag_stats(

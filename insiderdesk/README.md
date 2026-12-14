@@ -107,7 +107,9 @@ back to `FORM4_CLUSTER_DAYS` plus five days (19 by default); the run note names 
 
 On first start each bot loads recent history as **context** (so clusters can be recognised) and
 marks it as such: history is shown in the tape but is never counted in the funnel and never
-alerted. What makes a record history is its age, not the moment the desk opened: a Form 4 or a
+alerted. On the terminal the funnel says how much history the chosen window holds and leaves out,
+and each bot card how many of its candidates were history (CONVERGENCE scores those only for the
+record). What makes a record history is its age, not the moment the desk opened: a Form 4 or a
 congressional report published within `ALERT_MAX_AGE_HOURS` (48 hours; 72 for one stamped with a
 date only) before the desk first reads it is news (a 4/A counts from the original it amends, so the
 amendment of an older filing is history), so the first start can already brief recent filings. For

@@ -179,10 +179,14 @@ def contradicted_fills(store: Store, since: str | None) -> tuple[int, int]:
 def funnel_matches_runs(store: Store, since: str | None) -> None:
     """The funnel (counted from stored records) equals the totals the bot runs recorded, once the
     fills of a contradicted cluster are moved back to where the runs counted them. Unreadable feed
-    rows are scanned and unparsed in both."""
+    rows are scanned and unparsed in both. A source bot counts every signal it emits, history too,
+    and says how many were history: the funnel's candidates and the window's history add up to its
+    candidates, and CONVERGENCE's history is every history signal it scored in the window."""
     funnel = store.funnel(since)
     runs = store.bot_status(since)
+    history = store.history_counts(since)
     moved, clusters = contradicted_fills(store, since)
+    window = " AND created_at >= ?" if since else ""
     for bot in (BOT_FORM4, BOT_CONGRESS, BOT_WHALES):
         sources = [s for s in SOURCES if SOURCE_BOT[s] == bot]
         totals = runs.get(bot, {}).get("totals") or {}
@@ -191,9 +195,14 @@ def funnel_matches_runs(store: Store, since: str | None) -> None:
             if bot == BOT_WHALES:
                 stored += {"kept": moved, "error": clusters - moved}.get(counted, 0)
             assert stored == int(totals.get(recorded) or 0), (since, bot, counted)
+        made = column(store, f"SELECT COUNT(*) FROM signals WHERE is_backfill = 1 AND bot = ?{window}",
+                      bot, *([since] if since else []))[0]  # fmt: skip
+        assert runs.get(bot, {}).get("history", 0) == made, (since, bot)
     emitted = sum(int((runs.get(bot, {}).get("totals") or {}).get("signals") or 0)
                   for bot in (BOT_FORM4, BOT_CONGRESS, BOT_WHALES))  # fmt: skip
-    assert funnel["signals"]["total"] == emitted, since
+    assert funnel["signals"]["total"] + history["signals"] == emitted, since
+    scored = "SELECT COUNT(*) FROM signals WHERE is_backfill = 1 AND scored_at >= ?"
+    assert runs[BOT_CONVERGENCE]["history"] == column(store, scored, since or "")[0], since
 
 
 def check_story_order(store: Store, now: datetime) -> None:

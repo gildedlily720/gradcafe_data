@@ -2,10 +2,11 @@
 // threshold -> briefs written (and what became of them), for the chosen window, every number as
 // /api/overview gives it. The one count the overview lacks, candidates that could not be scored or
 // briefed (score_error), is
-// taken from the signals list, with the same window rule.
+// taken from the signals list, with the same window rule. History (older records kept as context,
+// and the candidates made from it) is left out of every count and said apart, for the same window.
 
 import { byId, fill, h, jumpLink, reconcile, setText } from "../dom.js";
-import { etStamp, figure, int, isNum, pct, share } from "../format.js";
+import { etStamp, figure, int, isNum, pct, plural, share } from "../format.js";
 import { inWindow } from "./signals.js";
 
 export const SOURCE_NAMES = {
@@ -30,14 +31,20 @@ function scoreErrors(list, since) {
   return { n: errors.length, partial: list.items.length >= SIGNALS_LIMIT };
 }
 
-/** The numbers the funnel shows: /api/overview, plus the score_error count. */
+/** The numbers the funnel shows: /api/overview, plus the score_error count. The history of the
+ * window is counted apart: its records and candidates are in no other figure. */
 export function stages(overview, signalList, since) {
   const f = overview.funnel || {};
   const sig = f.signals || {};
   const alerts = f.alerts || {};
+  const hist = overview.window_history || {};
+  const histSig = hist.signals || {};
   const errors = scoreErrors(signalList, since);
   const unscorable = errors ? errors.n : 0;
   return {
+    historyRecords: n(hist.records),
+    historyCandidates: n(histSig.total),
+    historyNotScored: n(histSig.new),
     scanned: n(f.scanned),
     killed: n(f.killed),
     noisePct: f.noise_killed_pct,
@@ -86,7 +93,7 @@ export function render(overview, ctx) {
   if (s.unscorable) scoredNotes.push(`${s.unscorablePartial ? "at least " : ""}${int(s.unscorable)} could not be scored or briefed`);
   setText(
     byId("st-scored-sub"),
-    s.candidates ? [`of ${int(s.candidates)} candidates`, ...scoredNotes].join(", ") : "no candidates yet",
+    s.candidates ? [`of ${int(s.candidates)} candidates`, ...scoredNotes].join(", ") : noCandidates(s),
   );
   setText(byId("st-passed"), int(s.passed));
   const passedNotes = [
@@ -109,13 +116,15 @@ export function render(overview, ctx) {
   setText(byId("st-briefs-sub"), s.briefs ? [`${int(s.delivered)} delivered`, ...unsent].join(", ") : "none sent");
   byId("stages").classList.toggle("is-empty", s.scanned === 0);
 
-  segmented("records", s.scanned, [
+  segmented("records", s.scanned, "Nothing scanned yet", [
     { key: "killed", label: "Killed as noise", n: s.killed, tone: "killed" },
     { key: "kept", label: "Kept", n: s.kept, tone: "kept" },
     { key: "unparsed", label: "Unreadable", n: s.unparsed, tone: "attn" },
     { key: "errors", label: "Errors", n: s.errors, tone: "attn-alt" },
   ]);
-  segmented("cands", s.candidates, [
+  // An empty candidates bar beside a bot card that counts candidates says where they went.
+  const noCands = s.historyCandidates > 0 ? `No candidates yet; ${int(s.historyCandidates)} from history left out` : "No candidates yet";
+  segmented("cands", s.candidates, noCands, [
     { key: "killed", label: "Killed", n: s.candidatesKilled, tone: "killed" },
     { key: "unscorable", label: "Could not be scored or briefed", n: s.unscorable, tone: "attn-alt" },
     { key: "suppressed", label: "Held back as a repeat", n: s.heldBack, tone: "killed-dim" },
@@ -126,27 +135,46 @@ export function render(overview, ctx) {
   setText(byId("flow-records-total"), `${int(s.scanned)} scanned`);
   setText(byId("flow-cands-total"), `${int(s.candidates)} in this window`);
 
-  renderSources(overview.sources || []);
-  const hist = overview.history || {};
-  const records = n(hist.records);
-  const histSignals = n(hist.signals);
-  setText(
-    byId("history-note"),
-    records || histSignals
-      ? `History: ${int(records)} older records and ${int(histSignals)} signals were loaded as context. ` +
-          "They feed cluster and overlap evidence, but they are not counted above and are never briefed."
-      : "History: no older records were loaded as context.",
+  renderSources(overview.sources || [], (overview.window_history || {}).by_source || {});
+  setText(byId("history-note"), historyNote(s));
+}
+
+/** The Scored stage with no candidate in the window: none yet, or only history, which no count
+ * here includes and CONVERGENCE scores only for the record. */
+function noCandidates(s) {
+  if (!(s.historyCandidates > 0)) return "no candidates yet";
+  const pending = s.historyNotScored > 0 ? ` (${int(s.historyNotScored)} not yet)` : "";
+  return `no candidates yet; ${int(s.historyCandidates)} from history, scored only for the record${pending}`;
+}
+
+/** What the window loaded as history: older records, and the candidates made from them. */
+function historyNote(s) {
+  const records = Math.max(s.historyRecords, 0);
+  const cands = Math.max(s.historyCandidates, 0);
+  if (!records && !cands) return "History: no older records were loaded as context in this window.";
+  const loaded = [
+    records ? plural(records, "older record", "older records") : "",
+    cands ? `${plural(cands, "candidate", "candidates")} from history` : "",
+  ].filter(Boolean);
+  const one = records + cands === 1;
+  const pending = s.historyNotScored > 0 ? ` (${int(s.historyNotScored)} not yet)` : "";
+  return (
+    `History: ${loaded.join(" and ")} ${one ? "was" : "were"} loaded as context in this window. ` +
+    `${one ? "It feeds" : "They feed"} cluster and overlap evidence, but ${one ? "it is" : "they are"} not counted above ` +
+    `and ${one ? "is" : "are"} never briefed` +
+    (cands ? `: CONVERGENCE scores ${cands === 1 ? "that candidate" : "those candidates"} only for the record${pending}.` : ".")
   );
 }
 
-/** A tall segmented bar (one whole split into its parts) plus its legend, the bar's text twin. */
-function segmented(name, total, parts) {
+/** A tall segmented bar (one whole split into its parts) plus its legend, the bar's text twin.
+ * `empty` is what the bar says when its whole is nought. */
+function segmented(name, total, empty, parts) {
   const bar = byId(`seg-${name}`);
   const legend = byId(`legend-${name}`);
   const shown = parts.filter((p) => p.n > 0);
   bar.classList.toggle("is-empty", total === 0);
   if (total === 0) {
-    fill(bar, h("span", { class: "seg-empty" }, name === "records" ? "Nothing scanned yet" : "No candidates yet"));
+    fill(bar, h("span", { class: "seg-empty" }, empty));
   } else {
     const width = bar.clientWidth || 600;
     fill(
@@ -179,7 +207,9 @@ function segmented(name, total, parts) {
   );
 }
 
-function renderSources(sources) {
+/** One row per source. `history` is each source's older records first observed in the window,
+ * which the row's counts leave out. */
+function renderSources(sources, history) {
   const body = byId("src-body");
   reconcile(
     body,
@@ -201,14 +231,14 @@ function renderSources(sources) {
         ),
         h("td", { class: "c-reasons", "data-label": "Top kill reasons" }),
       );
-      updateSource(tr, src);
+      updateSource(tr, src, history);
       return tr;
     },
-    updateSource,
+    (tr, src) => updateSource(tr, src, history),
   );
 }
 
-function updateSource(tr, src) {
+function updateSource(tr, src, history) {
   const name = SOURCE_NAMES[src.key] || src.label || src.key;
   setText(tr.querySelector(".src-label"), name);
   const cells = tr.querySelectorAll("td");
@@ -235,8 +265,8 @@ function updateSource(tr, src) {
         )
       : h("span", { class: "muted" }, n(src.scanned) ? "nothing killed" : "—"),
   );
-  const hist = n(src.history);
-  setText(tr.querySelector(".src-hist"), hist ? `+${int(hist)} history ${SOURCE_UNITS[src.key] || "records"}` : "");
+  const hist = n(history[src.key]);
+  setText(tr.querySelector(".src-hist"), hist > 0 ? `+${int(hist)} history ${SOURCE_UNITS[src.key] || "records"}` : "");
   const mix = tr.querySelector(".mix");
   const total = n(src.scanned);
   fill(

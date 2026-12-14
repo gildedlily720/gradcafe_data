@@ -352,12 +352,15 @@ const pct = (v) => (isNum(v) ? `${nf1.format(v)}%` : "—");
  * the records stages from /api/overview; a candidate is a non-history signal first seen in the
  * window; scored means not `new` and not killed as `score_error`; passed means it cleared the
  * threshold (`passed`, `briefed`, or `suppressed` as a repeat); a brief is an alert written in the
- * window. Throws when the overview's own counts disagree with those records.
+ * window. History (signals made from older records) is counted apart, by the same window rule, and
+ * each bot card says how many of its candidates are history. Throws when the overview's own counts
+ * disagree with those records.
  */
 async function expectedDesk(windowKey) {
-  const [overview, signalList, alertList, tapeList] = await Promise.all([
+  const [overview, signalList, historyList, alertList, tapeList] = await Promise.all([
     api(`/api/overview?window=${encodeURIComponent(windowKey)}`),
     api(`/api/signals?limit=${SIGNALS_LIMIT}`),
+    api(`/api/signals?limit=${SIGNALS_LIMIT}&backfill=true`),
     api(`/api/alerts?limit=${ALERTS_LIMIT}`),
     api(`/api/tape?limit=${TAPE_LIMIT}`),
   ]);
@@ -370,6 +373,7 @@ async function expectedDesk(windowKey) {
   const inWindow = (ts) => since === null || (typeof ts === "string" && Date.parse(ts) >= since);
   const signals = allSignals.filter((s) => s.is_backfill !== true && inWindow(s.created_at));
   const withStatus = (...names) => signals.filter((s) => names.includes(s.status)).length;
+  const history = (historyList.items || []).filter((s) => s.is_backfill === true && inWindow(s.created_at));
   const unscorable = signals.filter((s) => s.status === "killed" && s.kill_reason === "score_error").length;
   const briefs = allAlerts.filter((a) => inWindow(a.created_at));
   const delivered = briefs.filter((a) => typeof a.delivered_at === "string" && a.delivered_at !== "").length;
@@ -382,6 +386,13 @@ async function expectedDesk(windowKey) {
   for (const status of ["new", "killed", "passed", "briefed", "suppressed"]) {
     if (n(sig[status]) !== withStatus(status)) disagree.push(`${status}: overview ${n(sig[status])}, records ${withStatus(status)}`);
   }
+  const windowHistory = overview.window_history || {};
+  const historySig = windowHistory.signals || {};
+  for (const status of ["new", "killed", "passed", "briefed", "suppressed"]) {
+    const records = history.filter((s) => s.status === status).length;
+    if (n(historySig[status]) !== records) disagree.push(`history ${status}: overview ${n(historySig[status])}, records ${records}`);
+  }
+  if (n(historySig.total) !== history.length) disagree.push(`history: overview ${n(historySig.total)}, records ${history.length}`);
   if (allAlerts.length < ALERTS_LIMIT && n((f.alerts || {}).total) !== briefs.length) {
     disagree.push(`briefs: overview ${n((f.alerts || {}).total)}, records ${briefs.length}`);
   }
@@ -413,7 +424,39 @@ async function expectedDesk(windowKey) {
     want[`${src.key} row`] = [...cells, pct(src.noise_killed_pct)].join(" ");
     want[`${src.key} more`] = moreReasons(src);
   }
+  want["history note"] = historyNote(n(windowHistory.records), history.length, history.filter((s) => s.status === "new").length);
+  for (const bot of overview.bots || []) want[`${bot.name} history`] = historyOnCard(bot);
   return want;
+}
+
+/** The funnel's note on what the window loaded as history, none of which it counts. */
+function historyNote(records, candidates, notScored) {
+  if (!records && !candidates) return "History: no older records were loaded as context in this window.";
+  const loaded = [
+    records ? `${count(records)} older ${records === 1 ? "record" : "records"}` : "",
+    candidates ? `${count(candidates)} ${candidates === 1 ? "candidate" : "candidates"} from history` : "",
+  ].filter(Boolean);
+  const one = records + candidates === 1;
+  const scored = candidates
+    ? `: CONVERGENCE scores ${candidates === 1 ? "that candidate" : "those candidates"} only for the record` +
+      `${notScored ? ` (${count(notScored)} not yet)` : ""}.`
+    : ".";
+  return (
+    `History: ${loaded.join(" and ")} ${one ? "was" : "were"} loaded as context in this window. ` +
+    `${one ? "It feeds" : "They feed"} cluster and overlap evidence, but ${one ? "it is" : "they are"} not counted above ` +
+    `and ${one ? "is" : "are"} never briefed${scored}`
+  );
+}
+
+/** What a bot card says of history: how many of a source bot's candidates were made from older
+ * records, or how many history candidates CONVERGENCE scored. Nothing for a bot with no run in the
+ * window, for BRIEF, or when there was none. */
+function historyOnCard(bot) {
+  const totals = bot.totals || {};
+  const history = n(bot.history);
+  if (!(n(totals.runs) > 0) || history <= 0 || bot.name === "brief") return "";
+  if (bot.name === "convergence") return `${count(history)} from history, scored only for the record`;
+  return `${count(totals.signals)} candidates, ${count(history)} of them from history`;
 }
 
 /** The line under a source's first two kill reasons. The overview lists at most six reasons per
@@ -442,6 +485,11 @@ function deskOnScreen(page) {
       const more = tr.querySelector(".r-more");
       got[`${tr.dataset.key} more`] = more ? more.textContent.trim() : "";
     }
+    got["history note"] = text("history-note");
+    for (const li of document.querySelectorAll("#botlist > li")) {
+      const part = [...li.querySelectorAll(".bot-totals .tot")].find((el) => el.textContent.includes("from history"));
+      got[`${li.dataset.key} history`] = part ? part.textContent.trim() : "";
+    }
     return got;
   });
 }
@@ -465,6 +513,78 @@ async function deskEqualsRecords(page) {
   const other = current === "all" ? "24h" : "all";
   await chooseWindow(page, other);
   await deskMatches(page, other);
+}
+
+/**
+ * The desk just after it opened, when CONGRESS RADAR's first run found only older House reports: it
+ * kept 65 of them as history and made 47 candidates of them, and CONVERGENCE scored those only for
+ * the record. Nothing reached the funnel. The bot cards are as /api/overview gave them then.
+ */
+function historyAlone(overview) {
+  const none = { new: 0, killed: 0, passed: 0, briefed: 0, suppressed: 0, total: 0 };
+  const zero = { scanned: 0, kept: 0, killed: 0, unparsed: 0, errors: 0, noise_killed_pct: null };
+  const runs = {
+    congress: [{ runs: 1, scanned: 0, kept: 0, killed: 0, unparsed: 0, errors: 0, signals: 47, requests: 69 }, 47],
+    convergence: [{ runs: 1, scanned: 47, kept: 0, killed: 47, unparsed: 0, errors: 0, signals: 0, requests: 0 }, 47],
+  };
+  return {
+    ...overview,
+    funnel: { ...overview.funnel, ...zero, signals: none, alerts: { total: 0, delivered: 0, pending: 0, given_up: 0, withdrawn: 0 } },
+    sources: (overview.sources || []).map((src) => ({ ...src, ...zero, reasons: [] })),
+    history: { records: 65, signals: 47 },
+    window_history: { records: 65, by_source: { form4: 0, house_ptr: 65, senate_ptr: 0, polymarket: 0 }, signals: { ...none, killed: 47, total: 47 } },
+    bots: (overview.bots || []).map((bot) => {
+      const [totals, history] = runs[bot.name] || [{}, 0];
+      return { ...bot, totals: { failed: 0, ...totals }, history };
+    }),
+  };
+}
+
+async function historyAloneToldOnBothPanels(browser) {
+  const { context, page } = await newPage(browser, "history alone");
+  const rewrite = (path, change) =>
+    page.route(
+      (url) => isApi(url, path),
+      async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: change(await response.json()) });
+      },
+    );
+  await rewrite("/api/overview", historyAlone);
+  await rewrite("/api/signals", (list) => ({ ...list, items: (list.items || []).filter((s) => s.is_backfill === true) }));
+  try {
+    await openDesk(page);
+    await page.waitForFunction(() => document.getElementById("st-scored-sub").textContent.includes("history"));
+    const seen = await page.evaluate(() => {
+      const text = (selector) => (document.querySelector(selector) || { textContent: "(missing)" }).textContent.trim();
+      return {
+        scored: text("#st-scored-sub"),
+        bar: text("#seg-cands .seg-empty"),
+        note: text("#history-note"),
+        house: text('#src-body tr[data-key="house_ptr"] .src-hist'),
+        congress: text('#botlist > li[data-key="congress"] .bot-totals'),
+        convergence: text('#botlist > li[data-key="convergence"] .bot-totals'),
+      };
+    });
+    const want = {
+      scored: "no candidates yet; 47 from history, scored only for the record",
+      bar: "No candidates yet; 47 from history left out",
+      note:
+        "History: 65 older records and 47 candidates from history were loaded as context in this window. They feed " +
+        "cluster and overlap evidence, but they are not counted above and are never briefed: CONVERGENCE scores those " +
+        "candidates only for the record.",
+      house: "+65 history reports",
+    };
+    const wrong = Object.keys(want).filter((key) => seen[key] !== want[key]);
+    assert(!wrong.length, `the funnel reads ${wrong.map((key) => `${key} "${seen[key]}", not "${want[key]}"`).join("; ")}`);
+    assert(seen.congress.includes(" · 47 candidates, 47 of them from history · "), `CONGRESS RADAR's totals read "${seen.congress}"`);
+    assert(
+      seen.convergence.includes(" · 47 scorings, re-scores included · 47 from history, scored only for the record · "),
+      `CONVERGENCE's totals read "${seen.convergence}"`,
+    );
+  } finally {
+    await context.close();
+  }
 }
 
 // --- 3. the keyboard gets past the tape ----------------------------------------------------------
@@ -1611,6 +1731,9 @@ try {
   if (await check("the terminal loads and goes live", () => openDesk(page))) {
     await onDesk("every panel renders rows; nothing reads NaN, undefined or null; the mode is named", panelsHaveRows);
     await onDesk("the funnel and the panel counts equal the API's records, before and after switching the window", deskEqualsRecords);
+    await check("with history alone the funnel says why it is empty and the bot cards how much of their count is history", () =>
+      historyAloneToldOnBothPanels(browser),
+    );
     await onDesk("the tape pages by 50 and the skip links reach the signals", keyboardPastTape);
     await onDesk("tape dates stay on one line inside their column", tapeDatesStayWhole);
     await onDesk("Enter opens a signal's detail, Escape closes it and focus returns; a reload keeps it", detailByKeyboard);
