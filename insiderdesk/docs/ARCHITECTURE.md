@@ -376,7 +376,11 @@ brief, the terminal and `insiderdesk explain <id>`. A signal ends as `killed`
 inside the cool-down, which is counted from when each signal was first recorded, so a re-score does
 not outlast it. A newcomer that beats every brief inside its cool-down by `realert_min_gain`, sent
 or not, supersedes each one not sent yet: each is withdrawn (superseded by a stronger signal) and its
-signal suppressed. A newcomer that one of those briefs still holds back supersedes none. A passed
+signal suppressed. A newcomer that one of those briefs still holds back supersedes none. A signal
+whose brief has not gone out is measured again at each re-score, like a newcomer, against the briefs
+inside its cool-down written before its own: when one holds it back now (its score fell, or the
+rubric changed), its brief is withdrawn and the signal suppressed, and the duplicates its brief held
+back are scored in that pass. A passed
 signal suppressed while it waits for BRIEF records when that was decided (`scored_at`), so a brief
 that then never goes out re-opens it. A signal that cannot be scored
 (gathering its evidence or scoring it raises) is

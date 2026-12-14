@@ -642,7 +642,7 @@ def create_app(
         try:  # load_rubric refuses what JSON cannot carry; anything that still slips by is said, not a 500
             body = json.dumps(
                 jsonable_encoder(view), ensure_ascii=False, allow_nan=False, separators=(",", ":")
-            )
+            ).encode("utf-8")  # here, not in Response(): a lone surrogate fails only at this step
         except (TypeError, ValueError, RecursionError) as exc:
             log.warning("the scoring rubric loaded but cannot be served: %s: %s", type(exc).__name__, exc)
             return {

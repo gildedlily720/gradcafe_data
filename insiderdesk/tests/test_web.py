@@ -167,8 +167,8 @@ def _looped() -> dict:
 @pytest.mark.parametrize(
     "section, problem",
     [(lambda: {"logo": b"\xff"}, "UnicodeDecodeError"), (lambda: {"notes": float("nan")}, "ValueError"),
-     (_looped, "RecursionError")],
-    ids=["binary", "nan", "loop"],
+     (_looped, "RecursionError"), (lambda: {"note": "\ud800"}, "UnicodeEncodeError")],
+    ids=["binary", "nan", "loop", "lone-surrogate"],
 )  # fmt: skip
 def test_a_rubric_json_cannot_carry_is_said_by_the_rubric_view_not_a_500(
     client, monkeypatch, caplog, section, problem

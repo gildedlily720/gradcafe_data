@@ -16,16 +16,18 @@ Scores every signal that survived a source bot's hard filter (0-100, rubric in
 * otherwise                      -> passed, and BRIEF picks it up
 
 A briefed signal keeps its alert when it is re-scored, except when the brief has not gone out yet
-and the signal no longer passes (a veto, say): that alert is withdrawn and the signal killed. The
-duplicates it held back are then scored in the same pass, against any newcomer on the subject. A
-brief not sent yet is withdrawn too when a newcomer beats it and every other brief inside the
-newcomer's cool-down (superseded by a stronger signal), and its signal is suppressed as a duplicate:
-of two briefs that have not gone out, only the strongest does. A passed signal still waiting for
-BRIEF holds back its duplicates the same way, and re-opens them when it stops passing (or cannot be
-scored) before its brief is written, or loses its subject to a stronger signal or to a brief that
-holds it back. When a brief not sent yet, or a waiting signal, is scored lower, the duplicates it
-held back are scored again in that pass, so one that now beats it takes its place, whichever
-arrived first.
+and the signal no longer passes (a veto, say): that alert is withdrawn and the signal killed; or
+when a brief written before it inside its cool-down holds the signal back now (it was scored lower,
+or the rubric changed), as that brief would hold back a newcomer: that alert is withdrawn and the
+signal suppressed as a duplicate. The duplicates it held back are then scored in the same pass,
+against any newcomer on the subject. A brief not sent yet is withdrawn too when a newcomer beats it
+and every other brief inside the newcomer's cool-down (superseded by a stronger signal), and its
+signal is suppressed as a duplicate: of two briefs that have not gone out, only the strongest does.
+A passed signal still waiting for BRIEF holds back its duplicates the same way, and re-opens them
+when it stops passing (or cannot be scored) before its brief is written, or loses its subject to a
+stronger signal or to a brief that holds it back. When a brief not sent yet, or a waiting signal, is
+scored lower, the duplicates it held back are scored again in that pass, so one that now beats it
+takes its place, whichever arrived first.
 
 The score, its components and the evidence used are stored with the signal, so the terminal can
 always show *why* something lived or died.
@@ -175,14 +177,14 @@ class Convergence(Bot):
                 self.store.reopen_held_back(signal["id"], self.rubric.alert_cooldown_hours)
         return waiting
 
-    def _settle(self, verdict: _Verdict) -> bool:
+    def _settle(self, verdict: _Verdict, current: dict[int, float]) -> bool:
         """A signal re-scored in this pass that holds its subject: briefed (:meth:`_settle_alert`), or
         passed and waiting for BRIEF. A waiting one that stops passing will never be briefed, and one
         scored lower will go out at its new score: the duplicates it held back are re-opened, to be
         scored in this pass against it (True is returned)."""
         signal = verdict.signal
         if signal.get("status") == SIG_BRIEFED:
-            return self._settle_alert(verdict)
+            return self._settle_alert(verdict, current)
         if signal.get("status") != SIG_PASSED:
             return False
         if verdict.status == SIG_PASSED and verdict.score.total >= float(signal.get("score") or 0.0):
@@ -190,10 +192,11 @@ class Convergence(Bot):
         self.store.reopen_held_back(signal["id"], self.rubric.alert_cooldown_hours)
         return True
 
-    def _settle_alert(self, verdict: _Verdict) -> bool:
-        """A briefed signal was re-scored. A brief not sent yet is withdrawn once the signal fails;
-        one that will go out at a lower score stays, and in both cases the duplicates it held back
-        are re-opened (True is returned), so that one which now beats it supersedes it. A sent brief
+    def _settle_alert(self, verdict: _Verdict, current: dict[int, float]) -> bool:
+        """A briefed signal was re-scored. A brief not sent yet is withdrawn once the signal fails, or
+        once a brief written before it holds the signal back as its duplicate (:meth:`_outranked`);
+        one that will go out at a lower score stays. In each case the duplicates it held back are
+        re-opened (True is returned), so that one which now beats it supersedes it. A sent brief
         cannot be recalled, so its alert only records what became of the signal."""
         signal = verdict.signal
         alert = self.store.alert_for_signal(signal["id"])
@@ -206,6 +209,8 @@ class Convergence(Bot):
                 f"withdrawn before it was sent: re-scored and {why}",
                 cooldown_hours=self.rubric.alert_cooldown_hours,
             )
+        if alert["status"] == ALERT_PENDING and self._outranked(verdict, alert, current):
+            return True
         if alert["status"] == ALERT_PENDING and verdict.score.total < float(signal.get("score") or 0.0):
             self.store.reopen_held_back(signal["id"], self.rubric.alert_cooldown_hours)
             return True
@@ -219,6 +224,37 @@ class Convergence(Bot):
                 self.store.note_alert(alert["id"], note)
         return False
 
+    def _outranked(self, verdict: _Verdict, alert: dict[str, Any], current: dict[int, float]) -> bool:
+        """Measure again a signal whose brief has not gone out, at its new score, against the briefs
+        it had to beat when it passed, as a newcomer is measured: those inside its cool-down
+        (:meth:`_briefs_in_bound`) written before its own. One written since holds nothing back here:
+        its signal either had this brief inside its own cool-down and had to beat it, or arrived after
+        this brief's cool-down had run out. When one of them holds the
+        signal back now (:meth:`_holds_back`: it was scored lower, or the rubric changed), its brief is
+        withdrawn and it is suppressed as a duplicate (True is returned); the withdrawal re-opens the
+        duplicates the brief held back."""
+        signal = verdict.signal
+        sid, total = int(signal["id"]), float(verdict.score.total)
+        written = (str(alert["created_at"]), int(alert["id"]))
+        for brief in self._briefs_in_bound(signal["kind"], signal["subject"], signal.get("created_at")):
+            if int(brief["signal_id"]) == sid or (str(brief["created_at"]), int(brief["id"])) >= written:
+                continue
+            if not self._holds_back(brief, total, current):
+                continue
+            gain = self.rubric.realert_min_gain
+            margin = f"{gain:g} points above" if gain > 0 else "above"
+            why = (
+                f"withdrawn before it was sent: re-scored {total:g}, no longer {margin} the earlier brief on "
+                f"{signal['subject']} (signal {brief['signal_id']}, score {self._held_at(brief, current):g})"
+            )
+            if not self.store.withdraw_alert(
+                alert["id"], why, cooldown_hours=self.rubric.alert_cooldown_hours
+            ):
+                return False
+            verdict.status, verdict.reason = SIG_SUPPRESSED, DUPLICATE
+            return True
+        return False
+
     def _briefs_in_bound(self, kind: str, subject: str, first_seen: Any) -> list[dict[str, Any]]:
         """The subject's briefs (not withdrawn or given up) that can hold back a signal first recorded
         at ``first_seen``: every one written less than ``alert_cooldown_hours`` before, or since."""
@@ -226,15 +262,10 @@ class Convergence(Bot):
         start = min(parse_iso(first_seen) or now, now) - timedelta(hours=self.rubric.alert_cooldown_hours)
         return self.store.live_alerts_for_subject(kind, subject, since=iso(start))
 
-    def _holds_back(self, brief: dict[str, Any], total: float, current: dict[int, float]) -> bool:
-        """Whether one brief holds back a signal scoring ``total`` as its duplicate: the signal does
-        not beat it by ``realert_min_gain``.
-
-        A sent brief is measured at the score it went out with. One not sent yet goes out at its
-        signal's score as it stands (BRIEF rebuilds it before each attempt), so that score counts:
-        ``current`` (this pass's scores, by signal id), else the stored one; and it also holds back a
-        signal that does not score higher (the earlier one on a tie), as the signal would supersede it
-        (:meth:`_supersede`)."""
+    def _held_at(self, brief: dict[str, Any], current: dict[int, float]) -> float:
+        """The score a brief is measured at. A sent brief: the score it went out with. One not sent
+        yet goes out at its signal's score as it stands (BRIEF rebuilds it before each attempt), so
+        that score counts: ``current`` (this pass's scores, by signal id), else the stored one."""
         held = float(brief["score"])
         if brief["status"] == ALERT_PENDING:
             briefed = int(brief["signal_id"])
@@ -244,8 +275,16 @@ class Convergence(Bot):
                 stored = self.store.get_signal(briefed)
                 if stored is not None and stored.get("score") is not None:
                     held = float(stored["score"])
-            if total <= held:
-                return True
+        return held
+
+    def _holds_back(self, brief: dict[str, Any], total: float, current: dict[int, float]) -> bool:
+        """Whether one brief holds back a signal scoring ``total`` as its duplicate: the signal does
+        not beat it (at :meth:`_held_at`) by ``realert_min_gain``. One not sent yet also holds back a
+        signal that does not score higher (the earlier one on a tie), as the signal would supersede it
+        (:meth:`_supersede`)."""
+        held = self._held_at(brief, current)
+        if brief["status"] == ALERT_PENDING and total <= held:
+            return True
         return total < held + self.rubric.realert_min_gain
 
     def _held_back(
@@ -425,11 +464,13 @@ class Convergence(Bot):
             verdict = self._score(signal, stats, reopened)
             if verdict is not None:
                 verdicts.append(verdict)
-        # The signals that held a subject first: a brief withdrawn, a waiting signal that stopped
-        # passing, or either one scored lower re-opens the duplicates it held back, and they are
-        # scored now, against it and any newcomer on the subject.
+        # The signals that held a subject first: a brief withdrawn (its signal stopped passing, or an
+        # earlier brief holds it back now), a waiting signal that stopped passing, or either one scored
+        # lower re-opens the duplicates it held back, and they are scored now, against it and any
+        # newcomer on the subject.
+        current = {int(v.signal["id"]): float(v.score.total) for v in verdicts}
         for verdict in verdicts:
-            if self._settle(verdict):
+            if self._settle(verdict, current):
                 reopened.add((verdict.signal["kind"], verdict.signal["subject"]))
         self._score_reopened(reopened, verdicts, scored, stats)
         self._one_per_subject(verdicts, stats, scored)

@@ -275,18 +275,18 @@ All settings are environment variables, read from the real environment first and
 | Setting | Default | What it does |
 |---|---|---|
 | `FORM4_MIN_USD` | `250000` | Keep only open-market purchases (code P) totalling at least this many dollars. |
-| `FORM4_POLL_SECONDS` | `300` | How often to pull the EDGAR current-filings feed while EDGAR is open. |
-| `FORM4_CLUSTER_DAYS` | `14` | Days either side of a purchase for counting distinct insiders buying the same issuer. |
+| `FORM4_POLL_SECONDS` | `300` | How often to pull the EDGAR current-filings feed while EDGAR is open. At least 30, at most 604800 (7 days). |
+| `FORM4_CLUSTER_DAYS` | `14` | Days either side of a purchase for counting distinct insiders buying the same issuer. At least 1, at most 36500 (100 years). |
 
 **Bot 2 - CONGRESS RADAR**
 
 | Setting | Default | What it does |
 |---|---|---|
-| `HOUSE_POLL_SECONDS` | `600` | How often to re-check the House Clerk disclosure index. |
-| `SENATE_POLL_SECONDS` | `900` | How often to re-check the Senate eFD search. |
+| `HOUSE_POLL_SECONDS` | `600` | How often to re-check the House Clerk disclosure index. At least 60, at most 604800 (7 days). |
+| `SENATE_POLL_SECONDS` | `900` | How often to re-check the Senate eFD search. At least 120, at most 604800 (7 days). |
 | `CONGRESS_MIN_USD` | `15001` | Ignore PTR rows whose amount range tops out below this (lowest bracket is $1,001-$15,000). |
-| `CONGRESS_CLUSTER_DAYS` | `30` | Days either side of a trade for counting distinct members trading the same ticker the same way. |
-| `CONGRESS_BACKFILL_DAYS` | `45` | Days of PTRs, by filing date, that each listing reads. On first start, reports in that window published more than ALERT_MAX_AGE_HOURS earlier (a day more for a date-only stamp) are loaded as context and never alerted; newer ones are news and can alert. |
+| `CONGRESS_CLUSTER_DAYS` | `30` | Days either side of a trade for counting distinct members trading the same ticker the same way. At least 1, at most 36500 (100 years). |
+| `CONGRESS_BACKFILL_DAYS` | `45` | Days of PTRs, by filing date, that each listing reads. On first start, reports in that window published more than ALERT_MAX_AGE_HOURS earlier (a day more for a date-only stamp) are loaded as context and never alerted; newer ones are news and can alert. At most 36500 (100 years). |
 
 **Bot 3 - WHALE TRACKER**
 
@@ -294,13 +294,13 @@ All settings are environment variables, read from the real environment first and
 |---|---|---|
 | `WHALE_TOP_N` | `50` | Track this many wallets, taken in rank order from the Polymarket profit leaderboard after the two filters below. |
 | `WHALE_LEADERBOARD_PERIOD` | `all` | Which profit leaderboard ranks the wallets: 'all' (all-time), 'month', 'week' or 'day'. |
-| `WHALE_ACTIVE_DAYS` | `30` | Track only wallets that traded within this many days (most all-time leaders are dormant). 0 = no activity requirement. |
+| `WHALE_ACTIVE_DAYS` | `30` | Track only wallets that traded within this many days (most all-time leaders are dormant). At most 36500 (100 years); 0 = no activity requirement. |
 | `WHALE_MIN_PROFIT_RATIO` | `0.02` | Skip wallets that earned less than this many dollars of profit per share traded (leaderboard profit divided by leaderboard volume). Accounts far below it earn spreads on huge volume, which is market making, not betting with a view. A heuristic, not a margin. 0 = keep everyone. |
-| `WHALE_POLL_SECONDS` | `60` | How often to pull recent trades for the tracked wallets. At least 30 (never more than two polling rounds a minute). |
-| `WHALE_WINDOW_SECONDS` | `900` | Cluster window: wallets must buy the same outcome within this many seconds. Must be longer than WHALE_POLL_SECONDS, or every poll starts cold and no live signal can appear. |
+| `WHALE_POLL_SECONDS` | `60` | How often to pull recent trades for the tracked wallets. At least 30 (never more than two polling rounds a minute), at most 604800 (7 days). |
+| `WHALE_WINDOW_SECONDS` | `900` | Cluster window: wallets must buy the same outcome within this many seconds. Must be longer than WHALE_POLL_SECONDS, or every poll starts cold and no live signal can appear. At most 1209600 (14 days). |
 | `WHALE_MIN_WALLETS` | `3` | Fire when at least this many distinct tracked wallets buy the same outcome in the window. At most WHALE_TOP_N. |
 | `WHALE_MIN_TRADE_USD` | `100` | A wallet counts toward a cluster when its net buying of the outcome inside the window is at least this many dollars. |
-| `WHALE_LEADERBOARD_REFRESH_SECONDS` | `3600` | How often to rebuild the tracked wallet list. |
+| `WHALE_LEADERBOARD_REFRESH_SECONDS` | `3600` | How often to rebuild the tracked wallet list. At least 300, at most 604800 (7 days). |
 
 **Bot 4 - CONVERGENCE**
 
@@ -322,7 +322,7 @@ All settings are environment variables, read from the real environment first and
 | `PRICE_PROVIDER` | `yahoo` | 'yahoo' (keyless, unofficial quote API) or 'none'. Used by the paper ledger and by CONGRESS RADAR: a congressional brief shows the close on the trade date and the latest price, and a report row the price data lists as a fund or ETF is killed. 'none' turns all of it off. |
 | `POLYGON_RPC_URL` | *(empty)* | Polygon JSON-RPC endpoint used to confirm whale fills on-chain before an alert. Empty = a keyless public endpoint; 'none' = no confirmation. Treated as a secret: such addresses usually contain an API key. |
 | `PAPER_STAKE_USD` | `100` | Notional stake per delivered brief in the paper ledger (it never places a real order). 0 = ledger off. |
-| `PAPER_HOLD_DAYS` | `90` | The paper ledger closes a stock position this many calendar days after entry. 0 = never close. |
+| `PAPER_HOLD_DAYS` | `90` | The paper ledger closes a stock position this many calendar days after entry. At most 36500 (100 years); 0 = never close. |
 
 **Runtime**
 

@@ -93,6 +93,64 @@ def test_doctor_names_an_alert_age_limit_it_cannot_use(raw, tmp_path, monkeypatc
     assert not (tmp_path / "desk.db").exists()
 
 
+# Every poll and refresh interval, the whale window and every day count: (name, minimum, maximum).
+LIMITS = [
+    ("FORM4_POLL_SECONDS", 30, 604_800),
+    ("HOUSE_POLL_SECONDS", 60, 604_800),
+    ("SENATE_POLL_SECONDS", 120, 604_800),
+    ("WHALE_POLL_SECONDS", 30, 604_800),
+    ("WHALE_LEADERBOARD_REFRESH_SECONDS", 300, 604_800),
+    ("WHALE_WINDOW_SECONDS", 60, 1_209_600),
+    ("FORM4_CLUSTER_DAYS", 1, 36_500),
+    ("CONGRESS_CLUSTER_DAYS", 1, 36_500),
+    ("CONGRESS_BACKFILL_DAYS", 0, 36_500),
+    ("WHALE_ACTIVE_DAYS", 0, 36_500),
+    ("PAPER_HOLD_DAYS", 0, 36_500),
+]
+
+
+@pytest.mark.parametrize(("name", "minimum", "maximum"), LIMITS, ids=[name for name, _, _ in LIMITS])
+def test_every_interval_and_day_count_has_a_documented_maximum(name, minimum, maximum):
+    """A finite but huge value broke the time arithmetic it feeds: a poll interval of 1e12 seconds
+    closed the desk after its first pass, and a day count past the calendar failed every pass
+    (R8M-04). The maximum is a week for a poll or refresh interval, two for the whale window (which
+    must outlast the poll) and 100 years for a day count. It loads and the help text states it;
+    anything past it is refused by name, and the minimum is as it was."""
+    # a whale poll interval needs a longer window, and a short window a shorter poll
+    pair = {"WHALE_POLL_SECONDS": "WHALE_WINDOW_SECONDS", "WHALE_WINDOW_SECONDS": "WHALE_POLL_SECONDS"}
+    other = {pair[name]: "1209600" if name == "WHALE_POLL_SECONDS" else "30"} if name in pair else {}
+    for raw in (str(minimum), str(maximum)):
+        assert getattr(load(**{name: raw}, **other), name.lower()) == int(raw)
+    for raw in (str(maximum + 1), "1e12" if name.endswith("_SECONDS") else "1000000"):
+        with pytest.raises(ValueError, match=rf"^{name}='{re.escape(raw)}' must be <= {maximum}$"):
+            load(**{name: raw}, **other)
+    with pytest.raises(ValueError, match=rf"^{name}='{minimum - 1}' must be >= {minimum}$"):
+        load(**{name: str(minimum - 1)}, **other)
+    assert re.search(rf"\b[Aa]t most {maximum} \(", ENV_VARS[name][1]), ENV_VARS[name][1]
+
+
+@pytest.mark.parametrize(
+    ("name", "raw", "maximum"),
+    [("FORM4_POLL_SECONDS", "1e12", 604800), ("WHALE_LEADERBOARD_REFRESH_SECONDS", "300000000000", 604800),
+     ("PAPER_HOLD_DAYS", "1000000", 36500)],
+)  # fmt: skip
+def test_doctor_names_an_interval_or_day_count_past_its_maximum(
+    name, raw, maximum, tmp_path, monkeypatch, capsys
+):
+    from insiderdesk import cli, config
+
+    monkeypatch.setattr(config, "_env_files", lambda: [])
+    for var in config.ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("INSIDERDESK_DB", str(tmp_path / "desk.db"))
+    monkeypatch.setenv("PRICE_PROVIDER", "none")
+    monkeypatch.setenv(name, raw)
+    assert cli.main(["doctor", "--offline"]) == 2
+    out = capsys.readouterr().out
+    assert out.startswith(f"configuration error: {name}={raw!r} must be <= {maximum}\n"), out
+    assert not (tmp_path / "desk.db").exists()
+
+
 def test_convergence_and_brief_work_at_the_largest_alert_age_limit(settings, store, capsys):
     """The maximum itself keeps every deadline inside the calendar: a fresh signal is scored and
     briefed, with no score error."""

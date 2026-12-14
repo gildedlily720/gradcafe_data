@@ -3,7 +3,7 @@
 // has no words for is still listed, under its own name, with its value.
 
 import { byId, fill, h, setText } from "../dom.js";
-import { DASH, figure, humanize, int, interval, isNum, isText, outcomePrice, points, score, usd } from "../format.js";
+import { DASH, figure, humanize, int, interval, isNum, isText, outcomePrice, points, usd } from "../format.js";
 
 const KINDS = [
   ["insider_buy", "Insider buy", "FORM 4 WATCH"],
@@ -53,7 +53,7 @@ const KILL_GROUPS = [
 ];
 
 export function render(data) {
-  const threshold = isNum(data.threshold) ? score(data.threshold) : null;
+  const threshold = isNum(data.threshold) ? figure(data.threshold) : null;
   setText(byId("rubric-meta"), [isText(data.version) ? `version ${data.version}` : "", threshold !== null ? `threshold ${threshold}` : ""].filter(Boolean).join(" · "));
   const cool = isNum(data.alert_cooldown_hours) ? int(data.alert_cooldown_hours) : null;
   const gain = isNum(data.realert_min_gain) ? int(data.realert_min_gain) : null;

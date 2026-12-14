@@ -11,6 +11,7 @@ import {
   etDate,
   etStamp,
   eventDate,
+  figure,
   humanize,
   int,
   isNum,
@@ -21,7 +22,6 @@ import {
   points,
   price,
   range,
-  score,
   shortAddress,
   usd,
 } from "../format.js";
@@ -236,22 +236,46 @@ function thresholdOf(sig, ctx) {
   return isNum(sig.threshold) ? sig.threshold : ctx.threshold();
 }
 
+/** A score or a threshold as it is stored: a whole number as it is, any other with its decimals (a
+ * score keeps one, a threshold can be set with more). Rounded, a score of 79 would read as at or
+ * above a threshold of 79.4. */
+function mark(v) {
+  return figure(v);
+}
+
+/** How far a score falls short of the threshold, without the binary noise of the subtraction (80
+ * minus 79.4 is 0.5999999999999943 in floating point; the shortfall is 0.6). */
+function shortfall(threshold, value) {
+  return Math.round((threshold - value) * 1e9) / 1e9;
+}
+
+/** Whether a signal's score clears the threshold as CONVERGENCE judges it (Score.passed): neither
+ * number rounded, and a veto fails it whatever it scores. */
+function clears(sig, threshold) {
+  return isNum(sig.score) && !isText(sig.veto) && sig.score >= threshold;
+}
+
+/** A score that does not clear the threshold, set against it: below it, or vetoed. */
+function against(sig, threshold) {
+  const veto = isText(sig.veto) ? sig.veto : null;
+  if (!(sig.score >= threshold)) return `below the threshold of ${mark(threshold)}${veto ? `, vetoed: ${veto}` : ""}`;
+  return `vetoed: ${veto}, which fails a signal whatever the threshold`;
+}
+
 // --- the verdict: what happened to this candidate and why, in one paragraph ------------------
 function verdict(sig, ctx) {
   const threshold = thresholdOf(sig, ctx);
   const has = isNum(sig.score);
-  const s = has ? Math.round(sig.score) : null;
-  const t = Math.round(threshold);
+  const passes = clears(sig, threshold);
   const fate = FATES[sig.status] || { label: text(sig.status) };
   const lines = [];
   const alert = sig.alert && typeof sig.alert === "object" ? sig.alert : null;
   if (sig.status === "briefed") {
-    if (has && s < t) {
-      // A brief already sent keeps its alert when a later re-score falls below the threshold.
-      const veto = isText(sig.veto) ? `, vetoed: ${sig.veto}` : "";
-      lines.push(`Scored again after its brief: ${score(sig.score)}, below the threshold of ${score(t)}${veto}. The brief that went out stands.`);
+    if (has && !passes) {
+      // A brief already sent keeps its alert when a later re-score no longer clears the threshold.
+      lines.push(`Scored again after its brief: ${mark(sig.score)}, ${against(sig, threshold)}. The brief that went out stands.`);
     } else {
-      lines.push(`Scored ${score(sig.score)}, at or above the threshold of ${score(t)}.`);
+      lines.push(`Scored ${mark(sig.score)}, at or above the threshold of ${mark(threshold)}.`);
     }
     if (alert) {
       lines.push(
@@ -259,31 +283,33 @@ function verdict(sig, ctx) {
           ? `A brief went out ${etStamp(alert.created_at)}, delivered to ${text(alert.channel, "its channel")} ${etStamp(alert.delivered_at)}.`
           : `A brief was written ${etStamp(alert.created_at)}. ${undelivered(alert)}.`,
       );
-      if (isNum(alert.score) && has && Math.round(alert.score) !== s) {
-        lines.push(`It was briefed at a score of ${score(alert.score)}; scored again later, it now stands at ${score(sig.score)}.`);
+      if (isNum(alert.score) && has && mark(alert.score) !== mark(sig.score)) {
+        lines.push(`It was briefed at a score of ${mark(alert.score)}; scored again later, it now stands at ${mark(sig.score)}.`);
       }
     }
   } else if (sig.status === "passed") {
-    lines.push(`Scored ${score(sig.score)}, at or above the threshold of ${score(t)}. BRIEF sends it on its next run.`);
+    lines.push(`Scored ${mark(sig.score)}, at or above the threshold of ${mark(threshold)}. BRIEF sends it on its next run.`);
   } else if (sig.status === "suppressed" && superseded(alert)) {
     // Not a repeat held back: its own brief was written, and withdrawn before it went out when a
     // stronger signal on the subject passed. The alert's reason names that signal.
     const why = alert.status_reason.replace(/^withdrawn before it was sent:\s*/i, "").replace(/\.\s*$/, "");
     lines.push(
-      `${heldScore(sig, s, t)} Its own brief was written ${etStamp(alert.created_at)} and withdrawn before it was sent: ${why}. Of two briefs on one subject that have not gone out, only the stronger may be sent.`,
+      `${heldScore(sig, threshold)} Its own brief was written ${etStamp(alert.created_at)} and withdrawn before it was sent: ${why}. Of two briefs on one subject that have not gone out, only the stronger may be sent.`,
     );
   } else if (sig.status === "suppressed") {
+    // What held it back can be a brief written inside the cool-down (sent, waiting, or withdrawn
+    // since) or a stronger signal passing: the rule is told, not that a brief went out.
     const rubric = ctx.rubric || {};
-    const cool = isNum(rubric.alert_cooldown_hours) ? `the ${int(rubric.alert_cooldown_hours)}-hour cool-down` : "the cool-down";
-    const gain = isNum(rubric.realert_min_gain) ? ` and a repeat needs a score at least ${int(rubric.realert_min_gain)} points higher` : "";
-    const repeat = `the same subject was already briefed inside ${cool}${gain}, so no second brief went out`;
+    const cool = isNum(rubric.alert_cooldown_hours) ? `the ${mark(rubric.alert_cooldown_hours)}-hour cool-down` : "the cool-down";
+    const gain = isNum(rubric.realert_min_gain) ? ` (a repeat needs a score at least ${mark(rubric.realert_min_gain)} points higher)` : "";
+    const repeat = `a repeat of another signal on the same subject inside ${cool}${gain}`;
     lines.push(
-      has && s >= t
-        ? `Scored ${score(sig.score)}, at or above the threshold of ${score(t)}, but ${repeat}.`
-        : `${heldScore(sig, s, t)} It was held back as a repeat: ${repeat}.`,
+      passes
+        ? `Scored ${mark(sig.score)}, at or above the threshold of ${mark(threshold)}, but it was held back as ${repeat}.`
+        : `${heldScore(sig, threshold)} It was held back as ${repeat}.`,
     );
   } else if (sig.status === "killed") {
-    lines.push(killedBecause(sig, ctx, s, t));
+    lines.push(killedBecause(sig, ctx, threshold));
   } else if (sig.status === "new") {
     lines.push("Not scored yet. CONVERGENCE scores new candidates on its next run.");
   }
@@ -305,14 +331,14 @@ function verdict(sig, ctx) {
     h(
       "p",
       { class: "dt-score" },
-      h("span", { class: "dt-score-num" }, has ? score(sig.score) : DASH),
+      h("span", { class: "dt-score-num" }, has ? mark(sig.score) : DASH),
       h("span", { class: "dt-score-of" }, "/ 100"),
-      h("span", { class: "vh" }, `, threshold ${score(t)}`),
+      h("span", { class: "vh" }, `, threshold ${mark(threshold)}`),
     ),
     h(
       "div",
       { class: "dt-fate" },
-      h("p", null, h("span", { class: `fate f-${sig.status in FATES ? sig.status : "unknown"}` }, fate.label), h("span", { class: "dt-thr" }, `threshold ${score(t)}`)),
+      h("p", null, h("span", { class: `fate f-${sig.status in FATES ? sig.status : "unknown"}` }, fate.label), h("span", { class: "dt-thr" }, `threshold ${mark(threshold)}`)),
       meter,
       ...lines.map((line) => h("p", { class: "dt-why" }, line)),
     ),
@@ -327,22 +353,22 @@ function superseded(alert) {
 /** The score of a signal held back as a duplicate, set against the threshold. It was held back at a
  * score that passed, but one scored again once it is old news stays held back whatever it scores
  * now (a veto included), so that score can be under the threshold. */
-function heldScore(sig, s, t) {
-  if (s === null) return "No score is recorded for it.";
-  if (s >= t) return `Scored ${score(sig.score)}, at or above the threshold of ${score(t)}.`;
-  const veto = isText(sig.veto) ? `, vetoed: ${sig.veto}` : "";
-  return `Scored again later: ${score(sig.score)}, below the threshold of ${score(t)}${veto}.`;
+function heldScore(sig, threshold) {
+  if (!isNum(sig.score)) return "No score is recorded for it.";
+  if (clears(sig, threshold)) return `Scored ${mark(sig.score)}, at or above the threshold of ${mark(threshold)}.`;
+  return `Scored again later: ${mark(sig.score)}, ${against(sig, threshold)}.`;
 }
 
-function killedBecause(sig, ctx, s, t) {
+function killedBecause(sig, ctx, threshold) {
   const code = sig.kill_reason;
   if (code === "score_below_threshold" && isText(sig.veto)) {
     return `Vetoed: ${sig.veto}. A veto kills a signal whatever else it scores, so it was not briefed.`;
   }
-  if (code === "score_below_threshold" && s !== null) {
-    return `Scored ${score(s)}: ${int(t - s)} ${t - s === 1 ? "point" : "points"} short of the threshold of ${score(t)}, so it was not briefed.`;
+  if (code === "score_below_threshold" && isNum(sig.score) && sig.score < threshold) {
+    const gap = shortfall(threshold, sig.score);
+    return `Scored ${mark(sig.score)}: ${mark(gap)} ${gap === 1 ? "point" : "points"} short of the threshold of ${mark(threshold)}, so it was not briefed.`;
   }
-  if (code === "stale_at_first_sight") return staleText(sig, ctx, s);
+  if (code === "stale_at_first_sight") return staleText(sig, ctx);
   if (code === "score_error") {
     return "It could not be scored, or its brief could not be written: the record is malformed, so nothing was briefed. Everything recorded for it is listed at the end.";
   }
@@ -360,7 +386,7 @@ function stampDay(value) {
 /** The age rule, told from the record's own times: when it became public, when the desk first saw
  * it and when it was last scored. A stamp that is only a date (00:00 that day) gets a day of slack,
  * as CONVERGENCE gives it. The stored reason is shown below as it was recorded. */
-function staleText(sig, ctx, s) {
+function staleText(sig, ctx) {
   const config = (ctx.overview && ctx.overview.config) || {};
   const limitHours = isNum(config.alert_max_age_hours) ? config.alert_max_age_hours : null;
   const details = sig.details && typeof sig.details === "object" ? sig.details : {};
@@ -370,7 +396,7 @@ function staleText(sig, ctx, s) {
   const publicAt = parseTs(isText(details.visible_at) ? details.visible_at : sig.published_at);
   const seenAt = parseTs(sig.created_at);
   const scoredAt = parseTs(sig.scored_at);
-  const kept = s !== null ? ` Its score (${score(s)}) is kept for the record.` : "";
+  const kept = isNum(sig.score) ? ` Its score (${mark(sig.score)}) is kept for the record.` : "";
   if (!publicAt || !seenAt) {
     return `Killed under the alert age rule: it was already old news when CONVERGENCE first looked at it, so it is never briefed.${kept}`;
   }
@@ -439,7 +465,7 @@ function waterfall(sig, ctx) {
   const ticks = [lo < 0 ? lo : null, 0, threshold, 100, hi > 100 ? hi : null].filter((v) => v !== null);
   for (const v of ticks) {
     const edge = v === lo ? " ax-start" : v === hi ? " ax-end" : "";
-    const tick = h("span", { class: `ax${v === threshold ? " ax-thr" : ""}${edge}`, "aria-hidden": "true" }, int(v));
+    const tick = h("span", { class: `ax${v === threshold ? " ax-thr" : ""}${edge}`, "aria-hidden": "true" }, v === threshold ? mark(v) : int(v));
     tick.style.left = `${at(v)}%`;
     axis.append(tick);
   }
@@ -453,12 +479,17 @@ function waterfall(sig, ctx) {
       h("td", { class: "wf-why" }, text(st.c.reason, "")),
     ),
   );
-  const clamped = Math.round(sum) !== Math.round(final);
-  const note = clamped
-    ? `The components add up to ${int(sum)}; a score is kept between 0 and 100, so this one is ${score(final)}.`
-    : final >= threshold
-      ? `At or above the threshold of ${score(threshold)}.`
-      : `${score(threshold - final)} short of the threshold of ${score(threshold)}.`;
+  const vetoed = isText(sig.veto);
+  // The stored score is the clamped sum to one decimal: it was clamped only when it differs from the
+  // sum by more than that rounding (79.45 stored as 79.5 was not).
+  const clamped = Math.abs(sum - final) > 0.05 + 1e-9;
+  const note = vetoed
+    ? `Vetoed: ${sig.veto}. A veto holds the score at 0 and fails the signal whatever the threshold.`
+    : clamped
+      ? `The components add up to ${mark(Math.round(sum * 10) / 10)}; a score is kept between 0 and 100, so this one is ${mark(final)}.`
+      : final >= threshold
+        ? `At or above the threshold of ${mark(threshold)}.`
+        : `${mark(shortfall(threshold, final))} short of the threshold of ${mark(threshold)}.`;
   return h(
     "div",
     { class: "wf-wrap" },
@@ -479,8 +510,8 @@ function waterfall(sig, ctx) {
           "tr",
           null,
           h("th", { scope: "row", class: "wf-label" }, "Score"),
-          h("td", { class: "num wf-pts wf-total" }, score(final)),
-          cell(0, Math.max(0, Math.min(100, final)), final >= threshold ? "is-pass" : "is-fail"),
+          h("td", { class: "num wf-pts wf-total" }, mark(final)),
+          cell(0, Math.max(0, Math.min(100, final)), !vetoed && final >= threshold ? "is-pass" : "is-fail"),
           h("td", { class: "wf-why" }, note),
         ),
       ),
@@ -861,7 +892,7 @@ function brief(sig) {
     h(
       "p",
       { class: `brief-meta ${delivered ? "" : "is-attn"}` },
-      `Written ${etStamp(alert.created_at)} at score ${score(alert.score)}. `,
+      `Written ${etStamp(alert.created_at)} at score ${mark(alert.score)}. `,
       delivered
         ? `Delivered to ${text(alert.channel, "its channel")} ${etStamp(alert.delivered_at)}${tries ? ` (${tries})` : ""}.`
         : `${undelivered(alert)}.`,

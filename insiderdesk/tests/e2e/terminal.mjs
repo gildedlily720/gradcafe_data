@@ -33,7 +33,9 @@
 //      (the Senate lists them in reverse) and the signal's row is marked; a signal suppressed when
 //      a stronger one superseded its own brief before it was sent is told from that brief's reason;
 //      a signal held back is called at or above the threshold only when its score is (scored again
-//      as old news it can fall under it), and a superseded one never claims a brief went out;
+//      as old news it can fall under it; neither number is rounded, and a veto fails it whatever the
+//      threshold), and neither a superseded one nor a repeat (whose holding brief can have been
+//      withdrawn unsent) claims a brief on the subject went out, in its sentence or recorded reason;
 //   5. a slow answer for an earlier choice never paints over a later one (window, tape source,
 //      signal history);
 //   6. a view the desk refuses says so in its panel and in the masthead and is asked for again on
@@ -779,17 +781,24 @@ async function supersededBriefToldFromItsAlert(page) {
 
 /** A duplicate is held back at a score that passed, but scored again once it is old news it stays
  * held back whatever it scores: the detail calls the score at or above the threshold only when it
- * is, and a superseded signal states the rule without claiming a brief on the subject went out. */
+ * is, as CONVERGENCE judges it (neither number rounded, a veto failing it whatever the threshold),
+ * and a superseded signal states the rule without claiming a brief on the subject went out. */
 async function heldBackScoreToldAsItIs(page) {
   const button = page.locator("#sig-body tr button.open").first();
   const id = await button.evaluate((el) => el.closest("tr").dataset.key);
   const isDetail = (url) => isApi(url, `/api/signals/${id}`);
   const reason = "superseded by a stronger signal on SMPL (signal 999, score 98)";
   const veto = "the market was dissolved (sample)";
+  const repeat = "held back as a repeat of another signal on the same subject inside";
   const cases = [
     { score: 63, superseded: true, says: "Scored again later: 63, below the threshold of 80." },
     { score: 80, superseded: true, says: "Scored 80, at or above the threshold of 80." },
     { score: 0, veto, superseded: false, says: `Scored again later: 0, below the threshold of 80, vetoed: ${veto}.` },
+    // CONVERGENCE_THRESHOLD takes 79.4: a 79 does not clear it, whatever the two round to
+    { score: 79, threshold: 79.4, superseded: true, says: "Scored again later: 79, below the threshold of 79.4." },
+    { score: 79, threshold: 79.4, superseded: false, says: `Scored again later: 79, below the threshold of 79.4. It was ${repeat}` },
+    { score: 79.5, threshold: 79.4, superseded: false, says: `Scored 79.5, at or above the threshold of 79.4, but it was ${repeat}` },
+    { score: 0, threshold: 0, veto, superseded: false, says: `Scored again later: 0, vetoed: ${veto}, which fails a signal whatever the threshold.` },
   ];
   let shown = cases[0];
   const rewrite = async (route) => {
@@ -804,7 +813,7 @@ async function heldBackScoreToldAsItIs(page) {
     await route.fulfill({
       response,
       json: {
-        ...data, status: "suppressed", score: shown.score, threshold: 80, veto: shown.veto || null,
+        ...data, status: "suppressed", score: shown.score, threshold: shown.threshold ?? 80, veto: shown.veto || null,
         kill_reason: "duplicate_recent_alert", alert: shown.superseded ? alert : null,
       },
     });
@@ -817,11 +826,14 @@ async function heldBackScoreToldAsItIs(page) {
       await page.keyboard.press("Enter");
       await detailOpen(page);
       const why = await page.$$eval("#detail-body .dt-verdict .dt-why", (els) => els.map((el) => el.textContent).join(" "));
+      const thr = await page.$eval("#detail-body .dt-thr", (el) => el.textContent);
       await page.keyboard.press("Escape");
       await detailClosed(page);
-      const which = `${one.superseded ? "a superseded signal" : "a repeat"} scored ${one.score}`;
+      const threshold = one.threshold ?? 80;
+      const which = `${one.superseded ? "a superseded signal" : "a repeat"} scored ${one.score} against ${threshold}${one.veto ? ", vetoed" : ""}`;
       assert(why.includes(one.says), `${which}: the detail does not say "${one.says}": "${why}"`);
-      if (one.score < 80) assert(!why.includes("at or above"), `${which}: the detail calls it at or above the threshold: "${why}"`);
+      assert(thr === `threshold ${threshold}`, `${which}: the detail heads it "${thr}"`);
+      if (one.veto || one.score < threshold) assert(!why.includes("at or above"), `${which}: the detail calls it at or above the threshold: "${why}"`);
       if (one.superseded) {
         assert(why.includes(`withdrawn before it was sent: ${reason}.`), `${which}: the detail leaves out the brief's own reason: "${why}"`);
         assert(
@@ -830,9 +842,49 @@ async function heldBackScoreToldAsItIs(page) {
         );
         assert(!/\b(?:goes|went) out\b/.test(why), `${which}: the detail claims a brief on the subject went out: "${why}"`);
       } else {
-        assert(why.includes("It was held back as a repeat: the same subject was already briefed"), `${which}: the detail does not say why it was held back: "${why}"`);
+        assert(why.includes(repeat), `${which}: the detail does not say why it was held back: "${why}"`);
       }
     }
+  } finally {
+    await page.unroute(isDetail, rewrite);
+  }
+}
+
+/** A repeat held back by a brief that was then withdrawn before it was sent: the holding signal
+ * was re-scored under the threshold, and the repeat, old news by then, stays held back at 85. No
+ * brief on the subject went out, and the signal's own record does not say which brief held it back,
+ * so neither its sentence nor its recorded reason may claim one went out (R8M-03). */
+async function repeatClaimsNoBriefWentOut(page) {
+  const button = page.locator("#sig-body tr button.open").first();
+  const id = await button.evaluate((el) => el.closest("tr").dataset.key);
+  const isDetail = (url) => isApi(url, `/api/signals/${id}`);
+  const label = ((await api("/api/rubric")).kill_reasons || {}).duplicate_recent_alert;
+  assert(typeof label === "string" && label.trim(), "the rubric view names no reason for duplicate_recent_alert");
+  const rewrite = async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...data, status: "suppressed", score: 85, threshold: 80, veto: null, kill_reason: "duplicate_recent_alert",
+        kill_reason_label: label, alert: null,
+      },
+    });
+  };
+  await page.route(isDetail, rewrite);
+  try {
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await detailOpen(page);
+    const why = await page.$$eval("#detail-body .dt-verdict .dt-why", (els) => els.map((el) => el.textContent).join(" "));
+    await page.keyboard.press("Escape");
+    await detailClosed(page);
+    const says = "Scored 85, at or above the threshold of 80, but it was held back as a repeat of another signal on the same subject inside";
+    assert(why.includes(says), `the detail does not state the rule: "${why}"`);
+    assert(why.includes(`Recorded reason: ${label}`), `the detail leaves out the recorded reason: "${why}"`);
+    const claim = /\b(?:goes|went|gone) out\b|\bbriefed\b|second brief|\bsent\b|\bdelivered\b/i;
+    assert(!claim.test(why), `the detail claims a brief on the subject went out: "${why}"`);
+    assert(!claim.test(label), `the recorded reason claims a brief on the subject went out: "${label}"`);
   } finally {
     await page.unroute(isDetail, rewrite);
   }
@@ -1567,6 +1619,7 @@ try {
     await onDesk("a report's rows carry its own numbers and the signal's row is marked", rowsNumberedAsTheReport);
     await onDesk("a signal whose brief was superseded is told from the brief's own reason", supersededBriefToldFromItsAlert);
     await onDesk("a signal held back is called at or above the threshold only when its score is", heldBackScoreToldAsItIs);
+    await onDesk("a repeat whose holding brief was withdrawn never claims a brief went out", repeatClaimsNoBriefWentOut);
     await onDesk("a slow answer for an earlier window never paints over the window chosen last", slowWindowAnswerIsDropped);
     await onDesk("a slow tape answer never paints over the source chosen since", slowTapeAnswerIsDropped);
     await onDesk("a slow signals answer never paints over the history setting chosen since", slowSignalsAnswerIsDropped);

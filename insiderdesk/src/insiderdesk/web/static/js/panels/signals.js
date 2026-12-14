@@ -3,7 +3,7 @@
 // The window counts a signal from when the desk first saw it, as the funnel does.
 
 import { byId, fill, h, markNew, reconcile, setAttr, setText } from "../dom.js";
-import { DASH, etCell, etStamp, int, isNum, isText, parseTs, range, score, shortAddress, usd } from "../format.js";
+import { DASH, etCell, etStamp, figure, int, isNum, isText, parseTs, range, score, shortAddress, usd } from "../format.js";
 
 export const FATES = {
   briefed: { label: "Briefed", note: "" },
@@ -174,7 +174,7 @@ function renderAxis(threshold) {
   const axis = byId("sc-axis");
   if (axis.dataset.threshold === String(threshold)) return;
   axis.dataset.threshold = String(threshold);
-  setText(byId("sig-key"), `Each bar is a score out of 100, shaded by its fate; the upright line marks the threshold of ${int(threshold)}.`);
+  setText(byId("sig-key"), `Each bar is a score out of 100, shaded by its fate; the upright line marks the threshold of ${figure(threshold)}.`);
   const tick = (value, cls) => {
     const el = h("span", { class: `ax ${cls}` }, int(value));
     el.style.left = `${value}%`;
@@ -216,7 +216,7 @@ function update(tr, item, today, ctx) {
   meter.firstChild.style.width = `${value}%`;
   meter.lastChild.style.left = `${Math.max(0, Math.min(100, threshold))}%`;
   setText(cells[1].lastChild, has ? score(item.score) : DASH);
-  setAttr(cells[1], "title", has ? `score ${score(item.score)} of 100; the threshold is ${score(threshold)}` : "not scored");
+  setAttr(cells[1], "title", has ? `score ${figure(item.score)} of 100; the threshold is ${figure(threshold)}` : "not scored");
 
   const fate = FATES[item.status] || { label: text(item.status), note: "" };
   const fateEl = cells[2].firstChild;

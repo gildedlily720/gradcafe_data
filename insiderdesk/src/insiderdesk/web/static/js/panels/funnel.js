@@ -5,7 +5,7 @@
 // taken from the signals list, with the same window rule.
 
 import { byId, fill, h, jumpLink, reconcile, setText } from "../dom.js";
-import { etStamp, int, isNum, pct, share } from "../format.js";
+import { etStamp, figure, int, isNum, pct, share } from "../format.js";
 import { inWindow } from "./signals.js";
 
 export const SOURCE_NAMES = {
@@ -96,7 +96,7 @@ export function render(overview, ctx) {
   ].filter(Boolean);
   setText(
     byId("st-passed-sub"),
-    passedNotes.length ? passedNotes.join(", ") : `none scored ${int(ctx.threshold())} or more`,
+    passedNotes.length ? passedNotes.join(", ") : `none scored ${figure(ctx.threshold())} or more`,
   );
   setText(byId("st-briefs"), int(s.briefs));
   // What became of the briefs not delivered: still being tried, given up, or withdrawn (taken back

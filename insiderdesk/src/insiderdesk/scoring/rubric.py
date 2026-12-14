@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -51,7 +52,11 @@ _NOT_JSON = "which JSON cannot carry (the terminal serves the rubric as JSON)"
 
 
 class RubricError(ValueError):
-    pass
+    """A rubric that cannot be used, and why. A lone surrogate in the message (from a file name that
+    is not UTF-8, say) is written as its escape, so that the message can always be printed and served."""
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message.encode("utf-8", "backslashreplace").decode("utf-8"))
 
 
 class _Loader(yaml.SafeLoader):
@@ -104,9 +109,37 @@ def _number(value: Any, field: str, *, minimum: float | None = None, maximum: fl
     if not math.isfinite(number) or outside:
         bound = f" of {' and '.join(bounds)}" if bounds else ""
         raise RubricError(
-            f"{field} must be a number{bound}; it is {'empty' if value is None else repr(value)}"
+            f"{field} must be a number{bound}; it is {'empty' if value is None else _shown(value)}"
         )
     return number
+
+
+_TEN_TO: dict[int, int] = {}  # 10 to the power of a digit limit, computed once per limit
+
+
+def _long_integer(value: Any) -> str | None:
+    """What an integer too long to write out as text is (Python writes at most
+    ``sys.get_int_max_str_digits()`` digits; YAML builds longer ones from hexadecimal), else None.
+    It is compared with a power of ten rather than written out, which is slow for a long one, and a
+    rubric can repeat one through aliases tens of thousands of times."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        digits = getattr(sys, "get_int_max_str_digits", lambda: 0)()  # 0: no limit (before 3.10.7)
+        if digits and digits not in _TEN_TO:
+            _TEN_TO[digits] = 10**digits
+        if digits and abs(value) >= _TEN_TO[digits]:
+            return f"an integer of more than {digits:,} digits"
+    return None
+
+
+def _shown(value: Any) -> str:
+    """A value as a message quotes it: its repr, or what it is when it has none."""
+    kind = "mapping" if isinstance(value, dict) else type(value).__name__
+    try:
+        return repr(value)
+    except RecursionError:
+        return f"a {kind} nested too deep to write out"
+    except ValueError:  # an integer too long to write out, or a list or mapping holding one
+        return _long_integer(value) or f"a {kind} holding an integer too long to write out"
 
 
 def _points(section: str, name: str, value: Any, *, required: bool) -> None:
@@ -154,14 +187,20 @@ def _unservable(value: Any) -> str | None:
         return "binary data (!!binary)"
     if isinstance(value, float) and not math.isfinite(value):
         return repr(value)  # nan, inf, -inf
-    return None
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:  # "\uD800" in double quotes: half a character, which UTF-8 cannot write
+            return "text with a lone surrogate (an escape such as \\uD800)"
+    return _long_integer(value)
 
 
 def _plain(section: str, root: Any) -> None:
     """Every value in a section, including those the scorer does not read, must be something JSON
     can carry: text, a finite number, true or false, empty, a date, or a list or mapping of those.
-    YAML can also build binary data (``!!binary``), numbers that are not finite and, through an
-    alias, a list or mapping that contains itself. Each raises RubricError naming where it is."""
+    YAML can also build binary data (``!!binary``), numbers that are not finite or too long to write
+    out, text with a lone surrogate and, through an alias, a list or mapping that contains itself.
+    Each raises RubricError naming where it is."""
     seen = 0
     inside: dict[int, str] = {}  # the lists and mappings that hold the value at hand, and where
     todo: list[tuple[bool, Any, str, str]] = [(False, root, section, "")]  # no recursion: any depth
@@ -202,6 +241,16 @@ def validate(raw: dict[str, Any]) -> None:
     for section in REQUIRED_SECTIONS:
         if not isinstance(raw.get(section), dict):
             raise RubricError(f"rubric is missing the '{section}' section")
+    # Every value at all first, read or not: a rubric that loads can then be served, and no message
+    # below quotes a key or a value that cannot be written out.
+    for section in REQUIRED_SECTIONS:
+        _plain(section, raw[section])
+    version = raw.get("version", "unversioned")  # every score records it as text; the terminal shows it
+    try:
+        str(version).encode("utf-8")
+    except (ValueError, RecursionError):  # a lone surrogate (UnicodeEncodeError); an integer too long
+        what = _unservable(version) or _shown(version)
+        raise RubricError(f"rubric version must be text that can be written out; it is {what}") from None
     threshold = raw.get("threshold")
     if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 <= threshold <= 100:
         raise RubricError("rubric threshold must be a number between 0 and 100")
@@ -230,9 +279,6 @@ def validate(raw: dict[str, Any]) -> None:
     for name, fields in WHALE_RULES.items():
         parent, _, part = name.rpartition(".")
         _rule("whale_cluster", name, (room if parent else wc).get(part), fields)
-    # And every value at all, read or not, so that a rubric that loads can also be shown.
-    for section in REQUIRED_SECTIONS:
-        _plain(section, raw[section])
 
 
 def load_rubric(settings: Settings | None = None, path: Path | None = None) -> Rubric:
@@ -242,8 +288,8 @@ def load_rubric(settings: Settings | None = None, path: Path | None = None) -> R
     source = path or (settings.scoring_path if settings and settings.scoring_path else DEFAULT_RUBRIC_PATH)
     try:
         text = Path(source).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise RubricError(f"cannot read scoring rubric {source}: {exc}") from exc
+    except (OSError, ValueError) as exc:  # ValueError: not UTF-8, or a NUL in the path (from a .env)
+        raise RubricError(f"cannot read scoring rubric {str(source)!r}: {exc}") from exc
     try:
         raw = yaml.load(text, Loader=_Loader)  # a SafeLoader: no Python objects are built
     except yaml.YAMLError as exc:

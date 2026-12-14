@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import time
 from collections.abc import Callable, Iterable
@@ -334,7 +335,8 @@ class Engine:
 
         The bot's own interval, doubled per consecutive failed pass (up to
         :data:`MAX_BACKOFF_SECONDS`). After a failed pass, or one that finished with item errors,
-        the next is never scheduled before the bot's main host leaves its cool-down.
+        the next is never scheduled before the bot's main host leaves its cool-down. An interval the
+        bot cannot give, or one that is not a finite number, counts as 300 seconds.
         """
         state = self.state[name]
         if not state["enabled"]:
@@ -342,6 +344,8 @@ class Engine:
         try:
             delay = float(self.bots[name].interval())
         except Exception:
+            delay = 300.0
+        if not math.isfinite(delay):  # NaN would run the next pass at once, infinity never
             delay = 300.0
         failed = stats is None and state["failures"]
         if failed:
@@ -375,7 +379,11 @@ class Engine:
                 log.exception(
                     "%s: loop error (%s); next pass in %.0f s", BOT_TITLES.get(name, name), _why(exc), delay
                 )
-            state["next_run_at"] = iso(datetime.fromtimestamp(time.time() + delay, tz=utcnow().tzinfo))
+            try:  # a time past the calendar is shown as unknown; the loop goes on all the same
+                due = iso(datetime.fromtimestamp(time.time() + delay, tz=utcnow().tzinfo))
+            except (OverflowError, ValueError, OSError):
+                due = None
+            state["next_run_at"] = due
             await self._sleep(delay)
 
     async def _pipeline_loop(self) -> None:

@@ -58,7 +58,13 @@ cannot drift from the code.
      (superseded by a stronger signal) and its signal is suppressed as a duplicate, so one brief
      on the subject goes out, not two. A signal that one of those briefs still holds back
      supersedes none of them. That holds whichever arrived first: when a re-score lowers its own
-     signal's score, the duplicates the brief held back are scored again in that pass. A brief
+     signal's score, the duplicates the brief held back are scored again in that pass. Each
+     re-score of a signal whose brief has not gone out measures it again, as a newcomer would be,
+     against the briefs inside its cool-down written before its own: when one of them holds it back
+     now (its score fell, or the rubric changed), its brief is withdrawn before it is sent and the
+     signal is suppressed as a duplicate. A brief written after its own does not hold it back:
+     that brief's signal either had this brief inside its own cool-down and had to beat it, or
+     arrived after this brief's cool-down had run out. A brief
      that was withdrawn or given up never went out, so it holds nothing back: the duplicates
      decided within the cool-down before its signal was first recorded, or since, are scored
      again (in the same pass when a re-score of its own signal withdraws it, otherwise in the
@@ -181,6 +187,7 @@ that receive new evidence; older scores keep the version they were scored under.
 anything the desk cannot use is refused with the field or the YAML line named: a number left
 empty or written as words, a value YAML cannot build (a date such as `2026-13-01`), a value JSON
 cannot carry, even one the scorer does not read (binary data written with `!!binary`, `.nan` or
-`.inf`, a list or mapping that contains itself through an alias), or an `alert_cooldown_hours` over
-876000 (100 years). `doctor` reports it, CONVERGENCE will not start on it, and the terminal shows
-the problem where the rubric would be.
+`.inf`, text with a lone surrogate such as `"\uD800"`, an integer of more than 4,300 digits, a list
+or mapping that contains itself through an alias), a `version` that cannot be written as text, or
+an `alert_cooldown_hours` over 876000 (100 years). `doctor` reports it, CONVERGENCE will not start
+on it, and the terminal shows the problem where the rubric would be.

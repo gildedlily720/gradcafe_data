@@ -4,7 +4,9 @@ so a change to scoring.yaml that moves one of them fails loudly instead of silen
 from __future__ import annotations
 
 import copy
+import os
 import re
+import sys
 import time
 from dataclasses import replace
 
@@ -22,6 +24,14 @@ from insiderdesk.scoring.score import money
 @pytest.fixture(scope="module")
 def rubric():
     return load_rubric()
+
+
+# Python writes an integer out as text up to this many digits (0: any length, before 3.10.7), and
+# YAML builds longer ones from hexadecimal: HUGE has about 5,060.
+DIGITS = getattr(sys, "get_int_max_str_digits", lambda: 0)()
+HUGE = "0x" + "F" * 4200
+LONG = f"an integer of more than {DIGITS:,} digits"
+written_out = pytest.mark.skipif(not 0 < DIGITS < 5000, reason="this Python writes integers of any length")
 
 
 def members(n: int, usd: float = 300_000.0) -> list[ClusterMember]:
@@ -183,8 +193,25 @@ def test_yaml_nested_past_the_parsers_depth_is_a_rubric_error(tmp_path):
             "  base: 35\n  loop: &loop [*loop]\n ",
             "insider_buy.loop contains itself (at insider_buy.loop[0])",
         ),
+        # text UTF-8 cannot write, and an integer too long to write out (R8M-01)
+        (
+            "  base: 35 ",
+            '  base: 35\n  "caf\\uD800": 1\n ',
+            "a key of insider_buy is text with a lone surrogate (an escape such as \\uD800)",
+        ),
+        (
+            'version: "2026.12-1"',
+            'version: "2026.12-\\uD800"',
+            "rubric version must be text that can be written out; it is text with a lone surrogate",
+        ),
+        pytest.param(
+            "alert_cooldown_hours: 24",
+            f"alert_cooldown_hours: {HUGE}",
+            f"alert_cooldown_hours must be a number of at least 0 and at most 876000; it is {LONG}",
+            marks=written_out,
+        ),
     ],
-    ids=["yaml", "value", "binary", "loop"],
+    ids=["yaml", "value", "binary", "loop", "surrogate-key", "surrogate-version", "long-integer"],
 )
 def test_doctor_and_the_terminal_report_a_rubric_they_cannot_use(
     settings, store, tmp_path, capsys, old, new, problem
@@ -230,13 +257,27 @@ def override(tmp_path, old: str, new: str):
         ("  base: 35 ", "  base: 35\n  loop: &m {self: *m}\n ", "insider_buy.loop contains itself (at insider_buy.loop.self) through a YAML alias"),
         ("  base: 35 ", "  base: 35\n  order: &o !!omap [{a: *o}]\n ", "insider_buy.order contains itself (at insider_buy.order[0][1])"),
         ("  base: 40", "  base: 40\n  again: &w [1, [2, *w]]", "whale_cluster.again contains itself (at whale_cluster.again[1][1])"),
+        # "\uD800" in double quotes is half a character, which UTF-8 cannot write (R8M-01)
+        ("  base: 35 ", '  base: 35\n  note: "caf\\uD800"\n ', "insider_buy.note is text with a lone surrogate (an escape such as \\uD800), which JSON cannot carry"),
+        ("  base: 35 ", '  base: 35\n  "\\uDFFF": 1\n ', "a key of insider_buy is text with a lone surrogate"),
+        ("    - {min: 5000000, points: 25}", '    - {min: 5000000, points: 25, tags: [ok, "\\uDC00"]}', "insider_buy.size[0].tags[1] is text with a lone surrogate"),
+        ('version: "2026.12-1"', 'version: "\\uD800"', "rubric version must be text that can be written out; it is text with a lone surrogate"),
+        # YAML builds an integer of any length from hexadecimal; Python writes out only so many digits
+        pytest.param("  base: 35 ", f"  base: 35\n  big: {HUGE}\n ", f"insider_buy.big is {LONG}, which JSON cannot carry", marks=written_out),
+        pytest.param("    ten_percent_owner: 5\n", f"    ten_percent_owner: 5\n    ? {HUGE}\n    : 1\n", f"a key of insider_buy.role is {LONG}", marks=written_out),
+        pytest.param('version: "2026.12-1"', f"version: {HUGE}", f"rubric version must be text that can be written out; it is {LONG}", marks=written_out),
+        pytest.param('version: "2026.12-1"', f"version: [2026, {HUGE}]", "it is a list holding an integer too long to write out", marks=written_out),
     ],
-    ids=["binary-in-a-tier", "binary-key", "binary-in-a-set", "nan", "inf-in-a-rule", "mapping-loop", "omap-loop", "nested-loop"],
+    ids=["binary-in-a-tier", "binary-key", "binary-in-a-set", "nan", "inf-in-a-rule", "mapping-loop", "omap-loop", "nested-loop",
+         "lone-surrogate", "lone-surrogate-key", "lone-surrogate-in-a-tier", "lone-surrogate-version",
+         "integer-too-long", "integer-too-long-key", "integer-too-long-version", "integer-too-long-in-a-version"],
 )  # fmt: skip
 def test_a_value_json_cannot_carry_is_a_rubric_error_that_names_where_it_is(tmp_path, old, new, problem):
     """The terminal serves every section as it is (/api/rubric), values the scorer never reads
-    included: binary data, a number that is not finite or, through an alias, a list or mapping that
-    contains itself is refused when the rubric loads, by name, never left to fail as a 500 there."""
+    included: binary data, a number that is not finite or too long to write out, text with a lone
+    surrogate or, through an alias, a list or mapping that contains itself is refused when the rubric
+    loads, by name, never left to fail as a 500 there. So is a version that cannot be written as text,
+    which every score records and the terminal shows."""
     with pytest.raises(RubricError, match=re.escape(problem)):
         load_rubric(path=override(tmp_path, old, new))
 
@@ -261,6 +302,33 @@ def test_plain_values_the_scorer_does_not_read_still_load_and_are_served(setting
     served = TestClient(create_app(settings, store), base_url="http://127.0.0.1").get("/api/rubric")
     assert served.status_code == 200 and "error" not in served.json()
     assert served.json()["insider_buy"]["base"] == loaded.insider_buy["base"] == 35
+
+
+def test_a_rubric_path_that_is_not_utf8_is_named_with_an_escape(settings, store, tmp_path, capsys):
+    """A file name that is not UTF-8 reaches Python with a lone surrogate standing for each byte it
+    cannot decode. A rubric error naming that path writes the surrogate as its escape, so the terminal
+    can serve it and ``doctor`` can print it."""
+    from fastapi.testclient import TestClient
+
+    from helpers import run
+    from insiderdesk import cli
+    from insiderdesk.web import create_app
+
+    if os.name != "posix" or sys.platform == "darwin":
+        pytest.skip("only a POSIX file system other than macOS keeps file names as bytes")
+    path = tmp_path / "caf\udce9.yaml"  # the bytes b"caf\xe9.yaml": Latin-1, not UTF-8
+    path.write_text("threshold: [80\n", encoding="utf-8")
+    assert os.fsencode(path).endswith(b"caf\xe9.yaml")
+    settings.scoring_path = path
+    client = TestClient(create_app(settings, store), base_url="http://127.0.0.1")
+    overview, rubric = client.get("/api/overview"), client.get("/api/rubric")
+    assert (overview.status_code, rubric.status_code) == (200, 200)
+    with pytest.raises(RubricError) as caught:
+        load_rubric(settings)
+    assert str(caught.value).startswith(f"scoring rubric {tmp_path}{os.sep}caf\\udce9.yaml is not valid YAML")
+    assert overview.json()["rubric_error"] == rubric.json()["error"] == str(caught.value)
+    assert run(cli._doctor(settings, offline=True)) == 1
+    assert "caf\\udce9.yaml is not valid YAML" in capsys.readouterr().out
 
 
 def test_aliases_that_expand_past_any_hand_written_rubric_are_refused_quickly(tmp_path):
@@ -773,3 +841,22 @@ def test_a_broken_number_reads_as_missing_in_every_reason(rubric):
     ]
     assert "n/a net buying combined" in reasons and "holding increased n/a" in reasons
     assert not any(re.search(r"\b(?:inf|nan)\b", text, re.IGNORECASE) for text in reasons), reasons
+
+
+@written_out
+def test_an_integer_is_too_long_exactly_when_it_has_more_digits_than_python_writes_out():
+    """The check compares with a power of ten instead of writing the integer out: the longest integer
+    Python writes is accepted, one digit more is refused, and so is its negative."""
+    from insiderdesk.scoring.rubric import _long_integer
+
+    assert _long_integer(10**DIGITS - 1) is None and _long_integer(-(10**DIGITS - 1)) is None
+    assert _long_integer(10**DIGITS) == LONG and _long_integer(-(10**DIGITS)) == LONG
+    assert _long_integer(True) is None and _long_integer(2.5) is None
+
+
+def test_a_nul_in_the_rubric_path_is_a_rubric_error(tmp_path):
+    """Made up: INSIDERDESK_SCORING holding a NUL byte, which only a .env file can carry. Reading the
+    path raises a plain ValueError, which must be a RubricError like any rubric that cannot be read, so
+    that the terminal answers with the reason rather than a 500."""
+    with pytest.raises(RubricError, match=r"cannot read scoring rubric '.*x\\x00y\.yaml'"):
+        load_rubric(path=tmp_path / "x\x00y.yaml")

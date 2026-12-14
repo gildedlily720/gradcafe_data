@@ -32,6 +32,15 @@ GENERIC_USER_AGENT = f"insiderdesk/{__version__} (public filings monitor)"
 # 100 years, as the rubric's cool-down: a longer limit is no different in practice, and the date
 # arithmetic that counts it from a publication time must stay inside the calendar.
 MAX_ALERT_AGE_HOURS = 876_000.0
+# A source polled, or the wallet list rebuilt, less often than weekly leaves the desk days behind,
+# and the engine must still be able to write down when the next pass is due.
+MAX_INTERVAL_SECONDS = 604_800.0  # 7 days
+MAX_WINDOW_SECONDS = 2 * MAX_INTERVAL_SECONDS  # 14 days: a whale window must outlast the poll interval
+# Day counts (cluster spans, the backfill, wallet activity, the paper hold), as the age limit: the
+# date arithmetic that counts them from today must stay inside the calendar.
+MAX_DAYS = 36_500  # 100 years
+_WEEK = f"at most {MAX_INTERVAL_SECONDS:.0f} (7 days)"
+_CENTURY = f"at most {MAX_DAYS} (100 years)"
 
 # name -> (default, description). Keep in sync with .env.example and README.md.
 ENV_VARS: dict[str, tuple[str, str]] = {
@@ -62,27 +71,35 @@ ENV_VARS: dict[str, tuple[str, str]] = {
         "250000",
         "Keep only open-market purchases (code P) totalling at least this many dollars.",
     ),
-    "FORM4_POLL_SECONDS": ("300", "How often to pull the EDGAR current-filings feed while EDGAR is open."),
+    "FORM4_POLL_SECONDS": (
+        "300",
+        f"How often to pull the EDGAR current-filings feed while EDGAR is open. At least 30, {_WEEK}.",
+    ),
     "FORM4_CLUSTER_DAYS": (
         "14",
-        "Days either side of a purchase for counting distinct insiders buying the same issuer.",
+        f"Days either side of a purchase for counting distinct insiders buying the same issuer. At least "
+        f"1, {_CENTURY}.",
     ),
     # --- bot 2: CONGRESS RADAR --------------------------------------------------------------
-    "HOUSE_POLL_SECONDS": ("600", "How often to re-check the House Clerk disclosure index."),
-    "SENATE_POLL_SECONDS": ("900", "How often to re-check the Senate eFD search."),
+    "HOUSE_POLL_SECONDS": (
+        "600",
+        f"How often to re-check the House Clerk disclosure index. At least 60, {_WEEK}.",
+    ),
+    "SENATE_POLL_SECONDS": ("900", f"How often to re-check the Senate eFD search. At least 120, {_WEEK}."),
     "CONGRESS_MIN_USD": (
         "15001",
         "Ignore PTR rows whose amount range tops out below this (lowest bracket is $1,001-$15,000).",
     ),
     "CONGRESS_CLUSTER_DAYS": (
         "30",
-        "Days either side of a trade for counting distinct members trading the same ticker the same way.",
+        "Days either side of a trade for counting distinct members trading the same ticker the same way. "
+        f"At least 1, {_CENTURY}.",
     ),
     "CONGRESS_BACKFILL_DAYS": (
         "45",
         "Days of PTRs, by filing date, that each listing reads. On first start, reports in that window "
         "published more than ALERT_MAX_AGE_HOURS earlier (a day more for a date-only stamp) are loaded "
-        "as context and never alerted; newer ones are news and can alert.",
+        f"as context and never alerted; newer ones are news and can alert. At most {MAX_DAYS} (100 years).",
     ),
     # --- bot 3: WHALE TRACKER ---------------------------------------------------------------
     "WHALE_TOP_N": (
@@ -97,7 +114,7 @@ ENV_VARS: dict[str, tuple[str, str]] = {
     "WHALE_ACTIVE_DAYS": (
         "30",
         "Track only wallets that traded within this many days (most all-time leaders are dormant). "
-        "0 = no activity requirement.",
+        f"At most {MAX_DAYS} (100 years); 0 = no activity requirement.",
     ),
     "WHALE_MIN_PROFIT_RATIO": (
         "0.02",
@@ -108,12 +125,13 @@ ENV_VARS: dict[str, tuple[str, str]] = {
     "WHALE_POLL_SECONDS": (
         "60",
         "How often to pull recent trades for the tracked wallets. At least 30 (never more than two "
-        "polling rounds a minute).",
+        f"polling rounds a minute), {_WEEK}.",
     ),
     "WHALE_WINDOW_SECONDS": (
         "900",
         "Cluster window: wallets must buy the same outcome within this many seconds. Must be longer "
-        "than WHALE_POLL_SECONDS, or every poll starts cold and no live signal can appear.",
+        "than WHALE_POLL_SECONDS, or every poll starts cold and no live signal can appear. At most "
+        f"{MAX_WINDOW_SECONDS:.0f} (14 days).",
     ),
     "WHALE_MIN_WALLETS": (
         "3",
@@ -125,7 +143,10 @@ ENV_VARS: dict[str, tuple[str, str]] = {
         "A wallet counts toward a cluster when its net buying of the outcome inside the window is at "
         "least this many dollars.",
     ),
-    "WHALE_LEADERBOARD_REFRESH_SECONDS": ("3600", "How often to rebuild the tracked wallet list."),
+    "WHALE_LEADERBOARD_REFRESH_SECONDS": (
+        "3600",
+        f"How often to rebuild the tracked wallet list. At least 300, {_WEEK}.",
+    ),
     # --- bot 4: CONVERGENCE -----------------------------------------------------------------
     "CONVERGENCE_THRESHOLD": ("80", "Signals scoring below this (0-100) die and are never briefed."),
     "INSIDERDESK_SCORING": ("", "Path to a scoring.yaml overriding the packaged rubric."),
@@ -155,7 +176,8 @@ ENV_VARS: dict[str, tuple[str, str]] = {
     ),
     "PAPER_HOLD_DAYS": (
         "90",
-        "The paper ledger closes a stock position this many calendar days after entry. 0 = never close.",
+        "The paper ledger closes a stock position this many calendar days after entry. "
+        f"At most {MAX_DAYS} (100 years); 0 = never close.",
     ),
     # --- runtime ----------------------------------------------------------------------------
     "INSIDERDESK_DB": ("", "Path of the SQLite database (default: <project>/var/insiderdesk.db)."),
@@ -338,7 +360,7 @@ def _num(
     if minimum is not None and value < minimum:
         raise ValueError(f"{key}={raw!r} must be >= {minimum}")
     if maximum is not None and value > maximum:
-        raise ValueError(f"{key}={raw!r} must be <= {maximum:g}")
+        raise ValueError(f"{key}={raw!r} must be <= {maximum:.15g}")
     return value
 
 
@@ -410,8 +432,8 @@ class Settings:
         threshold = _num(env, "CONVERGENCE_THRESHOLD", float, 0)
         if threshold > 100:
             raise ValueError("CONVERGENCE_THRESHOLD must be between 0 and 100")
-        whale_poll = _num(env, "WHALE_POLL_SECONDS", float, 30)
-        whale_window = _num(env, "WHALE_WINDOW_SECONDS", float, 60)
+        whale_poll = _num(env, "WHALE_POLL_SECONDS", float, 30, MAX_INTERVAL_SECONDS)
+        whale_window = _num(env, "WHALE_WINDOW_SECONDS", float, 60, MAX_WINDOW_SECONDS)
         if whale_window <= whale_poll:
             # The engine pauses the poll interval after each run, so two polls of one wallet are
             # always further apart than that: every poll would start cold and every row be history.
@@ -433,29 +455,31 @@ class Settings:
             senate_accept_agreement=text("SENATE_EFD_ACCEPT_AGREEMENT").lower() in _TRUE,
             senate_agreement_sha256=text("SENATE_EFD_AGREEMENT_SHA256").lower(),
             form4_min_usd=_num(env, "FORM4_MIN_USD", float, 0),
-            form4_poll_seconds=_num(env, "FORM4_POLL_SECONDS", float, 30),
-            form4_cluster_days=_num(env, "FORM4_CLUSTER_DAYS", int, 1),
-            house_poll_seconds=_num(env, "HOUSE_POLL_SECONDS", float, 60),
-            senate_poll_seconds=_num(env, "SENATE_POLL_SECONDS", float, 120),
+            form4_poll_seconds=_num(env, "FORM4_POLL_SECONDS", float, 30, MAX_INTERVAL_SECONDS),
+            form4_cluster_days=_num(env, "FORM4_CLUSTER_DAYS", int, 1, MAX_DAYS),
+            house_poll_seconds=_num(env, "HOUSE_POLL_SECONDS", float, 60, MAX_INTERVAL_SECONDS),
+            senate_poll_seconds=_num(env, "SENATE_POLL_SECONDS", float, 120, MAX_INTERVAL_SECONDS),
             congress_min_usd=_num(env, "CONGRESS_MIN_USD", float, 0),
-            congress_cluster_days=_num(env, "CONGRESS_CLUSTER_DAYS", int, 1),
-            congress_backfill_days=_num(env, "CONGRESS_BACKFILL_DAYS", int, 0),
+            congress_cluster_days=_num(env, "CONGRESS_CLUSTER_DAYS", int, 1, MAX_DAYS),
+            congress_backfill_days=_num(env, "CONGRESS_BACKFILL_DAYS", int, 0, MAX_DAYS),
             whale_top_n=whale_top_n,
             whale_leaderboard_period=period,
-            whale_active_days=_num(env, "WHALE_ACTIVE_DAYS", int, 0),
+            whale_active_days=_num(env, "WHALE_ACTIVE_DAYS", int, 0, MAX_DAYS),
             whale_min_profit_ratio=_num(env, "WHALE_MIN_PROFIT_RATIO", float, 0),
             whale_poll_seconds=whale_poll,
             whale_window_seconds=whale_window,
             whale_min_wallets=whale_min_wallets,
             whale_min_trade_usd=_num(env, "WHALE_MIN_TRADE_USD", float, 0),
-            whale_leaderboard_refresh_seconds=_num(env, "WHALE_LEADERBOARD_REFRESH_SECONDS", float, 300),
+            whale_leaderboard_refresh_seconds=_num(
+                env, "WHALE_LEADERBOARD_REFRESH_SECONDS", float, 300, MAX_INTERVAL_SECONDS
+            ),
             convergence_threshold=threshold,
             scoring_path=Path(scoring).expanduser() if scoring else None,
             alert_max_age_hours=_num(env, "ALERT_MAX_AGE_HOURS", float, 0, MAX_ALERT_AGE_HOURS),
             price_provider=provider,
             polygon_rpc_url="none" if rpc.lower() in _OFF else rpc,
             paper_stake_usd=_num(env, "PAPER_STAKE_USD", float, 0),
-            paper_hold_days=_num(env, "PAPER_HOLD_DAYS", int, 0),
+            paper_hold_days=_num(env, "PAPER_HOLD_DAYS", int, 0, MAX_DAYS),
             db_path=Path(db).expanduser() if db else PROJECT_DIR / "var" / "insiderdesk.db",
             host=text("INSIDERDESK_HOST") or "127.0.0.1",
             port=_num(env, "INSIDERDESK_PORT", int, 1),

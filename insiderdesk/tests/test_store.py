@@ -18,6 +18,7 @@ from insiderdesk.models import (
     ERROR,
     KEPT,
     KILLED,
+    KIND_CONGRESS_TRADE,
     KIND_INSIDER_BUY,
     SRC_FORM4,
     SRC_HOUSE,
@@ -294,6 +295,42 @@ def test_an_alert_that_was_not_sent_is_withdrawn_or_given_up_never_deleted(store
         "withdrawn": 0,
         "given_up": 1,
     }
+
+
+def test_live_alerts_for_subject_are_every_brief_that_can_hold_a_signal_back(store: Store):
+    """Every alert of the kind on the subject that was not withdrawn or given up, written at or after
+    ``since``, latest first. A brief written again after its withdrawal counts from then."""
+    sids = [store.upsert_signal(signal(f"k{n}"))[0] for n in range(5)]
+    elsewhere, _ = store.upsert_signal(signal("k9", "INIT"))
+    start = utcnow() - timedelta(days=3)
+
+    def stamp(hours: float) -> str:
+        return iso(start + timedelta(hours=hours))
+
+    def brief(sid: int, hours: float, *, kind: str = KIND_INSIDER_BUY, subject: str = "ACME") -> int:
+        aid, _ = store.create_alert(sid, kind=kind, subject=subject, score=90.0, brief="b")
+        store.execute("UPDATE alerts SET created_at = ? WHERE id = ?", (stamp(hours), aid))
+        return aid
+
+    sent = brief(sids[0], 0)
+    store.mark_alert_delivered(sent, "console")
+    waiting = brief(sids[1], 2)
+    withdrawn = brief(sids[2], 3)
+    assert store.withdraw_alert(withdrawn, "superseded by a stronger signal")
+    assert store.give_up_alert(brief(sids[3], 4), "no longer news before it could be sent")
+    brief(sids[4], 5, kind=KIND_CONGRESS_TRADE)  # another kind of signal on the same subject
+    brief(elsewhere, 6, subject="INIT")
+
+    def live(since: str | None = None) -> list[int]:
+        return [a["id"] for a in store.live_alerts_for_subject(KIND_INSIDER_BUY, "ACME", since=since)]
+
+    assert live() == [waiting, sent]
+    assert live(stamp(0)) == [waiting, sent]  # the bound is inclusive
+    assert live(stamp(0.01)) == [waiting]
+    assert live(stamp(2.01)) == []
+    store.create_alert(sids[2], kind=KIND_INSIDER_BUY, subject="ACME", score=95.0, brief="b2")
+    assert live(stamp(2.01)) == [withdrawn]  # written again now, under its first id
+    assert live() == [withdrawn, waiting, sent]
 
 
 def test_a_brief_that_will_not_go_out_reopens_what_it_held_back_in_the_same_transaction(

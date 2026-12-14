@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -15,11 +16,12 @@ import pytest
 from helpers import no_sleep, run
 from insiderdesk import engine as engine_module
 from insiderdesk.bots.base import Bot
-from insiderdesk.config import Settings
+from insiderdesk.config import MAX_DAYS, MAX_INTERVAL_SECONDS, MAX_WINDOW_SECONDS, Settings
 from insiderdesk.engine import Engine
 from insiderdesk.http import ConfigurationError, HostBlocked, Http
 from insiderdesk.models import BOT_BRIEF, BOT_CONGRESS, BOT_CONVERGENCE, BOT_FORM4, BOT_WHALES, RunStats
 from insiderdesk.store import Store
+from insiderdesk.timeutil import iso, parse_iso, utcnow
 
 
 def make_bot(name: str, behaviour, *, enabled=(True, ""), pending=None, interval=0.01):
@@ -440,6 +442,100 @@ def test_a_loop_that_ends_anyway_closes_the_desk_with_an_error(settings, store, 
         for r in caplog.records
     ), caplog.text
     assert calls[BOT_WHALES], "the other loops ran until the desk closed"
+
+
+@pytest.mark.parametrize("interval", [1e12, math.inf, math.nan], ids=["year-33715", "inf", "nan"])
+def test_a_next_pass_past_the_calendar_never_ends_a_bot_loop(settings, store, interval):
+    """A next pass the calendar cannot hold (1e12 seconds from now is in the year 33715) raised in
+    the loop after the first pass, and the desk closed (R8M-04). Its time is now unknown and the bot
+    waits it out. An interval that is not a finite number counts as 300 seconds: NaN would run the
+    next pass at once, infinity never."""
+    specs = {
+        BOT_FORM4: make_bot(BOT_FORM4, lambda n: RunStats(scanned=1), interval=interval),
+        BOT_WHALES: make_bot(BOT_WHALES, lambda n: RunStats(), interval=0.01),
+    }
+    engine, http, calls = engine_with(settings, store, specs)
+
+    async def go():
+        task = asyncio.create_task(engine.run_forever())
+        try:
+            await asyncio.sleep(0.3)
+            assert not task.done(), task
+        finally:
+            engine.stop()
+            await asyncio.wait_for(task, 5)
+            await http.aclose()
+
+    started = time.time()
+    run(go())
+    assert len(calls[BOT_FORM4]) == 1 and len(calls[BOT_WHALES]) > 1
+    due = engine.state[BOT_FORM4]["next_run_at"]
+    if math.isfinite(interval):
+        assert due is None
+    else:
+        assert parse_iso(due).timestamp() == pytest.approx(started + 300, abs=5)
+
+
+def test_the_desk_runs_with_every_interval_and_day_count_at_its_maximum(settings, store, monkeypatch, capsys):
+    """Each maximum (tests/test_config.py) keeps the time arithmetic inside the calendar: the source
+    loops write down a next pass a week ahead and go on, and CONVERGENCE (which reads both cluster
+    windows) and BRIEF score and brief fresh signals with no error."""
+    from factories import congress_signal, insider_signal
+    from insiderdesk.bots.brief import Brief
+    from insiderdesk.bots.convergence import Convergence
+
+    polls = ("FORM4_POLL_SECONDS", "HOUSE_POLL_SECONDS", "SENATE_POLL_SECONDS", "WHALE_POLL_SECONDS")
+    days = ("FORM4_CLUSTER_DAYS", "CONGRESS_CLUSTER_DAYS", "CONGRESS_BACKFILL_DAYS", "WHALE_ACTIVE_DAYS")
+    env = dict.fromkeys((*polls, "WHALE_LEADERBOARD_REFRESH_SECONDS"), f"{MAX_INTERVAL_SECONDS:.0f}")
+    env.update(dict.fromkeys((*days, "PAPER_HOLD_DAYS"), str(MAX_DAYS)))
+    env["WHALE_WINDOW_SECONDS"] = f"{MAX_WINDOW_SECONDS:.0f}"
+    limits = Settings.load(env, use_files=False)
+    for name in env:
+        setattr(settings, name.lower(), getattr(limits, name.lower()))
+    now = utcnow()
+    insider, _ = store.upsert_signal(insider_signal(published_at=iso(now)))
+    congress, _ = store.upsert_signal(
+        congress_signal(published_at=iso(now), event_time=now.date().isoformat())
+    )
+    specs = {
+        BOT_FORM4: make_bot(BOT_FORM4, lambda n: RunStats(), interval=settings.form4_poll_seconds),
+        BOT_CONGRESS: make_bot(BOT_CONGRESS, lambda n: RunStats(), interval=settings.senate_poll_seconds),
+        BOT_WHALES: make_bot(BOT_WHALES, lambda n: RunStats(), interval=settings.whale_poll_seconds),
+        BOT_CONVERGENCE: (Convergence, []),
+        BOT_BRIEF: (Brief, []),
+    }
+    engine, http, calls = engine_with(settings, store, specs)
+    monkeypatch.setattr(engine_module, "PIPELINE_TICK_SECONDS", 0.01)
+
+    async def go():
+        task = asyncio.create_task(engine.run_forever())
+        try:
+            for _ in range(100):
+                await asyncio.sleep(0.05)
+                if all(
+                    store.get_signal(sid)["status"] in {"briefed", "killed"} for sid in (insider, congress)
+                ):
+                    break
+            assert not task.done(), task
+        finally:
+            engine.stop()
+            await asyncio.wait_for(task, 5)
+            await http.aclose()
+
+    run(go())
+    assert {name: len(calls[name]) for name in (BOT_FORM4, BOT_CONGRESS, BOT_WHALES)} == dict.fromkeys(
+        (BOT_FORM4, BOT_CONGRESS, BOT_WHALES), 1
+    )
+    for name in (BOT_FORM4, BOT_CONGRESS, BOT_WHALES):
+        due = parse_iso(engine.state[name]["next_run_at"])
+        assert (due - now).total_seconds() == pytest.approx(MAX_INTERVAL_SECONDS, abs=60), name
+    status = store.bot_status()
+    assert status[BOT_CONVERGENCE]["last_run"]["errors"] == 0 and status[BOT_BRIEF]["last_run"]["errors"] == 0
+    assert store.get_signal(insider)["status"] == "briefed" and "INSIDER BUY" in capsys.readouterr().out
+    row = store.get_signal(congress)
+    assert (row["status"], row["kill_reason"]) in {("briefed", None), ("killed", "score_below_threshold")}, (
+        row
+    )
 
 
 # --- one desk per database -----------------------------------------------------------------------------

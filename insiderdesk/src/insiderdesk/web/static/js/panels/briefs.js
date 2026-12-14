@@ -2,7 +2,7 @@
 // with the time, the score and how delivery went, for the briefs written in the chosen window.
 
 import { byId, h, markNew, reconcile, setAttr, setText } from "../dom.js";
-import { ago, etStamp, int, isNum, isText, parseTs, score } from "../format.js";
+import { ago, etStamp, figure, int, isNum, isText, parseTs, score } from "../format.js";
 
 const LIMIT = 200;
 const state = { items: [], seen: new Set(), primed: false, ctx: null };
@@ -112,7 +112,7 @@ function paint(fresh) {
       empty,
       state.items.length
         ? `No brief was written ${label}. A wider window in the masthead shows older ones.`
-        : `No briefs yet. BRIEF writes one when a candidate scores ${int(ctx.threshold())} or more and sends it to Discord, ` +
+        : `No briefs yet. BRIEF writes one when a candidate scores ${figure(ctx.threshold())} or more and sends it to Discord, ` +
             "or to the console when no webhook is set.",
     );
   }

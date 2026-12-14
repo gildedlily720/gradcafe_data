@@ -3,7 +3,7 @@
 // under Settings, and totals for the chosen window.
 
 import { byId, fill, h, reconcile, setAttr, setText } from "../dom.js";
-import { DASH, ago, duration, etParts, etStamp, every, humanize, int, interval, isNum, isText, nextRun, parseTs, price, usd } from "../format.js";
+import { DASH, ago, duration, etParts, etStamp, every, figure, humanize, int, interval, isNum, isText, nextRun, parseTs, price, usd } from "../format.js";
 
 /** What each RunStats field means for each kind of bot. */
 const TOTALS = {
@@ -54,7 +54,7 @@ const SETTINGS = {
   tracked: ["Wallets followed", int],
   build_summary: ["Wallet list", (v) => v],
   open_clusters: ["Clusters forming now", int],
-  threshold: ["Threshold", int],
+  threshold: ["Threshold", figure],
   rubric_version: ["Rubric", (v) => v],
   alert_cooldown_hours: ["Cool-down between briefs on one subject", unit("hours")],
   realert_min_gain: ["A repeat brief needs a score gain of", unit("points")],
@@ -79,7 +79,7 @@ const FACTS = {
     isNum(a.open_clusters) ? `${int(a.open_clusters)} ${a.open_clusters === 1 ? "cluster" : "clusters"} forming` : "",
   ],
   convergence: (a) => [
-    isNum(a.threshold) ? `passes a score of ${int(a.threshold)} or more` : "",
+    isNum(a.threshold) ? `passes a score of ${figure(a.threshold)} or more` : "",
     isText(a.rubric_version) ? `rubric ${a.rubric_version}` : "",
   ],
   brief: (a) => [

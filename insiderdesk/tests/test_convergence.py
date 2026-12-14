@@ -1025,15 +1025,18 @@ def test_a_duplicate_of_a_sent_brief_stays_held_back_beside_a_later_brief_not_se
     assert store.alert_for_signal(d) is None and store.get_signal(d)["status"] == SIG_SUPPRESSED
 
 
+@pytest.mark.parametrize("brief_written", [False, True], ids=["d-waiting", "d-briefed-503"])
 def test_a_winner_that_a_sent_brief_holds_back_later_hands_back_the_brief_it_superseded(
-    settings, store, monkeypatch, tmp_path
+    settings, store, monkeypatch, tmp_path, brief_written
 ):
     """S0's brief (85) goes out; D (90), first recorded 20 hours later, is its duplicate. S1 (85),
     outside S0's cool-down, passes; its brief is written, but Discord answers 503. D's filing is then
     amended (98): D beats both briefs by ``realert_min_gain``, supersedes S1's and waits for BRIEF.
-    Before BRIEF runs again, the desk restarts with ``realert_min_gain`` raised to 15, and D's filing
-    is refreshed: S0's brief holds D back now. D will never be briefed, so the duplicate it held back
-    is scored again in that pass: S1's brief is written again and goes out."""
+    The desk then restarts with ``realert_min_gain`` raised to 15, and D's filing is refreshed: S0's
+    brief holds D back now. D will never be briefed, so the duplicate it held back is scored again in
+    that pass: S1's brief is written again and goes out. So also when BRIEF wrote D's brief before the
+    restart (Discord answered 503): D scores what it did, but its brief not sent yet is measured again
+    under the rubric in effect, and withdrawn."""
     stricter = tmp_path / "scoring.yaml"
     stricter.write_text(
         DEFAULT_RUBRIC_PATH.read_text(encoding="utf-8").replace(
@@ -1057,12 +1060,20 @@ def test_a_winner_that_a_sent_brief_holds_back_later_hands_back_the_brief_it_sup
         desk.converge()
         assert (store.get_signal(d)["status"], store.get_signal(d)["score"]) == (SIG_PASSED, 98)
         assert store.alert_for_signal(s1)["status"] == "withdrawn"
+        if brief_written:
+            desk.at(26.2)
+            desk.brief(503)
+            assert store.alert_for_signal(d)["status"] == "pending"
         settings.scoring_path = stricter
         desk.at(26.5)
         store.upsert_signal(amended)  # refreshed
         desk.converge()
         row = store.get_signal(d)
-        assert (row["status"], row["kill_reason"]) == (SIG_SUPPRESSED, "duplicate_recent_alert")
+        assert (row["status"], row["kill_reason"], row["score"]) == (
+            SIG_SUPPRESSED,
+            "duplicate_recent_alert",
+            98,
+        )
         assert store.get_signal(s1)["status"] == SIG_PASSED
         desk.at(27)
         desk.brief()
@@ -1075,6 +1086,14 @@ def test_a_winner_that_a_sent_brief_holds_back_later_hands_back_the_brief_it_sup
         "written again after a withdrawal: withdrawn before it was sent: superseded by a stronger signal on "
         f"ACME (signal {d}, score 98)"
     )
+    if brief_written:
+        s0 = store.find_signal(KIND_INSIDER_BUY, S0_FILED)["id"]
+        assert store.alert_for_signal(d)["status_reason"] == (
+            "withdrawn before it was sent: re-scored 98, no longer 15 points above the earlier brief on ACME "
+            f"(signal {s0}, score 85)"
+        )
+    else:
+        assert store.alert_for_signal(d) is None
 
 
 def test_a_winner_supersedes_every_brief_not_sent_yet_inside_its_cooldown(settings, store, monkeypatch):
@@ -1114,3 +1133,223 @@ def test_a_winner_supersedes_every_brief_not_sent_yet_inside_its_cooldown(settin
         alert, row = store.alert_for_signal(p), store.get_signal(p)
         assert (alert["status"], alert["status_reason"]) == ("withdrawn", why)
         assert (row["status"], row["kill_reason"]) == (SIG_SUPPRESSED, "duplicate_recent_alert")
+
+
+# --- a brief not sent yet is measured again when its signal is re-scored ---------------------------
+@pytest.mark.parametrize("brief_written", [False, True], ids=["d-waiting", "d-briefed-503"])
+def test_a_winner_amended_back_under_the_margin_over_a_sent_brief_is_its_duplicate_again(
+    settings, store, monkeypatch, brief_written
+):
+    """S0's brief (85) goes out. D (90), first recorded 20 hours later, is its duplicate. D's filing is
+    amended (98): D beats S0's brief by ``realert_min_gain`` and passes. An hour later it is amended
+    back (90), before any brief of D goes out: D is S0's duplicate again and only S0's brief goes out.
+    So also when BRIEF wrote D's brief in between (Discord answered 503): the brief not sent yet is
+    measured again at D's new score against the brief written before it, and withdrawn."""
+    with respx.mock(assert_all_called=False) as router:
+        desk = ClockedDesk(settings, store, monkeypatch, router)
+        s0, _ = store.upsert_signal(insider_signal(accession=S0_FILED, published_at=desk.at(0)))
+        desk.converge()
+        desk.brief()
+        d_stamp = desk.at(20)
+        d, _ = store.upsert_signal(insider_signal(accession=D_FILED, amount=6_000_000, published_at=d_stamp))
+        desk.converge()
+        desk.at(21)
+        store.upsert_signal(
+            insider_signal(accession=D_FILED, amount=6_000_000, new_position=True, published_at=d_stamp)
+        )
+        desk.converge()
+        assert (store.get_signal(d)["status"], store.get_signal(d)["score"]) == (SIG_PASSED, 98)
+        if brief_written:
+            desk.at(21.5)
+            desk.brief(503)
+            assert store.alert_for_signal(d)["status"] == "pending"
+        desk.at(22)
+        store.upsert_signal(insider_signal(accession=D_FILED, amount=6_000_000, published_at=d_stamp))
+        desk.converge()
+        row = store.get_signal(d)
+        assert (row["status"], row["kill_reason"], row["score"]) == (
+            SIG_SUPPRESSED,
+            "duplicate_recent_alert",
+            90,
+        )
+        desk.at(23)  # Discord is back
+        desk.brief()
+        desk.converge()
+        desk.brief()
+    assert desk.sent() == [S0_FILED]
+    if brief_written:
+        alert = store.alert_for_signal(d)
+        assert (alert["status"], alert["status_reason"]) == (
+            "withdrawn",
+            "withdrawn before it was sent: re-scored 90, no longer 10 points above the earlier brief on ACME "
+            f"(signal {s0}, score 85)",
+        )
+    else:
+        assert store.alert_for_signal(d) is None
+
+
+@pytest.mark.parametrize("brief_written", [False, True], ids=["d-waiting", "d-briefed-503"])
+def test_a_winner_amended_back_under_the_margin_hands_back_the_brief_it_superseded(
+    settings, store, monkeypatch, brief_written
+):
+    """S0's brief (85) goes out; D (90), first recorded 20 hours later, is its duplicate. S1 (a CFO's
+    purchase, 80), outside S0's cool-down, passes; its brief is written, but Discord answers 503. D's
+    filing is amended (98): D beats both briefs, supersedes S1's and passes. Before any brief of D goes
+    out, the filing is amended back (90): S0's brief holds D back again, whether or not BRIEF wrote
+    D's brief meanwhile, and S1, which D's brief alone held back, is scored again in that pass. S1's
+    brief is written again and goes out."""
+    with respx.mock(assert_all_called=False) as router:
+        desk = ClockedDesk(settings, store, monkeypatch, router)
+        store.upsert_signal(insider_signal(accession=S0_FILED, published_at=desk.at(0)))
+        desk.converge()
+        desk.brief()
+        d_stamp = desk.at(20)
+        d, _ = store.upsert_signal(insider_signal(accession=D_FILED, amount=6_000_000, published_at=d_stamp))
+        desk.converge()
+        s1, _ = store.upsert_signal(
+            insider_signal(accession=S1_FILED, role_class="cfo", role="CFO", published_at=desk.at(25))
+        )
+        desk.converge()
+        desk.brief(503)
+        desk.at(26)
+        store.upsert_signal(
+            insider_signal(accession=D_FILED, amount=6_000_000, new_position=True, published_at=d_stamp)
+        )
+        desk.converge()
+        assert store.get_signal(d)["status"] == SIG_PASSED
+        assert store.alert_for_signal(s1)["status"] == "withdrawn"
+        if brief_written:
+            desk.at(26.2)
+            desk.brief(503)
+            assert store.alert_for_signal(d)["status"] == "pending"
+        desk.at(26.5)
+        store.upsert_signal(insider_signal(accession=D_FILED, amount=6_000_000, published_at=d_stamp))
+        desk.converge()
+        row = store.get_signal(d)
+        assert (row["status"], row["kill_reason"]) == (SIG_SUPPRESSED, "duplicate_recent_alert")
+        assert store.get_signal(s1)["status"] == SIG_PASSED
+        desk.at(27)  # Discord is back
+        desk.brief()
+        desk.converge()
+        desk.brief()
+    assert desk.sent() == [S0_FILED, S1_FILED]
+    alert = store.alert_for_signal(s1)
+    assert (alert["status"], alert["score"]) == ("delivered", 80)
+    assert (store.alert_for_signal(d) or {}).get("status") == ("withdrawn" if brief_written else None)
+
+
+def test_a_brief_written_later_does_not_hold_back_one_written_before_it(settings, store, monkeypatch):
+    """Discord answers 503 for more than a day. P1's brief (85) is written; P2 (85), recorded 25 hours
+    later and so outside P1's cool-down, passes and its brief is written too. P1's filing is then
+    amended to a CFO's (80): P1 is measured again against the briefs written before its own, not
+    against P2's, whose signal arrived after P1's cool-down had run out. Both briefs go out."""
+    p1_filed, p2_filed = S0_FILED, S1_FILED
+    with respx.mock(assert_all_called=False) as router:
+        desk = ClockedDesk(settings, store, monkeypatch, router)
+        p1_stamp = desk.at(0)
+        p1, _ = store.upsert_signal(insider_signal(accession=p1_filed, published_at=p1_stamp))
+        desk.converge()
+        desk.brief(503)
+        p2, _ = store.upsert_signal(insider_signal(accession=p2_filed, published_at=desk.at(25)))
+        desk.converge()
+        desk.brief(503)
+        assert [store.alert_for_signal(p)["status"] for p in (p1, p2)] == ["pending", "pending"]
+        desk.at(26)
+        store.upsert_signal(
+            insider_signal(accession=p1_filed, role_class="cfo", role="CFO", published_at=p1_stamp)
+        )
+        desk.converge()
+        assert (store.get_signal(p1)["status"], store.get_signal(p1)["score"]) == (SIG_BRIEFED, 80)
+        desk.at(27)  # Discord is back
+        desk.brief()
+    assert desk.sent() == [p1_filed, p2_filed]
+
+
+def test_a_waiting_signal_that_a_stronger_one_beats_hands_back_what_it_held_back_in_that_pass(
+    settings, store, monkeypatch
+):
+    """BRIEF writes nothing for two days (it is not running). W (90) passes and waits; R (85), recorded
+    20 hours later, is suppressed as its duplicate. N (98) arrives 47 hours after W: W loses the
+    subject and will never be briefed, so R, which W alone held back, is scored again in that pass and
+    held back by N, decided then. N's brief is written, Discord answers 503, and a correction brings N
+    under the threshold: the brief is withdrawn and re-opens the duplicates decided within the
+    cool-down before N was first recorded. R is one of them only because it was decided again in N's
+    pass (its first decision, 27 hours before N, is outside that window). W is old news by then; R's
+    brief goes out."""
+    w_filed, r_filed, n_filed = D_FILED, S0_FILED, S1_FILED
+    with respx.mock(assert_all_called=False) as router:
+        desk = ClockedDesk(settings, store, monkeypatch, router)
+        w, _ = store.upsert_signal(
+            insider_signal(accession=w_filed, amount=6_000_000, published_at=desk.at(0))
+        )
+        desk.converge()
+        assert store.get_signal(w)["status"] == SIG_PASSED
+        r_stamp = desk.at(20)
+        r, _ = store.upsert_signal(insider_signal(accession=r_filed, published_at=r_stamp))
+        desk.converge()
+        assert (store.get_signal(r)["status"], store.get_signal(r)["scored_at"]) == (SIG_SUPPRESSED, r_stamp)
+        n_stamp = desk.at(47)
+        n, _ = store.upsert_signal(
+            insider_signal(accession=n_filed, amount=6_000_000, new_position=True, published_at=n_stamp)
+        )
+        desk.converge()
+        assert store.get_signal(n)["status"] == SIG_PASSED
+        for sid in (w, r):
+            row = store.get_signal(sid)
+            assert (row["status"], row["kill_reason"], row["scored_at"], row["rescore"]) == (
+                SIG_SUPPRESSED,
+                "duplicate_recent_alert",
+                n_stamp,
+                0,
+            ), sid
+        desk.at(47.5)
+        desk.brief(503)
+        desk.at(49)
+        store.upsert_signal(director_instead(n_filed, published_at=n_stamp))
+        desk.converge()
+        assert store.alert_for_signal(n)["status"] == "withdrawn"
+        assert store.get_signal(w)["status"] == SIG_SUPPRESSED
+        assert store.get_signal(r)["status"] == SIG_PASSED
+        desk.at(49.5)
+        desk.brief()
+    assert desk.sent() == [r_filed]
+    assert store.alert_for_signal(w) is None
+
+
+def test_an_earlier_brief_not_sent_yet_holds_back_a_rescored_one_once_the_cooldown_takes_it_in(
+    settings, store, monkeypatch, tmp_path
+):
+    """Discord answers 503 for more than a day. Q's brief (85) is written at 0 h. P (90) is first
+    recorded at 30 h, outside Q's 24-hour cool-down; it passes and its brief is written too. The
+    rubric's cool-down is then raised to 48 hours and P is refreshed: Q's brief, not sent either, is
+    inside P's cool-down now, and P does not beat it by 10, so P's brief is withdrawn before it is sent
+    and P is suppressed as a duplicate. Only Q's brief goes out."""
+    rubric = DEFAULT_RUBRIC_PATH.read_text(encoding="utf-8")
+    assert rubric.count("alert_cooldown_hours: 24\n") == 1
+    wider = tmp_path / "scoring.yaml"
+    wider.write_text(rubric.replace("alert_cooldown_hours: 24\n", "alert_cooldown_hours: 48\n"))
+    q_filed, p_filed = S0_FILED, S1_FILED
+    with respx.mock(assert_all_called=False) as router:
+        desk = ClockedDesk(settings, store, monkeypatch, router)
+        q, _ = store.upsert_signal(insider_signal(accession=q_filed, published_at=desk.at(0)))
+        desk.converge()
+        desk.brief(503)
+        p_stamp = desk.at(30)
+        p, _ = store.upsert_signal(insider_signal(accession=p_filed, amount=6_000_000, published_at=p_stamp))
+        desk.converge()
+        assert store.get_signal(p)["status"] == SIG_PASSED
+        desk.at(30.5)
+        desk.brief(503)
+        assert [store.alert_for_signal(i)["status"] for i in (q, p)] == ["pending", "pending"]
+        settings.scoring_path = wider
+        desk.at(31)
+        store.upsert_signal(insider_signal(accession=p_filed, amount=6_000_000, published_at=p_stamp))
+        desk.converge()
+        signal = store.get_signal(p)
+        assert (signal["status"], signal["kill_reason"]) == (SIG_SUPPRESSED, "duplicate_recent_alert")
+        assert "no longer 10 points above the earlier brief" in store.alert_for_signal(p)["status_reason"]
+        desk.at(32)
+        desk.brief()
+        desk.converge()
+        desk.brief()
+    assert desk.sent() == [q_filed]
