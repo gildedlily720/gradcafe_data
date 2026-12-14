@@ -1511,6 +1511,44 @@ async function lagNoneCounted(browser) {
   }
 }
 
+// --- 14. the same notes in the other number, on a second source ----------------------------------
+async function lagNotesInTheOtherNumber(browser) {
+  const { context, page } = await newPage(browser, "lag notes, other number");
+  await page.route(
+    (url) => url.origin === BASE && url.pathname === "/api/overview",
+    async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      for (const src of data.sources || []) {
+        if (src && src.key === "senate_ptr") src.lag_days = { n: 0, negative: 3, amended_left_out: 1, limit_days: 45 };
+      }
+      await route.fulfill({ response, json: data });
+    },
+  );
+  try {
+    await openDesk(page);
+    await page.waitForFunction(
+      () => document.querySelector('#laglist li[data-source="senate_ptr"] .lag-unit')?.textContent === "none counted",
+      null,
+      { timeout: 10000 },
+    );
+    const senate = await page.evaluate(() => {
+      const li = document.querySelector('#laglist li[data-source="senate_ptr"]');
+      const vis = li.querySelector(".lag-vis");
+      return {
+        empty: li.classList.contains("is-empty"),
+        stats: li.querySelector(".lag-stats").textContent,
+        vis: vis.hidden ? "" : vis.textContent,
+      };
+    });
+    assert(senate.empty && !senate.stats, "the Senate lag draws figures it does not have");
+    assert(senate.vis.includes("3 rows are dated after their own report"), `the Senate notes read "${senate.vis}"`);
+    assert(senate.vis.includes("1 row from amended reports or their originals is left out"), `the Senate notes read "${senate.vis}"`);
+  } finally {
+    await context.close();
+  }
+}
+
 // --- run -----------------------------------------------------------------------------------------
 console.log(`insiderdesk terminal, end to end, against ${BASE}`);
 const { chromium } = loadPlaywright();
@@ -1548,6 +1586,7 @@ try {
       phoneFitsAndScrolls(browser),
     );
     await check("a source whose dated rows are all left out says none were counted, and why", () => lagNoneCounted(browser));
+    await check("those notes read in the plural for several rows and in the singular for one", () => lagNotesInTheOtherNumber(browser));
     await onDesk("an API outage shows stale, then offline, and the page recovers on its own", recoversAfterOutage);
   }
   await context.close();

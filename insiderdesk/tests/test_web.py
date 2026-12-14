@@ -21,7 +21,7 @@ from helpers import no_sleep, run
 from insiderdesk.config import Settings
 from insiderdesk.engine import Engine
 from insiderdesk.http import Http
-from insiderdesk.models import RunStats
+from insiderdesk.models import KILLED, SRC_HOUSE, Filing, RunStats
 from insiderdesk.web import app as web
 from insiderdesk.web import create_app
 from seeding import seed
@@ -319,11 +319,36 @@ def test_unknown_window_is_rejected_by_the_view(store):
         web.window_since(store, "1y")
 
 
-def _db_fds(path) -> int:
+def test_an_odd_date_in_a_stored_report_does_not_break_the_overview(settings, store):
+    """OVM-02: a report whose filing_date or visible_at is a list or an object made the all-time
+    figures raise AttributeError, so every /api/overview answered 500 until that report was gone."""
+    # The published day stands in for the filing date; a sighting time that is not text is none.
+    for ext, payload in (
+        ("1", {"filing_date": ["2026-12-09"], "visible_at": "2026-12-11T14:00:00Z"}),
+        ("2", {"filing_date": "2026-12-09", "visible_at": {"at": "2026-12-11T14:00:00Z"}}),
+    ):
+        store.save_filing(
+            Filing(source=SRC_HOUSE, ext_id=ext, url="u", actor="Rep X", disposition=KILLED,
+                   kill_reason="ptr_no_transactions", form_type="PTR", published_at="2026-12-09T05:00:00Z",
+                   payload={"published_precision": "date", **payload})
+        )  # fmt: skip
+    client = TestClient(create_app(settings, store), base_url=LOCAL, raise_server_exceptions=False)
+    response = client.get("/api/overview?window=all")
+    assert response.status_code == 200, response.text
+    house = {s["key"]: s for s in response.json()["sources"]}[SRC_HOUSE]
+    assert house["visibility"] == {"n": 1, "dated": {"n": 1, "median_days": 2, "p90_days": 2, "max_days": 2}}
+
+
+def _open_connections(path) -> int:
+    """The connections open on the database at ``path``, by their descriptors of its write-ahead log:
+    SQLite opens ``<db>-wal`` once per connection and closes it with the connection. Its descriptors
+    of the database file itself are no measure: SQLite keeps a closed connection's one open, for the
+    next connection to reuse, while another holds a lock on the file (in WAL mode, always), so they
+    follow the most threads that ever used the store at once (OVM-03)."""
     count = 0
     for fd in Path("/proc/self/fd").iterdir():
         try:
-            if os.readlink(fd).startswith(str(path)):
+            if os.readlink(fd) == f"{path}-wal":
                 count += 1
         except OSError:
             continue
@@ -335,11 +360,11 @@ def test_requests_on_fresh_worker_threads_do_not_pile_up_open_files(client, sett
     """Every request below runs on a worker thread that ends with it, as the server's idle workers
     do. The open files on the database must stay level: each left-behind connection holds some."""
     assert client.get("/api/overview?window=all").status_code == 200
-    before = _db_fds(settings.db_path)
+    before = _open_connections(settings.db_path)
     for _ in range(40):
         assert client.get("/api/overview").status_code == 200
         assert client.get("/api/state").status_code == 200
-    assert _db_fds(settings.db_path) <= before + 4
+    assert _open_connections(settings.db_path) <= before + 4
 
 
 @pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="counts open files through /proc")
@@ -360,7 +385,7 @@ def test_bursts_after_the_idle_workers_retire_do_not_pile_up_open_files(settings
                 assert set(pool.map(lambda path: client.get(path).status_code, paths)) == {200}
 
         def settled() -> int:
-            """The open files at the same point after every burst, however many threads it used.
+            """The open connections at the same point after every burst, however many threads it used.
             Once they are idle, the next request reuses one worker and anyio stops the others; once
             those have ended, the first use of the store by a new thread closes their connections."""
             time.sleep(0.2)  # every worker idle for longer than MAX_IDLE_TIME
@@ -372,14 +397,14 @@ def test_bursts_after_the_idle_workers_retire_do_not_pile_up_open_files(settings
             fresh = threading.Thread(target=lambda: store.conn)
             fresh.start()
             fresh.join()
-            return _db_fds(settings.db_path)
+            return _open_connections(settings.db_path)
 
         counts = []
         for _ in range(10):
             burst()
             counts.append(settled())
     # Level, not growing: a connection left behind by each retired thread adds up burst after burst.
-    assert max(counts[-3:]) <= max(counts[:3]) + 4, counts
+    assert max(counts[-3:]) <= max(counts[:3]) + 1, counts
 
 
 # --- the overview's cost follows the window, not the history kept -------------------------------------
@@ -504,6 +529,47 @@ def test_requests_during_a_recomputation_get_the_figures_already_computed(
     assert _until(lambda: cache.get() is not before)
     assert cache.get()["form4"]["lag_days"]["n"] == before["form4"]["lag_days"]["n"] + 1
     assert sorted(passes) == ["form4", "house_ptr", "senate_ptr"]
+
+
+def test_a_request_that_saw_the_old_figures_as_the_pass_ended_starts_no_second_pass(
+    settings, store, monkeypatch, capsys
+):
+    """OVM-01: a request read the old figures, then the running pass ended before it tried the lock.
+    It found the lock free and started a second pass over the whole history for the same filings
+    (seconds of work on a desk a year old), and made the test above fail under load."""
+    seed(settings, store)
+    cache = web.AllTimeStats(store)
+    before = cache.get()
+    store.save_filing(form4_filing(accession="0000999001-26-000127", owner_cik="0001700012"))
+    entered, release = threading.Event(), threading.Event()
+    passes: list[tuple[str, threading.Thread]] = []
+    lag_stats = store.lag_stats
+
+    def held(source, *args, **kwargs):
+        passes.append((source, threading.current_thread()))
+        entered.set()
+        release.wait(10)
+        return lag_stats(source, *args, **kwargs)
+
+    monkeypatch.setattr(store, "lag_stats", held)
+    assert cache.get() is before  # stale: a pass starts, held at its first source
+    assert entered.wait(10)
+    running = passes[0][1]
+    newest_filing = cache._newest_filing
+
+    def newest_then_the_pass_ends() -> int:
+        newest = newest_filing()
+        release.set()  # after this request read the old figures, before it tries the lock
+        running.join(10)
+        return newest
+
+    monkeypatch.setattr(cache, "_newest_filing", newest_then_the_pass_ends)
+    figures = cache.get()
+    assert not running.is_alive()
+    with cache._lock:  # a second pass, if one was started, holds the lock until it ends
+        pass
+    assert sorted(source for source, _ in passes) == ["form4", "house_ptr", "senate_ptr"]
+    assert figures["form4"]["lag_days"]["n"] == before["form4"]["lag_days"]["n"] + 1  # what the pass made
 
 
 def test_a_failed_recomputation_keeps_the_figures_and_is_tried_again(settings, store, monkeypatch, caplog):

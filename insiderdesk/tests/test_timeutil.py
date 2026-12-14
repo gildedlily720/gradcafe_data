@@ -93,6 +93,21 @@ def test_parse_date_reads_the_same_dates_on_every_python():
         assert tu.parse_date(text) is None, text
 
 
+NOT_TEXT = [[], ["2026-12-11"], {}, {"date": "2026-12-11"}, 20261211, 1765461600.5, True, b"2026-12-11"]
+
+
+def test_a_value_that_is_not_text_is_unparseable_not_an_error():
+    """OVM-02: a stored payload can carry a list, an object or a number where a date was expected.
+    These raised AttributeError ('list' object has no attribute 'strip'), so one odd filing_date or
+    visible_at made /api/overview answer 500 for the whole terminal."""
+    for value in NOT_TEXT:
+        assert tu.parse_iso(value) is None, value  # type: ignore[arg-type]
+        assert tu.parse_date(value) is None, value  # type: ignore[arg-type]
+        assert tu.from_us_date(value) is None, value  # type: ignore[arg-type]
+        assert tu.days_between(value, "2026-12-11") is None, value  # type: ignore[arg-type]
+        assert tu.age_seconds(value) is None, value  # type: ignore[arg-type]
+
+
 def test_eastern_conversion_honours_daylight_saving():
     # 16:32 in Washington is 21:32 UTC in winter (EST) and 20:32 UTC in summer (EDT).
     assert tu.eastern_to_utc_iso(datetime(2026, 12, 11, 16, 32)) == "2026-12-11T21:32:00Z"

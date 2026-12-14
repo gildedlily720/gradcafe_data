@@ -240,6 +240,9 @@ once it has reached you.
 - a position that cannot be priced stays pending with the reason, and is recorded as skipped only
   once its lookups have kept failing for more than ten days, counted from the first failure (one
   failure after the desk was off is not ten days of them);
+- a price or a close that is not a number above zero is never an entry, a mark, an exit or an SPY
+  value. A day of the price series that cannot be read is left out, and the log says so; a series
+  of which no day can be read counts as a failed lookup;
 - a prediction-market position enters at the best ask once the brief has been delivered, is marked
   at the best bid, and settles at the market's payout, stamped when the market resolved; one whose
   market turns out to have resolved before that entry (the resolution was reported late) is

@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timezone
 
+import httpx
 import pytest
+import respx
 
 from factories import congress_signal, insider_signal, whale_signal
-from helpers import no_sleep, run
+from helpers import FIXTURES, no_sleep, run
 from insiderdesk import paper
 from insiderdesk.http import Http
 from insiderdesk.models import DIR_SELL, KIND_CONGRESS_TRADE, KIND_INSIDER_BUY
 from insiderdesk.paper import CLOSED, OPEN, PENDING, SKIPPED, Ledger
+from insiderdesk.sources import prices
 from insiderdesk.sources.prices import Bar, PriceError, Quote
 from insiderdesk.timeutil import iso
 from insiderdesk.web.app import state_token
@@ -830,3 +834,110 @@ def test_a_pending_position_drops_the_note_of_a_failed_lookup_before_it_can_ente
     run(ledger(settings, store, clock, history=fake_history(series)).refresh())
     (p,) = store.paper_positions()
     assert (p["status"], p["note"], p["entry_price"]) == (PENDING, "", None)
+
+
+# --- what the price helper hands the ledger ---------------------------------------------------------
+CHART = json.loads((FIXTURES / "prices" / "yahoo_chart_AAPL.json").read_text())  # closes of Dec 1 to 11
+UNKNOWN = json.loads((FIXTURES / "prices" / "yahoo_chart_unknown.json").read_text())
+CHART_URL = r"https://query1\.finance\.yahoo\.com/v8/finance/chart/.*"
+
+
+@respx.mock
+def test_one_unreadable_bar_does_not_cost_a_position_whose_own_closes_are_fine(settings, store, caplog):
+    """OVM-06: one close of another shape failed the whole chart, so every pending position on the
+    ticker was given up after ten days although its own entry close was there to read."""
+    chart = json.loads(json.dumps(CHART))
+    chart["chart"]["result"][0]["indicators"]["quote"][0]["close"][3] = "n/a"  # 2026-12-04
+    respx.get(url__regex=CHART_URL).mock(return_value=httpx.Response(200, json=chart))
+    alert_for(store, insider_signal(), "2026-12-09T15:00:00Z")  # Wednesday 10:00 ET
+    caplog.set_level("WARNING", logger="insiderdesk.paper")
+    book = ledger(settings, store, Clock("2026-12-10T22:00:00"))  # the real price helper behind it
+    assert run(book.refresh())["entered"] == 1
+    (p,) = store.paper_positions()
+    assert (p["status"], p["entry_price"], p["entry_at"]) == (OPEN, 352.27, "2026-12-09T21:00:00Z")
+    run(book.refresh())  # the bar left out is said once, not at every round
+    assert [r.getMessage() for r in caplog.records if r.name == "insiderdesk.paper"] == [
+        "paper ledger: 1 bar of the price series for SPY could not be read: left out",
+        "paper ledger: 1 bar of the price series for ACME could not be read: left out",
+    ]
+
+
+def test_a_price_of_zero_or_less_is_never_a_mark(settings, store):
+    """OVM-07: a quote of 0 (finite, so it was kept) marked an open position at -100%, and an SPY quote
+    of 0 stood beside it as SPY's price."""
+    alert_for(store, insider_signal(), "2026-12-09T15:00:00Z")
+    series = {"ACME": [("2026-12-09", 100.0), ("2026-12-10", 101.0)],
+              "SPY": [("2026-12-09", 600.0), ("2026-12-10", 606.0)]}  # fmt: skip
+    zero = fake_history(series, last={"ACME": 0.0, "SPY": 0.0})
+    run(ledger(settings, store, Clock("2026-12-10T22:00:00"), history=zero).refresh())
+    view = paper.position_view(store.paper_positions()[0])
+    # Marked at its last close, beside SPY's close of that day.
+    assert (view["status"], view["last_price"], view["last_at"]) == (OPEN, 101.0, "2026-12-10T21:00:00Z")
+    assert (view["return_pct"], view["benchmark_last"], view["benchmark_return_pct"]) == (1.0, 606.0, 1.0)
+
+
+def test_a_close_of_zero_or_less_is_left_out_of_the_series(settings, store):
+    """OVM-07: an exit close of 0 closed a position at -100%, and an SPY close below zero became the
+    benchmark's entry."""
+    settings.paper_hold_days = 1
+    alert_for(store, insider_signal(), "2026-12-09T15:00:00Z")
+    series = {"ACME": [("2026-12-09", 100.0), ("2026-12-10", 0.0), ("2026-12-11", 103.0)],
+              "SPY": [("2026-12-09", -1.0), ("2026-12-10", 601.0), ("2026-12-11", 606.0)]}  # fmt: skip
+    run(ledger(settings, store, Clock("2026-12-11T22:00:00"), history=fake_history(series)).refresh())
+    view = paper.position_view(store.paper_positions()[0])
+    # Closed at the first close above zero from the horizon on; SPY's entry close is unknown.
+    assert (view["status"], view["exit_price"], view["exit_at"]) == (CLOSED, 103.0, "2026-12-11T21:00:00Z")
+    assert view["benchmark_entry"] is None and view["benchmark_return_pct"] is None
+
+
+@respx.mock
+def test_a_defect_in_the_price_helper_is_an_error_of_the_round_and_gives_nothing_up(
+    settings, store, monkeypatch, caplog
+):
+    """OVM-04: a defect in the price helper (here iso() failing, as a bad call would) read as a malformed
+    answer: the ledger logged nothing and gave the position up after ten days. It is counted as an
+    error of each round instead, logged with its message, and the position waits."""
+
+    def broken(*_args, **_kwargs):
+        raise TypeError("iso() got an unexpected keyword argument 'utc'")
+
+    respx.get(url__regex=CHART_URL).mock(return_value=httpx.Response(200, json=CHART))
+    monkeypatch.setattr(prices, "iso", broken)
+    alert_for(store, insider_signal(), "2026-12-09T15:00:00Z")
+    clock = Clock("2026-12-10T22:00:00")
+    book = ledger(settings, store, clock)
+    caplog.set_level("WARNING", logger="insiderdesk.paper")
+    for day in ("2026-12-10", "2026-12-16", "2026-12-21"):  # eleven days of it
+        clock.now = at(f"{day}T22:00:00")
+        assert run(book.refresh())["errors"] == 1, day
+    assert store.paper_positions()[0]["status"] == PENDING
+    lines = [r.getMessage() for r in caplog.records if r.name == "insiderdesk.paper"]
+    assert (
+        "paper ledger: price lookup failed for ACME: iso() got an unexpected keyword argument 'utc'" in lines
+    )
+
+
+@respx.mock
+def test_a_failed_lookup_names_its_cause_in_the_log(settings, store, caplog):
+    """OVM-04: a lookup that failed only left its reason on the position. A failed request, or an
+    answer that is not JSON, now names its cause in the log too; a symbol the source does not know is
+    told on the position alone, as it would be told at every round."""
+    html = {"Content-Type": "text/html"}
+    respx.get(prices.CHART_URL.format(symbol="ACME")).mock(
+        return_value=httpx.Response(200, headers=html, content=b"<html><body>Be right back</body></html>")
+    )
+    respx.get(prices.CHART_URL.format(symbol="ZZZZ")).mock(return_value=httpx.Response(404, json=UNKNOWN))
+    respx.get(prices.CHART_URL.format(symbol="SPY")).mock(return_value=httpx.Response(200, json=CHART))
+    alert_for(store, insider_signal(), "2026-12-09T15:00:00Z")
+    alert_for(store, insider_signal(accession="0000999001-26-000012", ticker="ZZZZ"), "2026-12-09T15:00:00Z")
+    caplog.set_level("WARNING", logger="insiderdesk.paper")
+    run(ledger(settings, store, Clock("2026-12-10T22:00:00")).refresh())
+    assert {p["instrument"]: (p["status"], p["note"]) for p in store.paper_positions()} == {
+        "ACME": (PENDING, "price lookup for ACME did not return JSON (HTTP 200)"),
+        "ZZZZ": (PENDING, "No data found, symbol may be delisted"),
+    }
+    (line,) = [r.getMessage() for r in caplog.records if r.name == "insiderdesk.paper"]
+    assert line.startswith(
+        "paper ledger: no price for ACME: price lookup for ACME did not return JSON (HTTP 200) "
+        "(HTTPError: HTTP 200 for https://query1.finance.yahoo.com/v8/finance/chart/ACME"
+    ), line

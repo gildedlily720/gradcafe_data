@@ -171,8 +171,8 @@ class AllTimeStats:
     or two once a year of Form 4 volume is stored. Storing or replacing a filing gives it a new id,
     so the figures are kept until the newest filing id changes. The first request computes them
     (requests arriving meanwhile wait for it); after that, figures made stale by a new filing are
-    computed again on a background thread, one pass at a time, and every request gets the figures
-    already computed without waiting.
+    computed again on a background thread, one pass at a time and never twice for the same newest
+    filing, and every request gets the figures already computed without waiting.
     """
 
     def __init__(self, store: Store):
@@ -185,6 +185,10 @@ class AllTimeStats:
         if cached is not None:
             newest = self._newest_filing()
             if cached[0] != newest and self._lock.acquire(blocking=False):
+                current = self._cached  # a pass may have ended since: look again before starting one
+                if current is not None and current[0] == newest:
+                    self._lock.release()
+                    return current[1]
                 try:
                     threading.Thread(
                         target=self._recompute, args=(newest,), name="all-time figures", daemon=True

@@ -656,6 +656,24 @@ def test_visibility_delay_is_measured_only_for_reports_seen_to_appear(store: Sto
     assert stats["dated"] == {"n": 1, "median_days": 2, "p90_days": 2, "max_days": 2}
 
 
+@pytest.mark.parametrize("odd", [[], {}, ["2026-12-09"], {"date": "2026-12-09"}, 20261209, 2026.5, True])
+def test_a_visibility_date_or_sighting_that_is_not_text_is_left_out_not_an_error(store: Store, odd):
+    """OVM-02: lag_stats already read past such a filing_date, but visibility_stats raised
+    AttributeError on it, and so did a visible_at of that shape (the terminal's overview answered 500)."""
+
+    def ptr(ext, **payload):
+        return Filing(source=SRC_HOUSE, ext_id=ext, url="u", actor="Rep X", disposition=KILLED,
+                      kill_reason="ptr_no_transactions", form_type="PTR", published_at="2026-12-09T05:00:00Z",
+                      payload={"published_precision": "date", **payload})  # fmt: skip
+
+    # The published day stands in for the filing date; a sighting time that is not text is none.
+    store.save_filing(ptr("1", filing_date=odd, visible_at="2026-12-11T14:00:00Z"))
+    store.save_filing(ptr("2", filing_date="2026-12-09", visible_at=odd))
+    assert store.visibility_stats(SRC_HOUSE) == {
+        "n": 1, "dated": {"n": 1, "median_days": 2, "p90_days": 2, "max_days": 2},
+    }  # fmt: skip
+
+
 def test_paper_positions(store: Store):
     sid, _ = store.upsert_signal(signal())
     aid, _ = store.create_alert(sid, kind=KIND_INSIDER_BUY, subject="ACME", score=90, brief="b")

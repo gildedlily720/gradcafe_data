@@ -59,10 +59,11 @@ def _digits(text: str | None, width: int = 0) -> int:
 
 
 def parse_iso(value: str | None) -> datetime | None:
-    """Parse an ISO-8601 timestamp or date into an aware UTC datetime. Returns None when unparseable.
+    """Parse an ISO-8601 timestamp or date into an aware UTC datetime. Returns None when unparseable,
+    as for a value that is not text (a list, an object or a number a stored payload can carry).
 
     The forms are those of ``_ISO_STAMP``, alike on every Python; a stamp without a zone is UTC."""
-    if not value:
+    if not isinstance(value, str):
         return None
     match = _ISO_STAMP.fullmatch(value.strip())
     if match is None:
@@ -98,8 +99,8 @@ def parse_iso(value: str | None) -> datetime | None:
 
 def parse_date(value: str | None) -> date | None:
     """Parse ``YYYY-MM-DD`` or ``YYYYMMDD`` (or a full ISO timestamp, whose date is taken as written)
-    into a date, alike on every Python. Returns None when unparseable."""
-    if not value:
+    into a date, alike on every Python. Returns None when unparseable, or not text."""
+    if not isinstance(value, str):
         return None
     match = _DATE_START.match(value.strip())
     if match is None:
@@ -116,7 +117,7 @@ def from_us_date(value: str | None) -> str | None:
 
     Every source writes the year in full. A year of two, three or five digits is unread, not guessed
     (``12/31/99`` is not 2099-12-31), so a row dated that way counts as unreadable."""
-    if not value:
+    if not isinstance(value, str):
         return None
     match = _US_DATE.fullmatch(value.strip())
     if match is None:

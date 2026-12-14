@@ -44,6 +44,7 @@ class Quote:
     currency: str | None
     instrument_type: str | None  # 'EQUITY', 'ETF', 'MUTUALFUND', ...
     name: str | None
+    unread_bars: int = 0  # bars of the chart left out because their close or time could not be read
 
     @property
     def is_fund(self) -> bool:
@@ -56,27 +57,18 @@ def yahoo_symbol(ticker: str) -> str:
 
 
 def parse_chart(payload: Any) -> tuple[Quote, list[Bar]]:
-    """Read one chart response. Raises :class:`PriceError` when it carries no usable data, fields of
-    another shape than the API's included: the paper ledger notes a PriceError and gives a pending
-    position up after GIVE_UP_DAYS, where any other error is only counted, round after round."""
-    try:
-        return _read_chart(payload)
-    except PriceError:
-        raise
-    except (AttributeError, IndexError, KeyError, OSError, OverflowError, TypeError, ValueError) as exc:
-        raise PriceError(f"price response is malformed ({type(exc).__name__})") from exc
+    """Read one chart response. Raises :class:`PriceError` when it carries no usable data: an error,
+    no result, a part of the chart (result, meta, indicators, the lists of times and closes, the
+    exchange's offset from UTC) of another shape than the API's, or bars none of which can be read.
 
-
-def _finite(value: Any) -> float | None:
-    """``value`` as a float, or None when it is missing or not a finite number (JSON text may hold NaN)."""
-    if value is None:
-        return None
-    number = float(value)
-    return number if math.isfinite(number) else None
-
-
-def _read_chart(payload: Any) -> tuple[Quote, list[Bar]]:
-    chart = (payload or {}).get("chart") if isinstance(payload, dict) else None
+    A value is left out, never converted from another type: a price or a close that is not a JSON
+    number above zero (a string, true or false, NaN or infinity, zero or less) and a time that no
+    date can hold. A bar whose close or time is left out is skipped and counted in
+    ``Quote.unread_bars``; one with no close or no time at all (null) is a session without a settled
+    close, and is skipped without counting. Only the conversions of served values are guarded here,
+    so a defect in this code raises its own error instead of reading as a malformed answer: the paper
+    ledger gives a position up after GIVE_UP_DAYS of PriceError, but only counts any other error."""
+    chart = payload.get("chart") if isinstance(payload, dict) else None
     if not isinstance(chart, dict):
         raise PriceError("unexpected price response")
     if chart.get("error"):
@@ -84,32 +76,86 @@ def _read_chart(payload: Any) -> tuple[Quote, list[Bar]]:
         raise PriceError(
             str(err.get("description") or err.get("code") or err) if isinstance(err, dict) else str(err)
         )
-    results = chart.get("result") or []
-    if not results or not isinstance(results[0], dict):
+    results = chart.get("result")
+    if not results:
         raise PriceError("price response has no result")
+    if not isinstance(results, list) or not isinstance(results[0], dict):
+        raise _malformed("its result is not a list of objects")
     result = results[0]
     meta = result.get("meta") or {}
-    offset = int(meta.get("gmtoffset") or 0)
-    market_time = meta.get("regularMarketTime")
-    quote = Quote(
-        symbol=str(meta.get("symbol") or ""),
-        price=_finite(meta.get("regularMarketPrice")),
-        at=iso(datetime.fromtimestamp(int(market_time), tz=timezone.utc)) if market_time else None,
-        currency=meta.get("currency"),
-        instrument_type=meta.get("instrumentType"),
-        name=meta.get("longName") or meta.get("shortName"),
-    )
+    if not isinstance(meta, dict):
+        raise _malformed("its meta is not an object")
+    offset = meta.get("gmtoffset") or 0
+    if not _is_number(offset) or not abs(offset) < 86400:  # a time zone is less than a day off UTC
+        raise _malformed("its offset from UTC is not a number of seconds")
+    indicators = result.get("indicators") or {}
+    if not isinstance(indicators, dict):
+        raise _malformed("its indicators are not an object")
+    quotes = indicators.get("quote") or [{}]
+    if not isinstance(quotes, list) or not isinstance(quotes[0] or {}, dict):
+        raise _malformed("its quotes are not a list of objects")
     stamps = result.get("timestamp") or []
-    quotes = (result.get("indicators") or {}).get("quote") or [{}]
     closes = (quotes[0] or {}).get("close") or []
+    if not isinstance(stamps, list) or not isinstance(closes, list):
+        raise _malformed("its times or closes are not a list")
     bars: list[Bar] = []
+    unread, seconds = 0, int(offset)
     for stamp, close in zip(stamps, closes, strict=False):
-        value = _finite(close)
-        if stamp is None or value is None:
-            continue  # a halted or not-yet-settled session, or a close that is no number
-        local = datetime.fromtimestamp(int(stamp) + offset, tz=timezone.utc)
-        bars.append(Bar(day=local.date().isoformat(), close=round(value, 4)))
+        if stamp is None or close is None:
+            continue  # a halted or not-yet-settled session
+        moment, value = _moment(stamp, seconds), _price(close)
+        if moment is None or value is None:
+            unread += 1
+            continue
+        bars.append(Bar(day=moment.date().isoformat(), close=round(value, 4)))
+    if unread and not bars:
+        raise _malformed("none of its bars can be read")
+    at = _moment(meta.get("regularMarketTime"))
+    quote = Quote(
+        symbol=_text(meta.get("symbol")) or "",
+        price=_price(meta.get("regularMarketPrice")),
+        at=iso(at) if at is not None else None,
+        currency=_text(meta.get("currency")),
+        instrument_type=_text(meta.get("instrumentType")),
+        name=_text(meta.get("longName")) or _text(meta.get("shortName")),
+        unread_bars=unread,
+    )
     return quote, bars
+
+
+def _malformed(what: str) -> PriceError:
+    return PriceError(f"price response is malformed ({what})")
+
+
+def _is_number(value: Any) -> bool:
+    """A JSON number: an int or a float, never true or false (``bool`` is an int in Python)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _price(value: Any) -> float | None:
+    """``value`` as a price: a JSON number above zero and finite, else None (JSON text may hold NaN)."""
+    if not _is_number(value):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:  # an integer too large for a float
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
+def _moment(value: Any, offset: int = 0) -> datetime | None:
+    """A served time (seconds since 1970, UTC) moved by ``offset`` seconds, or None when it is not a
+    number above zero or no date can hold it."""
+    if not _is_number(value) or not value > 0:
+        return None
+    try:
+        return datetime.fromtimestamp(int(value) + offset, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):  # infinity, or a moment past the year 9999
+        return None
+
+
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 async def history(http: Http, ticker: str, start: date, end: date | None = None) -> tuple[Quote, list[Bar]]:

@@ -31,13 +31,16 @@ Prices come from the optional, unofficial quote helper (``PRICE_PROVIDER``); wit
 stock positions stay ``pending`` with that reason, and the give-up clock (``GIVE_UP_DAYS``) runs
 only while prices are on, so they still enter at their own first close once prices are switched
 on. Entry prices are re-read from the price series on every refresh, so a later stock split
-cannot distort the result.
+cannot distort the result. A price or a close of zero or less is never an entry, a mark, an exit
+or an SPY value. A bar of the series that cannot be read is left out, with a log line when the
+count of such bars changes; a series of which no bar can be read is a failed lookup.
 
 A pending position that cannot be priced keeps the reason and is recorded as ``skipped`` only
 after its lookups have failed for more than ``GIVE_UP_DAYS`` in a row, counted from the first
 failure of the run (kept in the store). A lookup that works ends the run, and so does a gap of
 more than ``GIVE_UP_DAYS`` without any lookup: one failure after the desk was off is not ten days
-of failures.
+of failures. A lookup that failed on a request or on an answer that is not JSON logs that cause;
+any other error (a defect, say) is counted as an error of the round and gives nothing up.
 """
 
 from __future__ import annotations
@@ -226,6 +229,7 @@ class Ledger:
         self._history = history or prices.history
         self._token_top = token_top
         self._settlement = settlement
+        self._unread: dict[str, int] = {}  # per ticker: bars of its last series that could not be read
 
     def enabled(self) -> tuple[bool, str]:
         if self.settings.paper_stake_usd <= 0:
@@ -383,7 +387,8 @@ class Ledger:
         try:
             start = start_of(positions + unbenched)
             bench_quote, bars = await self._history(self.http, BENCHMARK, start, today)
-            bench_bars = [b for b in bars if is_final(b.day, now)]
+            self._report_unread(BENCHMARK, bench_quote)
+            bench_bars = [b for b in bars if b.close > 0 and is_final(b.day, now)]
         except Exception as exc:  # the comparison is optional: keep pricing the positions
             log.warning("paper ledger: no %s benchmark this round: %s", BENCHMARK, _for_log(exc))
         for p in unbenched:
@@ -396,6 +401,15 @@ class Ledger:
             try:
                 quote, bars = await self._history(self.http, ticker, start_of(group), today)
             except prices.PriceError as exc:
+                cause = exc.__cause__  # a failed request or an answer that is not JSON: say what failed
+                if cause is not None:
+                    log.warning(
+                        "paper ledger: no price for %s: %s (%s: %s)",
+                        _for_log(ticker),
+                        _for_log(exc),
+                        type(cause).__name__,
+                        _for_log(cause),
+                    )
                 for p in group:
                     self._give_up(p, str(exc), out, clock_from=prices_on)
                 continue
@@ -403,7 +417,8 @@ class Ledger:
                 out["errors"] += 1
                 log.warning("paper ledger: price lookup failed for %s: %s", _for_log(ticker), _for_log(exc))
                 continue
-            final = [b for b in bars if is_final(b.day, now)]
+            self._report_unread(ticker, quote)
+            final = [b for b in bars if b.close > 0 and is_final(b.day, now)]  # 0 or less is no price
             for p in group:
                 self._priced(p)
                 try:
@@ -411,6 +426,19 @@ class Ledger:
                 except Exception:
                     out["errors"] += 1
                     log.exception("paper ledger: could not update position %s", p.get("id"))
+
+    def _report_unread(self, ticker: str, quote: prices.Quote) -> None:
+        """Log once, not at every round, that bars of a series could not be read and are left out."""
+        unread = quote.unread_bars
+        if unread != self._unread.get(ticker, 0):
+            self._unread[ticker] = unread
+            if unread:
+                what = "1 bar" if unread == 1 else f"{unread} bars"
+                log.warning(
+                    "paper ledger: %s of the price series for %s could not be read: left out",
+                    what,
+                    _for_log(ticker),
+                )
 
     def _fill_benchmark(self, p: dict[str, Any], bench_bars: list[prices.Bar], out: dict[str, int]) -> None:
         """Complete a closed position's SPY twin from SPY's own closes on its entry and exit days."""
@@ -477,11 +505,11 @@ class Ledger:
             # quote (same session), its close beside the stock's close of the same day. An SPY price
             # of another moment would compare different days.
             last = final[-1] if final else None
-            if quote.price is not None and quote.at:
+            if (quote.price or 0) > 0 and quote.at:  # a price of 0 or less is no price
                 fields.update(last_price=quote.price, last_at=quote.at)
                 same = (
                     bench_quote is not None
-                    and bench_quote.price is not None
+                    and (bench_quote.price or 0) > 0
                     and bool(bench_quote.at)
                     and session_day(bench_quote.at) == session_day(quote.at)
                 )

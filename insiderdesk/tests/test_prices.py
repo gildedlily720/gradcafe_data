@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 
 import httpx
@@ -44,28 +45,116 @@ def _result(payload):
     return payload["chart"]["result"][0]
 
 
+def _quote(payload):
+    return _result(payload)["indicators"]["quote"][0]
+
+
+def _malformed(why: str) -> str:
+    return "^" + re.escape(f"price response is malformed ({why})") + "$"
+
+
 @pytest.mark.parametrize(
-    "change",
+    "change, why",
     [
-        lambda p: p["chart"].update(result={"0": _result(p)}),
-        lambda p: _result(p).update(meta=["AAPL"]),
-        lambda p: _result(p)["meta"].update(gmtoffset="minus five"),
-        lambda p: _result(p)["meta"].update(regularMarketTime={"at": 1}),
-        lambda p: _result(p)["meta"].update(regularMarketPrice="n/a"),
-        lambda p: _result(p).update(timestamp="abc"),
-        lambda p: _result(p).update(timestamp=[10**20] * 9),
-        lambda p: _result(p)["indicators"].update(quote="close"),
-        lambda p: _result(p)["indicators"]["quote"][0].update(close=["abc"] * 9),
+        (lambda p: p["chart"].update(result={"0": _result(p)}), "its result is not a list of objects"),
+        (lambda p: p["chart"].update(result=["AAPL"]), "its result is not a list of objects"),
+        (lambda p: _result(p).update(meta=["AAPL"]), "its meta is not an object"),
+        (lambda p: _result(p)["meta"].update(gmtoffset="minus five"), "its offset from UTC is not a number of seconds"),
+        (lambda p: _result(p)["meta"].update(gmtoffset=True), "its offset from UTC is not a number of seconds"),
+        (lambda p: _result(p)["meta"].update(gmtoffset=10**20), "its offset from UTC is not a number of seconds"),
+        (lambda p: _result(p).update(indicators=["quote"]), "its indicators are not an object"),
+        (lambda p: _result(p)["indicators"].update(quote="close"), "its quotes are not a list of objects"),
+        (lambda p: _result(p)["indicators"].update(quote=["close"]), "its quotes are not a list of objects"),
+        (lambda p: _result(p).update(timestamp="abc"), "its times or closes are not a list"),
+        (lambda p: _quote(p).update(close={"0": 351.19}), "its times or closes are not a list"),
+        (lambda p: _quote(p).update(close=["abc"] * 9), "none of its bars can be read"),
+        (lambda p: _result(p).update(timestamp=[10**20] * 9), "none of its bars can be read"),  # OverflowError
+        (lambda p: _result(p).update(timestamp=[10**18] * 9), "none of its bars can be read"),  # OSError
+        (lambda p: _result(p).update(timestamp=[10**12] * 9), "none of its bars can be read"),  # ValueError
     ],
-    ids=["result", "meta", "gmtoffset", "time", "price", "timestamps", "huge stamp", "quote", "close"],
-)
-def test_a_chart_with_fields_of_another_shape_is_a_price_error(change):
+    ids=[
+        "result", "result item", "meta", "gmtoffset", "gmtoffset true", "gmtoffset huge", "indicators", "quote",
+        "quote item", "timestamps", "closes", "every close", "every stamp huge", "every stamp out of range",
+        "every stamp past 9999",
+    ],
+)  # fmt: skip
+def test_a_chart_with_parts_of_another_shape_is_a_price_error(change, why):
     """ValueError, TypeError and AttributeError escaped parse_chart, so the paper ledger counted a ticker
-    whose chart came back malformed as an error at every round and never gave its position up."""
+    whose chart came back malformed as an error at every round and never gave its position up. The
+    reason is told in fixed words: nothing the server sent is copied into it."""
     payload = json.loads(json.dumps(AAPL))
     change(payload)
-    with pytest.raises(prices.PriceError, match=r"price response is malformed \("):
+    with pytest.raises(prices.PriceError, match=_malformed(why)):
         prices.parse_chart(payload)
+
+
+ALL_DAYS = [
+    "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09",
+    "2026-12-10", "2026-12-11",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "series, value",
+    [
+        ("close", "abc"), ("close", {}), ("close", [345.87]), ("close", "345.87"), ("close", True), ("close", 0),
+        ("close", -5.0), ("close", float("nan")), ("close", 10**400), ("stamp", "x"), ("stamp", "1796394600"),
+        ("stamp", True), ("stamp", -1), ("stamp", 10**12), ("stamp", 10**18), ("stamp", 10**20),
+        ("stamp", float("inf")),
+    ],
+)  # fmt: skip
+def test_one_bar_that_cannot_be_read_is_left_out_and_counted(series, value):
+    """OVM-06/OVM-07: one such bar failed the whole chart (a close of "abc", say), so the paper ledger gave
+    up positions whose own closes were fine; or it was taken as a price (0, true, "345.87")."""
+    payload = json.loads(json.dumps(AAPL))
+    (_result(payload)["timestamp"] if series == "stamp" else _quote(payload)["close"])[3] = value
+    quote, bars = prices.parse_chart(payload)
+    assert [b.day for b in bars] == [day for day in ALL_DAYS if day != "2026-12-04"]
+    assert quote.unread_bars == 1 and quote.price == 338.65
+
+
+@pytest.mark.parametrize(
+    "price", ["338.65", "n/a", True, 0, -5, float("-inf"), [338.65], {"raw": 338.65}, 10**400]
+)
+def test_a_price_that_is_not_a_number_above_zero_is_left_out(price):
+    """OVM-07: 0 and -5 were kept as the price, and true as 1.0; the paper ledger marked a position at
+    them (-100% at 0)."""
+    payload = json.loads(json.dumps(AAPL))
+    _result(payload)["meta"]["regularMarketPrice"] = price
+    quote, bars = prices.parse_chart(payload)
+    assert quote.price is None and quote.at == "2026-12-11T21:00:01Z" and len(bars) == 9
+
+
+@pytest.mark.parametrize("stamp", [{"at": 1}, "1797022801", True, 0, -1, 10**18, float("nan")])
+def test_a_market_time_that_no_date_can_hold_is_left_out(stamp):
+    payload = json.loads(json.dumps(AAPL))
+    _result(payload)["meta"]["regularMarketTime"] = stamp
+    quote, bars = prices.parse_chart(payload)
+    assert quote.at is None and quote.price == 338.65 and len(bars) == 9
+
+
+def test_names_and_types_that_are_not_text_are_left_out():
+    """An instrument type of another shape is no fund evidence (is_fund raised on a list)."""
+    payload = json.loads(json.dumps(AAPL))
+    _result(payload)["meta"].update(
+        instrumentType=["ETF"], currency=840, longName={"en": "x"}, symbol=["AAPL"]
+    )
+    quote, _ = prices.parse_chart(payload)
+    assert (quote.instrument_type, quote.is_fund, quote.currency) == (None, False, None)
+    assert (quote.name, quote.symbol) == ("Apple Inc.", "")  # the short name stands in
+
+
+def test_a_defect_in_this_code_is_not_taken_for_a_malformed_answer(monkeypatch):
+    """OVM-04: the whole reading sat inside one broad try, so a bad call (a TypeError of the code itself)
+    read as "price response is malformed", and the paper ledger gave every pending position up
+    without a word in the log."""
+
+    def broken(*_args, **_kwargs):
+        raise TypeError("iso() got an unexpected keyword argument 'utc'")
+
+    monkeypatch.setattr(prices, "iso", broken)
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        prices.parse_chart(AAPL)
 
 
 def test_a_close_or_a_price_that_is_no_finite_number_is_left_out():
@@ -75,15 +164,18 @@ def test_a_close_or_a_price_that_is_no_finite_number_is_left_out():
     closes[3], closes[4] = float("nan"), float("inf")
     _result(payload)["meta"]["regularMarketPrice"] = float("nan")
     quote, bars = prices.parse_chart(json.loads(json.dumps(payload)))
-    assert quote.price is None
+    assert quote.price is None and quote.unread_bars == 2
     assert len(bars) == 7 and {"2026-12-04", "2026-12-07"}.isdisjoint(b.day for b in bars)
 
 
 def test_unsettled_sessions_are_skipped():
     payload = json.loads(json.dumps(AAPL))
     payload["chart"]["result"][0]["indicators"]["quote"][0]["close"][3] = None
-    _, bars = prices.parse_chart(payload)
+    quote, bars = prices.parse_chart(payload)
     assert "2026-12-04" not in [b.day for b in bars] and len(bars) == 8
+    assert quote.unread_bars == 0  # no close yet is no unreadable one
+    _quote(payload)["close"] = [None] * 9  # not one settled session: no bar, and no error
+    assert prices.parse_chart(payload)[1] == []
 
 
 def test_close_lookups_skip_weekends():
