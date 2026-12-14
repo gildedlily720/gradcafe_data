@@ -40,7 +40,9 @@ What it cannot do:
   trades made in the meantime are shown in the tape but never alerted.
 
 On Linux the same command writes a systemd user unit. It keeps running after you log out only once
-lingering is on for your user (`loginctl enable-linger`); install and status say whether it is.
+lingering is on for your user (`loginctl enable-linger`); install and status say whether it is. A
+Linux that systemd did not start (a container, or WSL without systemd turned on) has no service
+manager to run it: install says so, and Docker Compose (below) keeps the desk running instead.
 
 `insiderdesk service` has not yet been run on a real Mac. If it fails, `--dry-run` shows the file
 and the commands it would use, and the plain way still works in a Terminal window you leave open:

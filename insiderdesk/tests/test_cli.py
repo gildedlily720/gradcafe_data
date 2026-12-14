@@ -1042,3 +1042,27 @@ def test_alerts_say_which_briefs_will_never_be_sent(env, capsys):
     assert "brief · withdrawn before it was sent: vetoed: the chain" in explained[2], explained[2]
     stats = call(capsys, "stats")[1]
     assert "briefs sent 0 of 2 (1 waiting, 1 given up, 1 withdrawn)" in stats, stats
+
+
+def test_a_database_that_cannot_be_opened_is_said_in_a_sentence(env, tmp_path, monkeypatch, capsys):
+    """--db naming a folder (the desk's data folder, say), a loop of links or a file inside a file: one
+    sentence that names the path and says what to do, never SQLite's traceback. Nothing is made."""
+    folder = tmp_path / "desk-data"
+    folder.mkdir()
+    for argv in (("senate-agreement", "--db", str(folder)), ("stats", "--db", str(folder))):
+        code, out = call(capsys, *argv)
+        assert code == 2, argv
+        assert out.strip() == (
+            f"cannot open the database {folder}: it is a folder, not a database file. Point --db or "
+            "INSIDERDESK_DB at a file in a folder of your own."
+        )
+    assert list(folder.iterdir()) == []
+    loop = tmp_path / "loop.db"
+    loop.symlink_to(loop)
+    monkeypatch.setenv("INSIDERDESK_DB", str(loop))
+    code, out = call(capsys, "stats")
+    assert code == 2 and out.startswith(f"cannot open the database {loop}: ") and "Traceback" not in out
+    inside_a_file = tmp_path / "note.txt"
+    inside_a_file.write_text("not a folder\n")
+    code, out = call(capsys, "stats", "--db", str(inside_a_file / "desk.db"))
+    assert code == 2 and out.startswith(f"cannot open the database {inside_a_file / 'desk.db'}: ")

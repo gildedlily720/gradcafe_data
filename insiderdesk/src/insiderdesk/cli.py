@@ -1496,10 +1496,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not getattr(args, "func", None):
         parser.print_help()
         return 0
+    from .store import DatabaseUnavailable
+
     try:
         return int(args.func(args) or 0)
     except ValueError as exc:  # bad setting values surface here with a readable message
         out(f"configuration error: {exc}")
+        return 2
+    except DatabaseUnavailable as exc:  # --db naming a folder, for instance: a sentence, not a traceback
+        out(str(exc))
         return 2
     except BrokenPipeError:  # `insiderdesk stats | head`
         return 0

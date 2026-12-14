@@ -1789,8 +1789,13 @@ def test_the_reason_names_the_command_as_it_is_typed_in_the_project_folder(
         on, why = drive(settings, store, scenario)
         assert "`.venv/bin/insiderdesk senate-agreement` in the project folder (or in" in why, started
         assert str(tmp_path) not in why
-    # No checkout of the desk (installed with pip, PROJECT_DIR only the folder it was started in): the
-    # bare name, never a path from that folder.
+    # No checkout of the desk (installed with pip, PROJECT_DIR only the folder it was started in), and a
+    # program outside the home folder: the bare name, never a path from that folder. A new window opens in
+    # the home folder, where a plain run opens another database: the reader is told to give the desk's.
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    (home / ".local" / "bin" / "insiderdesk").write_text("")
+    monkeypatch.setenv("HOME", str(home))
     plain = tmp_path / "plain"
     (plain / "bin").mkdir(parents=True)
     (plain / "bin" / "insiderdesk").write_text("")
@@ -1798,13 +1803,13 @@ def test_the_reason_names_the_command_as_it_is_typed_in_the_project_folder(
     settings.db_path = config.PROJECT_DIR / "var" / "insiderdesk.db"
     monkeypatch.setattr(config.sys, "argv", [str(plain / "bin" / "insiderdesk"), "run"])
     on, why = drive(settings, store, scenario)
-    assert "Read it with `insiderdesk senate-agreement` (or in" in why and "plain" not in why
+    assert (
+        "Read it with `insiderdesk senate-agreement`, with --db and the full path of the database this desk "
+        "uses (or in" in why
+    )
+    assert "plain" not in why and str(tmp_path) not in why
     # Started from the home folder, where a new Terminal window opens: named from there, which names no
     # path outside it.
-    home = tmp_path / "home"
-    (home / ".local" / "bin").mkdir(parents=True)
-    (home / ".local" / "bin" / "insiderdesk").write_text("")
-    monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(config, "PROJECT_DIR", home)
     settings.db_path = home / "var" / "insiderdesk.db"
     monkeypatch.setattr(config.sys, "argv", [str(home / ".local" / "bin" / "insiderdesk"), "run"])

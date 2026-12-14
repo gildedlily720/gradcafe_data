@@ -504,6 +504,37 @@ class OutdatedDatabase(sqlite3.DatabaseError):
         )
 
 
+class DatabaseUnavailable(sqlite3.OperationalError):
+    """The database file cannot be opened at all: a folder where the file should be, a loop of links, a
+    name too long, a folder that cannot be made. Said in one sentence that names the path (the command
+    line prints it), not as SQLite's "unable to open database file"."""
+
+    def __init__(self, path: Path, reason: str):
+        self.path = path
+        super().__init__(
+            f"cannot open the database {path}: {reason}. Point --db or INSIDERDESK_DB at a file in a folder "
+            "of your own."
+        )
+
+
+def _why_unavailable(path: Path, exc: BaseException) -> str:
+    """Why ``path`` cannot be opened as a database, in words."""
+    if os.path.isdir(path):
+        return "it is a folder, not a database file"
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        pass
+    except OSError as err:  # a loop of links, a name too long
+        return err.strerror or str(err)
+    if isinstance(exc, OSError):
+        where = f" ({exc.filename})" if exc.filename and str(exc.filename) != str(path) else ""
+        return f"{exc.strerror or exc}{where}"
+    if not os.access(path.parent, os.W_OK | os.X_OK):  # SQLite makes its -wal and -shm files beside it
+        return f"its folder ({path.parent}) cannot be written to here"
+    return str(exc)
+
+
 @functools.lru_cache(maxsize=1)
 def _schema_columns() -> dict[str, tuple[str, ...]]:
     """Every table :data:`SCHEMA` creates, with its columns."""
@@ -550,7 +581,10 @@ class Store:
             # The database holds the Senate session cookie and the desk's records: only its owner may
             # read it. A folder made here is private too; an existing one (a home folder, /tmp) is not
             # changed.
-            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            try:
+                self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            except OSError as exc:  # a file where a folder is needed, a folder closed to you
+                raise DatabaseUnavailable(self.path, _why_unavailable(self.path, exc)) from exc
             _make_private(self.path)
             self._uri = ""
         self._local = threading.local()
@@ -558,7 +592,12 @@ class Store:
         self._all_lock = threading.Lock()
         self._closed = False
         self._owners: dict[sqlite3.Connection, weakref.ref[threading.Thread]] = {}
-        self._anchor = self._connect(anchor=True)  # keeps an in-memory database alive
+        try:
+            self._anchor = self._connect(anchor=True)  # keeps an in-memory database alive
+        except sqlite3.OperationalError as exc:
+            if self._memory or not ("unable to open" in str(exc) or os.path.isdir(self.path)):
+                raise
+            raise DatabaseUnavailable(self.path, _why_unavailable(self.path, exc)) from exc
         with self._anchor:
             self._anchor.executescript(SCHEMA)
             self._migrate(self._anchor)

@@ -262,6 +262,19 @@ def program() -> str:
     return shlex.quote(started)
 
 
+def program_anywhere() -> str:
+    """:func:`program` by its full path, for a message that sends you to another login: that one starts
+    in another folder (the home folder), perhaps without this shell's PATH, where a path as typed here
+    finds nothing. For the terminal only: the path names your folders."""
+    if _as_module():
+        return f"{shlex.quote(os.path.abspath(sys.executable))} -m {MODULE}"
+    started = sys.argv[0] if sys.argv else ""
+    if os.path.basename(started) != "insiderdesk":  # not started as the desk's script (a test runner)
+        return "insiderdesk"
+    found = started if os.sep in started else shutil.which(started)
+    return shlex.quote(os.path.abspath(found)) if found else "insiderdesk"
+
+
 def _desk_checkout(folder: Path) -> bool:
     """Whether ``folder`` is a checkout of the desk (where ``pip install -e .`` was run)."""
     return (folder / "pyproject.toml").is_file() and (folder / "src" / "insiderdesk").is_dir()
@@ -280,6 +293,23 @@ def _inside(path: str, folder: Path) -> str | None:
     return None
 
 
+def _user_script() -> str | None:
+    """The desk's script where ``pip install --user`` put it (``~/.local/bin/insiderdesk``, or
+    ``~/Library/Python/3.X/bin`` on a Mac), when this package was installed that way; else None."""
+    import site
+    import sysconfig
+
+    try:
+        user_site = site.getusersitepackages()
+        scripts = sysconfig.get_path("scripts", sysconfig.get_preferred_scheme("user"))
+    except (AttributeError, KeyError, ValueError):  # no user scheme in this Python
+        return None
+    if not user_site or not scripts or Path(os.path.realpath(user_site)) not in PACKAGE_DIR.parents:
+        return None
+    script = os.path.join(scripts, "insiderdesk")
+    return script if os.path.isfile(script) and os.access(script, os.X_OK) else None
+
+
 def _named_from(folder: Path) -> str | None:
     """This program as typed in ``folder``: a path inside it, named from there, or None."""
     if _as_module():  # the virtual environment's python, the one the desk runs on
@@ -291,6 +321,11 @@ def _named_from(folder: Path) -> str | None:
             and os.path.realpath(venv) == os.path.realpath(sys.prefix)
         ):
             inside = f".venv/bin/{os.path.basename(sys.executable)}"  # a .venv that leads elsewhere
+        if inside is None and (script := _user_script()) is not None:
+            # Installed with pip --user, and run as a module (the background service does when no script
+            # sits beside python): its script runs this same desk, and is found where python is not.
+            found = _inside(script, folder)
+            return None if found is None else shlex.quote(found)
         return None if inside is None else f"{shlex.quote(inside)} -m {MODULE}"
     started = sys.argv[0] if sys.argv else ""
     inside = _inside(started, folder)
@@ -306,35 +341,49 @@ def _named_from(folder: Path) -> str | None:
     return None if inside is None else shlex.quote(inside)
 
 
+def _activated() -> bool:
+    """Whether this desk runs in a virtual environment that this shell activated (VIRTUAL_ENV names it):
+    its programs are found by name here, but not in a new window, which has not activated it."""
+    venv = os.environ.get("VIRTUAL_ENV", "")
+    return (
+        bool(venv)
+        and sys.prefix != sys.base_prefix
+        and os.path.realpath(venv) == os.path.realpath(sys.prefix)
+    )
+
+
 def program_for_others() -> tuple[str, str, Path]:
     """:func:`program`, for words that may leave this computer (the web terminal, the brief), with the
-    folder to type it in: ``(name, folder, base)``. Never a path outside that folder, which would name
-    the home folder and with it the user. A program inside a checkout of the desk, such as
-    ``.venv/bin/insiderdesk``, is named from the project folder; one inside the home folder, for a desk
-    started there (installed without a checkout), from the home folder. Else the plain name, with no
-    folder: without a checkout, PROJECT_DIR is only the folder the desk was started in, which may be the
-    top of the disk. ``base`` is the folder the command runs in (PROJECT_DIR when none is named)."""
+    folder to type it in: ``(name, folder, base)``. Never a path outside that folder, and never a full
+    path, which would name the home folder and with it the user. A program inside a checkout of the
+    desk, such as ``.venv/bin/insiderdesk``, is named from the project folder; any other inside the home
+    folder (a virtual environment elsewhere in it, a pip --user install) from the home folder. Else the
+    plain name, with no folder. ``base`` is the folder the command runs in: with no folder named, the
+    home folder, where a new window opens."""
     name = program()
-    if _desk_checkout(PROJECT_DIR):
-        base, folder = PROJECT_DIR, "the project folder"
-    elif os.path.realpath(PROJECT_DIR) == os.path.realpath(Path.home()):
-        base, folder = Path(os.path.realpath(Path.home())), "your home folder"
-    else:
-        base, folder = PROJECT_DIR, ""
-    if "/" not in name and os.sep not in name:  # no path in it: the PATH finds it wherever it is typed
-        return name, "", base
-    named = _named_from(base) if folder else None
-    return (named, folder, base) if named else ("insiderdesk", "", base)
+    home = Path(os.path.realpath(Path.home()))
+    plain = "/" not in name and os.sep not in name
+    started = sys.argv[0] if sys.argv else ""
+    # Found by its name only through an environment activated here: a new window finds it by its path.
+    ours = _as_module() or os.path.basename(started) == "insiderdesk"
+    if plain and not (_activated() and ours):  # the PATH finds it wherever it is typed
+        return name, "", home
+    if _desk_checkout(PROJECT_DIR) and (named := _named_from(PROJECT_DIR)):
+        return named, "the project folder", PROJECT_DIR
+    if named := _named_from(home):
+        return named, "your home folder", home
+    return (name if plain else "insiderdesk"), "", home
 
 
 def _plain_db(base: Path) -> Path:
-    """The database a desk command typed in ``base`` opens with no --db and nothing set in the shell:
-    the INSIDERDESK_DB of the .env files it reads there, else the usual place."""
+    """The database a desk command typed in ``base`` opens with no --db and nothing set in the shell but
+    INSIDERDESK_HOME (which :func:`command_for_others` says the command needs): the INSIDERDESK_DB of
+    the .env files it reads there, else the usual place."""
     values: dict[str, str] = {}
     for path in reversed(_env_files(cwd=base)):
         values.update(_parse_env_file(path))
     value = values.get("INSIDERDESK_DB", "")
-    if not value:
+    if not value.strip():
         return (PROJECT_DIR if _desk_checkout(PROJECT_DIR) else base) / "var" / "insiderdesk.db"
     path = Path(value).expanduser()
     return path if path.is_absolute() else base / path
@@ -345,10 +394,11 @@ def command_for_others(words: str, db_path: Path | None = None) -> str:
     (see :func:`program_for_others`). Given the database this desk uses (``db_path``, as the desk was
     started with it), the command reaches the same one: as typed there it opens the one its .env files
     name, so another one is named with --db, from that folder when it lies inside it, else as a step
-    for the reader (its path may name the user)."""
+    for the reader (its path may name the user). A desk given INSIDERDESK_HOME reads its settings
+    there, which a new window may not have: the command is said to need it too."""
     name, folder, base = program_for_others()
     where = f" in {folder}" if folder else ""
-    extra = ""
+    steps: list[str] = []
     if db_path is not None:
         actual = os.path.abspath(db_path)  # as the desk opened it, from the folder it was started in
         if os.path.realpath(actual) != os.path.realpath(_plain_db(base)):
@@ -356,7 +406,10 @@ def command_for_others(words: str, db_path: Path | None = None) -> str:
             if inside is not None:
                 words = f"{words} --db {shlex.quote(inside)}"
             else:
-                extra = ", with --db and the full path of the database this desk uses"
+                steps.append("with --db and the full path of the database this desk uses")
+    if os.environ.get("INSIDERDESK_HOME"):
+        steps.append("with INSIDERDESK_HOME set as it is for this desk")
+    extra = "".join(f", {'and ' if index else ''}{step}" for index, step in enumerate(steps))
     return f"`{name} {words}`{where}{extra}"
 
 
@@ -487,6 +540,16 @@ def _parse_env_file(path: Path) -> dict[str, str]:
     return values
 
 
+def env_file_with(name: str, cwd: Path | None = None) -> Path | None:
+    """The .env file that decides ``name`` for a desk started in ``cwd``: the first of :func:`_env_files`
+    that holds it at all (an empty value there hides the others' too), or None when none does. A line
+    written to another one changes nothing."""
+    for path in _env_files(cwd=cwd):
+        if name in _parse_env_file(path):
+            return path
+    return None
+
+
 def _env_files(cwd: Path | None = None) -> list[Path]:
     """The .env files a desk started in ``cwd`` (default: this process's folder) reads, highest
     priority first. ``insiderdesk service`` asks with the folder its service will start in."""
@@ -592,7 +655,10 @@ class Settings:
         def text(key: str) -> str:
             return env.get(key, ENV_VARS[key][0]).strip()
 
-        db = text("INSIDERDESK_DB")
+        # A path as written, not stripped: a file's name may end in a space, which a .env holds in
+        # quotes (see env_line). Only a value that is all spaces counts as none.
+        db = env.get("INSIDERDESK_DB", ENV_VARS["INSIDERDESK_DB"][0])
+        db = db if db.strip() else ""
         scoring = text("INSIDERDESK_SCORING")
         bots = tuple(b.strip().lower() for b in text("INSIDERDESK_BOTS").split(",") if b.strip())
         provider = text("PRICE_PROVIDER").lower() or "none"

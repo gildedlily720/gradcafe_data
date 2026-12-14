@@ -245,3 +245,218 @@ def test_a_command_for_others_reaches_the_desks_own_database(tmp_path, monkeypat
     assert config.command_for_others("senate-agreement", home / "data" / "desk.db") == named
     (project / ".env").write_text("INSIDERDESK_DB=../data.db\n")
     assert config.command_for_others("senate-agreement", project.parent / "data.db") == named
+
+
+def _a_home_with_a_checkout(tmp_path, monkeypatch):
+    """A home folder with a checkout of the desk in it (its pyproject.toml and its package), as the README
+    makes it, and a shell that finds no insiderdesk on its PATH."""
+    from insiderdesk import config
+
+    home = tmp_path / "home"
+    project = home / "gradcafe_data" / "insiderdesk"
+    (project / "src" / "insiderdesk").mkdir(parents=True)
+    (project / "pyproject.toml").write_text("")
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("INSIDERDESK_HOME", "INSIDERDESK_DB", "VIRTUAL_ENV"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(config, "PROJECT_DIR", project)
+    monkeypatch.setattr(config.shutil, "which", lambda name: None)
+    monkeypatch.setattr(config, "_user_script", lambda: None)
+    monkeypatch.chdir(project)
+    return home, project
+
+
+def test_a_program_outside_the_project_is_named_from_the_home_folder(tmp_path, monkeypatch):
+    """A checkout whose virtual environment lies elsewhere in the home folder (~/venvs/desk): the program
+    is named from the home folder, however the desk was started, the background service too. A new
+    window opens there, and finds nothing by the plain name."""
+    from insiderdesk import config
+
+    home, project = _a_home_with_a_checkout(tmp_path, monkeypatch)
+    venv = home / "venvs" / "desk"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "insiderdesk").write_text("")
+    named = "`venvs/desk/bin/insiderdesk senate-agreement` in your home folder"
+    db = project / "var" / "insiderdesk.db"  # the usual one, which the desk opens wherever it is typed
+    for started in (str(venv / "bin" / "insiderdesk"), "../../venvs/desk/bin/insiderdesk"):
+        monkeypatch.setattr(config.sys, "argv", [started, "run"])
+        assert config.command_for_others("senate-agreement", db) == named
+    monkeypatch.chdir(home)
+    monkeypatch.setattr(config.sys, "argv", ["venvs/desk/bin/insiderdesk", "run"])
+    assert config.command_for_others("senate-agreement", db) == named
+    # As a module, with the python of that environment.
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(config.sys, "argv", [str(config.PACKAGE_DIR / "cli.py"), "run"])
+    monkeypatch.setattr(config.sys, "executable", str(venv / "bin" / "python3"))
+    assert config.command_for_others("senate-agreement", db) == (
+        "`venvs/desk/bin/python3 -m insiderdesk.cli senate-agreement` in your home folder"
+    )
+    # Activated in this shell: found by its name here, but a new window has not activated it.
+    script = str(venv / "bin" / "insiderdesk")
+    monkeypatch.setattr(config.sys, "argv", [script, "run"])
+    monkeypatch.setattr(config.shutil, "which", lambda name: script if name == "insiderdesk" else None)
+    monkeypatch.setattr(config.sys, "prefix", str(venv))
+    monkeypatch.setattr(config.sys, "base_prefix", str(tmp_path / "usr"))
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    assert config.program() == "insiderdesk"  # in this window, the name finds it
+    assert config.command_for_others("senate-agreement", db) == named
+    # On the PATH of every window (no environment activated, as pipx puts it): the name is enough.
+    monkeypatch.delenv("VIRTUAL_ENV")
+    assert config.command_for_others("senate-agreement", db) == "`insiderdesk senate-agreement`"
+
+
+def test_a_desk_with_no_checkout_is_named_for_the_folder_a_new_window_opens_in(tmp_path, monkeypatch):
+    """Installed with pip, no checkout: the desk's database is in the folder it was started in, and a
+    command with no folder named is typed where a new window opens, the home folder. There a plain run
+    opens another database, so the command is given the desk's; a program inside the home folder is
+    named from there."""
+    from insiderdesk import config
+
+    home = tmp_path / "home"
+    started_in = home / "desk-data"
+    started_in.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("INSIDERDESK_HOME", "INSIDERDESK_DB", "VIRTUAL_ENV"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(config, "PROJECT_DIR", started_in)
+    monkeypatch.setattr(config, "_user_script", lambda: None)
+    monkeypatch.chdir(started_in)
+    db = started_in / "var" / "insiderdesk.db"
+    script = home / ".local" / "bin" / "insiderdesk"
+    script.parent.mkdir(parents=True)
+    script.write_text("")
+    monkeypatch.setattr(config.sys, "argv", [str(script), "run"])
+    # On the PATH: the plain name, and the database to give it.
+    monkeypatch.setattr(config.shutil, "which", lambda name: str(script) if name == "insiderdesk" else None)
+    words = config.command_for_others("senate-agreement", db)
+    assert (
+        words == "`insiderdesk senate-agreement`, with --db and the full path of the database this desk uses"
+    )
+    assert config.command_for_others("senate-agreement", home / "var" / "insiderdesk.db") == (
+        "`insiderdesk senate-agreement`"  # the one a plain run in the home folder opens
+    )
+    # Not on the PATH: named from the home folder, the database too.
+    monkeypatch.setattr(config.shutil, "which", lambda name: None)
+    assert config.command_for_others("senate-agreement", db) == (
+        "`.local/bin/insiderdesk senate-agreement --db desk-data/var/insiderdesk.db` in your home folder"
+    )
+    # A virtual environment of its own in that folder, no checkout: named from the home folder too.
+    app = home / "insiderdesk-app"
+    (app / ".venv" / "bin").mkdir(parents=True)
+    (app / ".venv" / "bin" / "insiderdesk").write_text("")
+    monkeypatch.setattr(config, "PROJECT_DIR", app)
+    monkeypatch.chdir(app)
+    monkeypatch.setattr(config.sys, "argv", [".venv/bin/insiderdesk", "run"])
+    words = config.command_for_others("senate-agreement", app / "var" / "insiderdesk.db")
+    assert words == (
+        "`insiderdesk-app/.venv/bin/insiderdesk senate-agreement --db insiderdesk-app/var/insiderdesk.db` "
+        "in your home folder"
+    )
+    assert str(home) not in words
+
+
+def test_a_pip_user_install_run_as_a_module_is_named_by_its_script(tmp_path, monkeypatch):
+    """The background service runs a pip --user install as python -m (no script beside python), with a
+    python outside the home folder that launchd's PATH may not find: its script, in the user scheme's
+    folder for scripts, runs the same desk and is named from the home folder."""
+    import site
+    import sysconfig
+
+    from insiderdesk import config
+
+    home = tmp_path / "home"
+    user_site = home / ".local" / "lib" / "python3.13" / "site-packages"
+    (user_site / "insiderdesk").mkdir(parents=True)
+    scripts = home / ".local" / "bin"
+    scripts.mkdir(parents=True)
+    script = scripts / "insiderdesk"
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(site, "getusersitepackages", lambda: str(user_site))
+    monkeypatch.setattr(sysconfig, "get_path", lambda name, scheme=None, *args, **kwargs: str(scripts))
+    monkeypatch.setattr(config, "PACKAGE_DIR", user_site / "insiderdesk")
+    assert config._user_script() == str(script)
+    script.chmod(0o644)  # not a program
+    assert config._user_script() is None
+    script.chmod(0o755)
+    monkeypatch.setattr(config, "PACKAGE_DIR", tmp_path / "venv" / "lib" / "site-packages" / "insiderdesk")
+    assert config._user_script() is None  # this package was not installed with --user
+    monkeypatch.setattr(config, "PACKAGE_DIR", user_site / "insiderdesk")
+    # The service's desk: python -m, in the home folder, its python outside it and not on the PATH.
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("INSIDERDESK_HOME", "INSIDERDESK_DB", "VIRTUAL_ENV"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(config, "PROJECT_DIR", home)
+    monkeypatch.chdir(home)
+    monkeypatch.setattr(config.shutil, "which", lambda name: None)
+    monkeypatch.setattr(config, "_as_module", lambda: True)
+    monkeypatch.setattr(config.sys, "executable", str(tmp_path / "usr" / "local" / "bin" / "python3.13"))
+    assert config.command_for_others("senate-agreement", home / "var" / "insiderdesk.db") == (
+        "`.local/bin/insiderdesk senate-agreement` in your home folder"
+    )
+
+
+def test_a_desk_given_its_settings_folder_says_the_command_needs_it_too(tmp_path, monkeypatch):
+    """INSIDERDESK_HOME set for this desk (by the shell it started in, or kept by its service) and not in
+    a new window: the .env there, read first, decides the database and the Senate settings, so the command
+    is said to need it as well."""
+    from insiderdesk import config
+
+    home, project = _a_home_with_a_checkout(tmp_path, monkeypatch)
+    (project / ".venv" / "bin").mkdir(parents=True)
+    (project / ".venv" / "bin" / "insiderdesk").write_text("")
+    monkeypatch.setattr(config.sys, "argv", [".venv/bin/insiderdesk", "run"])
+    settings = home / "desk-settings"
+    settings.mkdir()
+    (settings / ".env").write_text(f"INSIDERDESK_DB={home / 'desk-data' / 'home.db'}\n")
+    monkeypatch.setenv("INSIDERDESK_HOME", str(settings))
+    named = "`.venv/bin/insiderdesk senate-agreement` in the project folder"
+    # With INSIDERDESK_HOME as it is for this desk, a plain run opens the one its .env names.
+    words = config.command_for_others("senate-agreement", home / "desk-data" / "home.db")
+    assert words == f"{named}, with INSIDERDESK_HOME set as it is for this desk"
+    words = config.command_for_others("senate-agreement", home / "other.db")
+    assert words == (
+        f"{named}, with --db and the full path of the database this desk uses, and with INSIDERDESK_HOME "
+        "set as it is for this desk"
+    )
+    assert str(settings) not in words and str(home) not in words
+    monkeypatch.delenv("INSIDERDESK_HOME")
+    assert config.command_for_others("senate-agreement", project / "var" / "insiderdesk.db") == named
+
+
+def test_a_database_name_ending_in_a_space_is_kept_as_the_env_line_writes_it(tmp_path, monkeypatch):
+    """env_line puts a name with a space at an end in quotes, so the .env reader gives it back whole: the
+    settings keep it too, and the desk opens that file, not one without the space. A value of spaces only
+    is no name: the usual place."""
+    from pathlib import Path
+
+    from insiderdesk import config
+
+    for value in ("/data/desk.db ", " /data/desk.db", "~/insiderdesk-data/desk.db "):
+        env = tmp_path / ".env"
+        env.write_text(config.env_line("INSIDERDESK_DB", value) + "\n")
+        written = config._parse_env_file(env)["INSIDERDESK_DB"]
+        assert (
+            config.Settings.load({"INSIDERDESK_DB": written}, use_files=False).db_path
+            == Path(value).expanduser()
+        )
+    blank = config.Settings.load({"INSIDERDESK_DB": "   "}, use_files=False)
+    assert blank.db_path == config.PROJECT_DIR / "var" / "insiderdesk.db"
+
+
+def test_the_env_file_that_decides_a_setting_is_the_first_that_holds_it(tmp_path, monkeypatch):
+    """A line written to a .env read later changes nothing: the one to name is the first that holds the
+    setting at all, an empty value included (it hides the others' too)."""
+    from insiderdesk import config
+
+    first, second = tmp_path / "a" / ".env", tmp_path / "b" / ".env"
+    for path in (first, second):
+        path.parent.mkdir()
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [first, second])
+    second.write_text("INSIDERDESK_DB=b.db\n")
+    assert config.env_file_with("INSIDERDESK_DB") == second
+    first.write_text("SEC_USER_AGENT=me\n")
+    assert config.env_file_with("INSIDERDESK_DB") == second
+    first.write_text("INSIDERDESK_DB=\n")
+    assert config.env_file_with("INSIDERDESK_DB") == first
+    assert config.env_file_with("PRICE_PROVIDER") is None
