@@ -210,47 +210,159 @@ DISCORD_WEBHOOK_HOSTS = frozenset(
 )
 
 
+MODULE = "insiderdesk.cli"  # what ``python -m`` runs
+
+
+def _as_module() -> bool:
+    """Whether this desk was started as ``python -m insiderdesk.cli``: Python then puts that file's path
+    first in sys.argv."""
+    started = sys.argv[0] if sys.argv else ""
+    try:
+        return bool(started) and os.path.samefile(started, PACKAGE_DIR / "cli.py")
+    except OSError:
+        return False
+
+
+def _found_as(name: str, path: str) -> bool:
+    """Whether typing ``name`` runs ``path``: the PATH leads to that same file."""
+    found = shutil.which(name)
+    try:
+        return bool(found) and os.path.samefile(found, path)
+    except OSError:
+        return False
+
+
+def _python() -> str:
+    """The python this desk runs on, as typed: its name alone where the PATH leads to it, else its path.
+    A virtual environment's python is a link to the base python's file, and only the link runs with the
+    environment's packages: there, only the PATH leading to the link itself counts."""
+    python = sys.executable
+    name = os.path.basename(python)
+    found = shutil.which(name)
+    if found and os.path.abspath(found) == os.path.abspath(python):
+        return name
+    if found and sys.prefix == sys.base_prefix and _found_as(name, python):  # no virtual environment
+        return name
+    return shlex.quote(python)
+
+
 def program() -> str:
     """The command to name in a message that says what to run next: the program as it was started
     (``.venv/bin/insiderdesk``, or a full path under the background service), so that it runs when
     typed. Plain ``insiderdesk`` when that name finds this same program, or when the desk was not
-    started as ``insiderdesk`` at all (``python -m insiderdesk.cli``, a test runner)."""
+    started as ``insiderdesk`` at all (a test runner). Started with ``python -m insiderdesk.cli``, that,
+    with the python it runs on: plain ``insiderdesk`` may find nothing then."""
     started = sys.argv[0] if sys.argv else ""
+    if _as_module():
+        return f"{_python()} -m {MODULE}"
     if os.path.basename(started) != "insiderdesk" or os.sep not in started:
         return "insiderdesk"
-    found = shutil.which("insiderdesk")
-    try:
-        if found and os.path.samefile(found, started):
-            return "insiderdesk"
-    except OSError:
-        pass
+    if _found_as("insiderdesk", started):
+        return "insiderdesk"
     return shlex.quote(started)
 
 
-def program_from_project() -> str:
-    """:func:`program`, for words that may leave this computer (the web terminal, the brief): never a
-    path outside the project folder, which would name the home folder and with it the user. A program
-    inside the project folder, such as ``.venv/bin/insiderdesk``, is named from there. The project
-    folder must be a checkout of the desk: without one, PROJECT_DIR is only the folder the desk was
-    started in, which may be the home folder or the top of the disk."""
-    name = program()
-    if name == "insiderdesk":
-        return name
-    if not ((PROJECT_DIR / "pyproject.toml").is_file() and (PROJECT_DIR / "src" / "insiderdesk").is_dir()):
-        return "insiderdesk"
-    # As typed first: a .venv that is a link to a folder elsewhere is still the project's .venv.
-    for path in (os.path.abspath(sys.argv[0]), os.path.realpath(sys.argv[0])):
+def _desk_checkout(folder: Path) -> bool:
+    """Whether ``folder`` is a checkout of the desk (where ``pip install -e .`` was run)."""
+    return (folder / "pyproject.toml").is_file() and (folder / "src" / "insiderdesk").is_dir()
+
+
+def _inside(path: str, folder: Path) -> str | None:
+    """``path`` relative to ``folder``, when it lies inside it (as written first, then with links
+    followed: a .venv that is a link to a folder elsewhere is still the project's .venv), else None."""
+    for candidate in (os.path.abspath(path), os.path.realpath(path)):
         try:
-            inside = Path(path).relative_to(PROJECT_DIR)
+            inside = Path(candidate).relative_to(folder)
         except ValueError:
             continue
-        if ".." not in inside.parts:
-            return shlex.quote(inside.as_posix())
-    return "insiderdesk"
+        if ".." not in inside.parts and inside.parts:
+            return inside.as_posix()
+    return None
+
+
+def _named_from(folder: Path) -> str | None:
+    """This program as typed in ``folder``: a path inside it, named from there, or None."""
+    if _as_module():  # the virtual environment's python, the one the desk runs on
+        inside = _inside(sys.executable, folder)
+        venv = folder / ".venv"
+        if (
+            inside is None
+            and os.path.lexists(venv)
+            and os.path.realpath(venv) == os.path.realpath(sys.prefix)
+        ):
+            inside = f".venv/bin/{os.path.basename(sys.executable)}"  # a .venv that leads elsewhere
+        return None if inside is None else f"{shlex.quote(inside)} -m {MODULE}"
+    started = sys.argv[0] if sys.argv else ""
+    inside = _inside(started, folder)
+    if inside is None:
+        # The service runs the script where the virtual environment really is, which a .venv link in
+        # the project leads to: that is still the project's .venv/bin/insiderdesk.
+        script = folder / ".venv" / "bin" / "insiderdesk"
+        try:
+            if os.path.lexists(script) and os.path.samefile(script, started):
+                inside = ".venv/bin/insiderdesk"
+        except OSError:
+            pass
+    return None if inside is None else shlex.quote(inside)
+
+
+def program_for_others() -> tuple[str, str, Path]:
+    """:func:`program`, for words that may leave this computer (the web terminal, the brief), with the
+    folder to type it in: ``(name, folder, base)``. Never a path outside that folder, which would name
+    the home folder and with it the user. A program inside a checkout of the desk, such as
+    ``.venv/bin/insiderdesk``, is named from the project folder; one inside the home folder, for a desk
+    started there (installed without a checkout), from the home folder. Else the plain name, with no
+    folder: without a checkout, PROJECT_DIR is only the folder the desk was started in, which may be the
+    top of the disk. ``base`` is the folder the command runs in (PROJECT_DIR when none is named)."""
+    name = program()
+    if _desk_checkout(PROJECT_DIR):
+        base, folder = PROJECT_DIR, "the project folder"
+    elif os.path.realpath(PROJECT_DIR) == os.path.realpath(Path.home()):
+        base, folder = Path(os.path.realpath(Path.home())), "your home folder"
+    else:
+        base, folder = PROJECT_DIR, ""
+    if "/" not in name and os.sep not in name:  # no path in it: the PATH finds it wherever it is typed
+        return name, "", base
+    named = _named_from(base) if folder else None
+    return (named, folder, base) if named else ("insiderdesk", "", base)
+
+
+def _plain_db(base: Path) -> Path:
+    """The database a desk command typed in ``base`` opens with no --db and nothing set in the shell:
+    the INSIDERDESK_DB of the .env files it reads there, else the usual place."""
+    values: dict[str, str] = {}
+    for path in reversed(_env_files(cwd=base)):
+        values.update(_parse_env_file(path))
+    value = values.get("INSIDERDESK_DB", "")
+    if not value:
+        return (PROJECT_DIR if _desk_checkout(PROJECT_DIR) else base) / "var" / "insiderdesk.db"
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else base / path
+
+
+def command_for_others(words: str, db_path: Path | None = None) -> str:
+    """``<program> <words>`` as words that may leave this computer, in backticks, with where to type it
+    (see :func:`program_for_others`). Given the database this desk uses (``db_path``, as the desk was
+    started with it), the command reaches the same one: as typed there it opens the one its .env files
+    name, so another one is named with --db, from that folder when it lies inside it, else as a step
+    for the reader (its path may name the user)."""
+    name, folder, base = program_for_others()
+    where = f" in {folder}" if folder else ""
+    extra = ""
+    if db_path is not None:
+        actual = os.path.abspath(db_path)  # as the desk opened it, from the folder it was started in
+        if os.path.realpath(actual) != os.path.realpath(_plain_db(base)):
+            inside = _inside(actual, base) if folder else None
+            if inside is not None:
+                words = f"{words} --db {shlex.quote(inside)}"
+            else:
+                extra = ", with --db and the full path of the database this desk uses"
+    return f"`{name} {words}`{where}{extra}"
 
 
 def started_with_db() -> bool:
-    """Whether this desk was started with --db: then a command it tells you to run needs that --db too."""
+    """Whether this desk was started with --db (the parser takes no abbreviation of it): then a command
+    it tells you to run in the same window needs that --db too."""
     return any(arg == "--db" or arg.startswith("--db=") for arg in sys.argv[1:])
 
 
@@ -341,6 +453,23 @@ def settings_markdown() -> str:
     return "\n".join(out).strip() + "\n"
 
 
+def _env_value(written: str) -> str:
+    """The value a .env line holds after its ``=``: in matching quotes, what is between them (nothing in
+    there is special); else up to a `` #``, which starts a comment."""
+    value = written.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    if " #" in value:
+        return value.split(" #", 1)[0].rstrip()
+    return value
+
+
+def env_line(name: str, value: str) -> str:
+    """``NAME=value`` as a .env file must hold it to give ``value`` back unchanged: in double quotes
+    when a `` #``, quotes around it or a space at an end would change it otherwise."""
+    return f"{name}={value}" if _env_value(value) == value else f'{name}="{value}"'
+
+
 def _parse_env_file(path: Path) -> dict[str, str]:
     values: dict[str, str] = {}
     try:
@@ -354,12 +483,7 @@ def _parse_env_file(path: Path) -> dict[str, str]:
         if line.startswith("export "):
             line = line[len("export ") :]
         key, _, value = line.partition("=")
-        key, value = key.strip(), value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        elif " #" in value:
-            value = value.split(" #", 1)[0].rstrip()
-        values[key] = value
+        values[key.strip()] = _env_value(value)
     return values
 
 

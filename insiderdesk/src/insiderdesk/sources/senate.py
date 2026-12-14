@@ -51,7 +51,7 @@ from urllib.parse import urljoin, urlsplit
 from bs4 import BeautifulSoup, ParserRejectedMarkup
 from bs4.element import NavigableString, PreformattedString, Tag
 
-from ..config import Settings, program_from_project, started_with_db
+from ..config import Settings, command_for_others
 from ..http import Http, Response, remember_secret_text, scrub
 from ..models import SRC_SENATE
 from ..store import Store
@@ -1786,14 +1786,12 @@ class _Recovery:
     csrf_reloads: int = 1
 
 
-def _agreement_command() -> str:
+def _agreement_command(settings: Settings) -> str:
     """The command that shows the agreement, as typed where commands are typed. These words reach the
-    web terminal and the brief, so no path outside the project folder is in them: a desk started with
-    --db is told to use that --db again (the command reads the desk's database), without its path."""
-    name = program_from_project()
-    where = "" if name == "insiderdesk" else " in the project folder"
-    db = ", with the --db the desk was started with" if started_with_db() else ""
-    return f"`{name} senate-agreement`{where}{db}"
+    web terminal and the brief, so no path outside the project folder is in them. The command reads the
+    desk's database and lifts its pause there: it is given this desk's database, by --db when a plain
+    run would open another one (see :func:`insiderdesk.config.command_for_others`)."""
+    return command_for_others("senate-agreement", settings.db_path)
 
 
 class SenateEFD:
@@ -1851,7 +1849,7 @@ class SenateEFD:
         if not self.settings.senate_accept_agreement:
             return AgreementRequired(
                 "Senate feed is off. The eFD site makes every visitor accept an agreement on the legal limits "
-                f"for obtaining and using its reports. Read it with {_agreement_command()} (or in "
+                f"for obtaining and using its reports. Read it with {_agreement_command(self.settings)} (or in "
                 "docs/SENATE_AGREEMENT.md); if you accept it, set SENATE_EFD_ACCEPT_AGREEMENT=true."
             )
         problem = html_parser_problem()
@@ -2226,11 +2224,11 @@ class SenateEFD:
             return (
                 f"Senate feed is off: the agreement page on efdsearch.senate.gov changed its layout (seen {seen}) "
                 "and this version cannot read it, so nothing is submitted. Check again with "
-                f"{_agreement_command()}."
+                f"{_agreement_command(self.settings)}."
             )
         return (
             f"Senate feed is off: the agreement text on efdsearch.senate.gov changed (seen {seen}) and is no longer "
-            f"the text you accepted. Read the new text with {_agreement_command()}; if you accept it, set "
+            f"the text you accepted. Read the new text with {_agreement_command(self.settings)}; if you accept it, set "
             f"SENATE_EFD_AGREEMENT_SHA256={flag['sha256']}."
         )
 
@@ -2252,12 +2250,11 @@ class SenateEFD:
         until = parse_iso(record.get("until")) if isinstance(record, dict) else None
         return record if until is not None and self._now() < until else None
 
-    @staticmethod
-    def _pause_reason(pause: dict[str, Any]) -> str:
+    def _pause_reason(self, pause: dict[str, Any]) -> str:
         reference = f" (X-Request-ID {pause['request_id']})" if pause.get("request_id") else ""
         return (
             f"Senate feed is paused until {pause['until']}: {pause['reason']}{reference}. Nothing is sent to "
-            f"efdsearch.senate.gov before then; {_agreement_command()} tests access and lifts the pause "
+            f"efdsearch.senate.gov before then; {_agreement_command(self.settings)} tests access and lifts the pause "
             "if the site answers."
         )
 

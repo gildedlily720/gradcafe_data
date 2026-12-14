@@ -560,7 +560,9 @@ Notes:
 - A 5xx or a transport failure does not reach this table: the HTTP layer raises `HTTPError`,
   nothing is retried inside the call, the source is not paused, and the next poll tries again.
 - The 24-hour pause (record `senate_efd_paused`) ends by itself, or earlier when
-  `insiderdesk senate-agreement` gets a normal answer from the home page.
+  `insiderdesk senate-agreement`, run on the desk's own database, gets a normal answer from the home
+  page. Given a path where there is no database, the command makes none and says that no desk's
+  pause was checked.
 
 ## 5. Search (V2)
 

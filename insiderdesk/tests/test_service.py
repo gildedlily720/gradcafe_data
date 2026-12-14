@@ -795,7 +795,7 @@ def test_a_closed_folder_outside_the_home_folder_may_hold_records_and_they_are_c
     assert f'chown "$(id -un)" {elsewhere}' not in text and "chown -R" not in text
     assert "The database there may hold the desk's records" in text
     assert (
-        f'  mkdir ~/insiderdesk-data && sudo sh -c \'cp "$1"* "$2"\' sh {shlex.quote(str(plan.db_path))} '
+        f'  rmdir ~/insiderdesk-data 2>/dev/null; mkdir ~/insiderdesk-data && sudo sh -c \'cp "$1"* "$2"\' sh {shlex.quote(str(plan.db_path))} '
         '~/insiderdesk-data/ && sudo chown "$(id -un)" ~/insiderdesk-data/desk.db*' in text
     )
     assert "If cp finds nothing to copy, there are no records to keep" in text
@@ -882,7 +882,7 @@ def test_a_database_behind_a_symbolic_link_is_checked_where_it_really_is(project
     # It holds the records: pointing elsewhere alone would start again from an empty database.
     assert "The database there holds the desk's records" in text
     assert (
-        f'  mkdir ~/insiderdesk-data && sudo sh -c \'cp "$1"* "$2"\' sh {shlex.quote(str(real))} '
+        f'  rmdir ~/insiderdesk-data 2>/dev/null; mkdir ~/insiderdesk-data && sudo sh -c \'cp "$1"* "$2"\' sh {shlex.quote(str(real))} '
         '~/insiderdesk-data/ && sudo chown "$(id -un)" ~/insiderdesk-data/desk.db*' in text
     )
     assert "If cp finds nothing" not in text  # it is known to be there
@@ -1029,7 +1029,7 @@ def test_a_database_beside_loose_project_files_is_not_taken_to_move_with_them(pr
     assert len(notes) == 2
     assert notes[0].startswith(f"note: The database ({loose / 'old.db'}) is inside ~/Downloads")
     assert (
-        f"`mkdir ~/insiderdesk-data && insiderdesk service uninstall && mv {loose / 'old.db'}* "
+        f"`rmdir ~/insiderdesk-data 2>/dev/null; mkdir ~/insiderdesk-data && insiderdesk service uninstall && mv {loose / 'old.db'}* "
         "~/insiderdesk-data/`, then set INSIDERDESK_DB=~/insiderdesk-data/old.db in your .env" in notes[0]
     )
     assert "its var folder" not in notes[1]
@@ -1077,7 +1077,7 @@ def test_a_database_already_in_a_guarded_folder_is_moved_with_its_side_files(pro
     )
     assert (
         "To move it, with the files beside it that start with its name, into a new folder ~/insiderdesk-data: "
-        f"`mkdir ~/insiderdesk-data && insiderdesk service uninstall && mv {db}* ~/insiderdesk-data/ && "
+        f"`rmdir ~/insiderdesk-data 2>/dev/null; mkdir ~/insiderdesk-data && insiderdesk service uninstall && mv {db}* ~/insiderdesk-data/ && "
         "insiderdesk service install --db ~/insiderdesk-data/desk.db`." in notes[0]
     )
     (project / ".env").write_text(f"SEC_USER_AGENT={CONTACT}\nINSIDERDESK_DB={desktop / 'desk.db'}\n")
@@ -1106,7 +1106,10 @@ def test_the_move_command_takes_the_database_and_its_side_files(project, tmp_pat
         (folder / name).write_text(name)
     plan = service.make_plan(db=str(folder / "desk.db"), mac=True)
     steps = moving_steps(notes_of(project, plan)[0])
-    assert steps.startswith("mkdir ~/insiderdesk-data && true && mv ") and "-i" not in steps.split()
+    assert (
+        steps.startswith("rmdir ~/insiderdesk-data 2>/dev/null; mkdir ~/insiderdesk-data && true && mv ")
+        and "-i" not in steps.split()
+    )
     run = {"env": {**os.environ, "HOME": str(home)}, "stdin": subprocess.DEVNULL, "capture_output": True}
     assert subprocess.run(["bash", "-c", steps], **run).returncode == 0
     moved = sorted(path.name for path in (home / "insiderdesk-data").iterdir())
@@ -1134,7 +1137,7 @@ def test_the_copy_command_keeps_the_records_of_a_database_you_cannot_use(project
     monkeypatch.setattr(service, "_access", lambda path, mode: Path(path) != elsewhere)
     lines: list[str] = []
     assert service.install(mac(project, Launchctl(plan.db_path)), plan, say=lines.append) == 2
-    (line,) = [line.strip() for line in lines if line.startswith("  mkdir ")]
+    (line,) = [line.strip() for line in lines if line.startswith("  rmdir ")]
     run = {"env": {**os.environ, "HOME": str(home)}, "stdin": subprocess.DEVNULL, "capture_output": True}
     assert subprocess.run(["bash", "-c", line.replace("sudo ", "")], **run).returncode == 0
     copied = sorted(path.name for path in (home / "insiderdesk-data").iterdir())
@@ -1276,9 +1279,8 @@ def test_a_database_named_with_its_full_path_in_the_env_file_is_pointed_out_afte
     assert len(notes) == 1
     # Said before the command that installs again, which would otherwise start on the old place.
     assert (
-        "for example to ~/gradcafe_data, and set INSIDERDESK_DB in your .env to "
-        "~/gradcafe_data/insiderdesk/var/desk.db: it names the old place. A .venv does not survive"
-        in notes[0]
+        "for example to ~/gradcafe_data, and set INSIDERDESK_DB=~/gradcafe_data/insiderdesk/var/desk.db in "
+        "your .env: the one there now names the old place. A .venv does not survive" in notes[0]
     )
     assert "--db" not in again_of(notes[0])
 
@@ -1366,7 +1368,7 @@ def test_a_service_file_that_cannot_be_removed_is_said_plainly(project, monkeypa
     assert service.uninstall(backend, say=lines.append) == 1
     text = said(lines)
     assert f"stopped, but could not remove {backend.path}: Permission denied." in text
-    assert f"`sudo rm {shlex.quote(str(backend.path))}`" in text
+    assert f"`sudo rm -f {shlex.quote(str(backend.path))}`" in text
     if system == "launchd":
         assert "starts again when you next log in" in text and manager.verbs() == ["bootout"]
     else:
@@ -1708,3 +1710,273 @@ def test_the_home_folder_itself_is_given_back_but_never_with_all_in_it(project, 
     text = said(lines)
     assert f'  sudo chown "$(id -un)" {shlex.quote(str(home))}' in text
     assert "chown -R" not in text and "Point --db" not in text
+
+
+# --- what the fifth review found ----------------------------------------------------------------------
+
+
+def test_the_move_command_can_be_run_again_after_a_step_of_it_failed(project):
+    """A step after mkdir failed (uninstall could not stop the desk, or the command was typed where the
+    program is not found): the folder it made is left empty, and the same command, run again, makes it
+    anew and moves the records. A folder with something in it still stops it."""
+    home = project.parent
+    desktop = home / "Desktop"
+    desktop.mkdir()
+    for name in ("desk.db", "desk.db-wal", "desk.db-shm"):
+        (desktop / name).write_text(name)
+    plan = service.make_plan(db=str(desktop / "desk.db"), mac=True)
+    command = notes_of(project, plan)[0].split("`")[1].split(" && insiderdesk service install", 1)[0]
+    run = {"env": {**os.environ, "HOME": str(home)}, "stdin": subprocess.DEVNULL, "capture_output": True}
+    failed = command.replace("insiderdesk service uninstall", "false")
+    assert subprocess.run(["bash", "-c", failed], **run).returncode != 0
+    assert list((home / "insiderdesk-data").iterdir()) == []  # made, then left empty
+    again = command.replace("insiderdesk service uninstall", "true")
+    assert subprocess.run(["bash", "-c", again], **run).returncode == 0
+    moved = sorted(path.name for path in (home / "insiderdesk-data").iterdir())
+    assert moved == ["desk.db", "desk.db-shm", "desk.db-wal"]
+    assert subprocess.run(["bash", "-c", again], **run).returncode != 0  # never beside or over them
+    assert sorted(path.name for path in (home / "insiderdesk-data").iterdir()) == moved
+    # The copy for a database you cannot use is made the same way.
+    elsewhere = project.parent.parent / "system"
+    elsewhere.mkdir()
+    (elsewhere / "desk.db").write_text("desk.db")
+    plan = service.make_plan(db=str(elsewhere / "desk.db"), mac=True)
+    lines: list[str] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(service, "_access", lambda path, mode: Path(path) != elsewhere)
+        assert service.install(mac(project, Launchctl(plan.db_path)), plan, say=lines.append) == 2
+    (line,) = [line.strip() for line in lines if line.startswith("  rmdir ")]
+    assert line.startswith("rmdir ~/insiderdesk-data-2 2>/dev/null; mkdir ~/insiderdesk-data-2 && sudo ")
+
+
+def test_an_absolute_link_in_a_moving_project_is_named_by_the_file_at_its_new_place(project, monkeypatch):
+    """var/insiderdesk.db is a link, written with its full path, to records that move with the project:
+    after the move it would still lead to the old place, and the desk would find nothing there. The note
+    names the file at its new place, the same for a link of any kind on the way."""
+    desk = guarded_checkout(project, monkeypatch)
+    records = desk / "data" / "desk.db"
+    records.parent.mkdir()
+    records.write_bytes(b"")
+    (desk / "var").mkdir()
+    (desk / "var" / "insiderdesk.db").symlink_to(records)
+    notes = notes_of(project, service.make_plan(db=None, mac=True))
+    assert len(notes) == 1
+    assert (
+        "for example to ~/gradcafe_data, and set INSIDERDESK_DB=~/gradcafe_data/insiderdesk/data/desk.db in "
+        "your .env, the file itself: the way the desk reaches it now, through a link or out of the project "
+        "and back, may lead to the old place once the project has moved. A .venv" in notes[0]
+    )
+    assert again_of(notes[0]).endswith(".venv/bin/insiderdesk service install")
+    # The var folder itself a link to the folder with the records, by its full path or not.
+    (desk / "var" / "insiderdesk.db").unlink()
+    (desk / "var").rmdir()
+    records.rename(desk / "data" / "insiderdesk.db")
+    for target in (desk / "data", Path("data")):
+        if os.path.lexists(desk / "var"):
+            (desk / "var").unlink()
+        (desk / "var").symlink_to(target)
+        notes = notes_of(project, service.make_plan(db=None, mac=True))
+        assert "set INSIDERDESK_DB=~/gradcafe_data/insiderdesk/data/insiderdesk.db in your .env" in notes[0]
+    # No link on the way: the plain path leads to the records after the move too.
+    (desk / "var").unlink()
+    (desk / "var").mkdir()
+    (desk / "data" / "insiderdesk.db").rename(desk / "var" / "insiderdesk.db")
+    notes = notes_of(project, service.make_plan(db=None, mac=True))
+    assert len(notes) == 1 and "INSIDERDESK_DB" not in notes[0]
+
+
+def test_a_database_name_with_a_comment_mark_is_written_in_quotes(project, monkeypatch, tmp_path):
+    """The .env reader takes " #" for the start of a comment: a line printed for it with such a name is
+    in double quotes, so that it is read back whole."""
+    home = project.parent
+    folder = home / "Desktop" / "my folder"
+    folder.mkdir(parents=True)
+    (folder / "desk #1.db").write_bytes(b"")
+    (project / ".env").write_text(f'SEC_USER_AGENT={CONTACT}\nINSIDERDESK_DB="{folder / "desk #1.db"}"\n')
+    notes = notes_of(project, service.make_plan(db=None, mac=True))
+    assert len(notes) == 1
+    line = 'INSIDERDESK_DB="~/insiderdesk-data/desk #1.db"'
+    assert f"then set {line} in your .env and run" in notes[0]
+    (tmp_path / "moved.env").write_text(line + "\n")
+    assert config._parse_env_file(tmp_path / "moved.env")["INSIDERDESK_DB"] == "~/insiderdesk-data/desk #1.db"
+
+
+def test_the_new_place_of_the_project_is_one_that_is_free(project, monkeypatch):
+    """Another folder of the same name in the home folder: the project is moved to a name that is free,
+    and installed from there, never from the other one."""
+    guarded_checkout(project, monkeypatch)
+    other = project.parent / "gradcafe_data" / "insiderdesk"
+    other.mkdir(parents=True)
+    notes = notes_of(project, service.make_plan(db=None, mac=True))
+    assert "for example to ~/gradcafe_data-2. A .venv" in notes[0]
+    assert again_of(notes[0]).startswith("cd ~/gradcafe_data-2/insiderdesk && ")
+    # Files loose in a guarded folder, with ~/insiderdesk taken too.
+    downloads = project.parent / "Downloads"
+    downloads.mkdir()
+    (downloads / ".env").write_text(f"SEC_USER_AGENT={CONTACT}\n")
+    monkeypatch.setattr(config, "PROJECT_DIR", downloads)
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [downloads / ".env"])
+    (project.parent / "insiderdesk").mkdir()
+    notes = notes_of(project, service.make_plan(db=None, mac=True))
+    assert "for example to ~/insiderdesk-2. A .venv" in notes[0]
+    assert again_of(notes[0]).startswith("cd ~/insiderdesk-2 && ")
+
+
+def test_the_settings_note_names_the_env_file_at_the_projects_new_place(project, monkeypatch):
+    """The settings folder's note comes after the desk's own note, which moves the project: the .env it
+    says to put the settings in is the moved one, which the service set up there reads."""
+    guarded_checkout(project, monkeypatch)
+    settings_home = project.parent / "Documents" / "desk-settings"
+    settings_home.mkdir()
+    monkeypatch.setenv("INSIDERDESK_HOME", str(settings_home))
+    notes = notes_of(project, service.make_plan(db=None, mac=True))
+    assert len(notes) == 2 and notes[0].startswith("note: The desk is inside ~/Documents")
+    assert "or remove INSIDERDESK_HOME and put the settings in ~/gradcafe_data/insiderdesk/.env." in notes[1]
+    # The project's files loose in the guarded folder: the folder they are moved into.
+    downloads = project.parent / "Downloads"
+    downloads.mkdir()
+    (downloads / ".env").write_text(f"SEC_USER_AGENT={CONTACT}\n")
+    monkeypatch.setattr(config, "PROJECT_DIR", downloads)
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [downloads / ".env"])
+    notes = notes_of(project, service.make_plan(db=None, mac=True))
+    assert "put the settings in ~/insiderdesk/.env." in notes[-1]
+    # A project that stays where it is: its own .env.
+    monkeypatch.setattr(config, "PROJECT_DIR", project)
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [project / ".env"])
+    notes = notes_of(project, service.make_plan(db=None, mac=True))
+    assert notes == [next(note for note in notes if f"put the settings in {project / '.env'}." in note)]
+
+
+def test_uninstall_and_status_find_the_unit_where_an_install_that_could_ask_put_it(project, monkeypatch):
+    """An install that could ask your user's service manager put the unit in ~/.config/systemd/user,
+    where the manager reads it, though this shell's XDG_CONFIG_HOME leads elsewhere. From a shell that
+    cannot ask the manager (over su), status and uninstall look there too, and find it."""
+    plan = service.make_plan(db=None, mac=False)
+    home = project.parent
+    default = home / ".config" / "systemd" / "user"
+    unit = default / service.UNIT_NAME
+    asked = linux(project, Systemctl(plan.db_path, unit, unit_path=f"{default}.control"))
+    unit.parent.mkdir(parents=True)
+    unit.write_bytes(asked.render(plan))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "myconf"))
+    backend = linux(project, None)  # the manager cannot be asked
+    assert backend.path == unit
+    lines: list[str] = []
+    assert service.status(backend, plan, say=lines.append, answers=lambda url: False) == 1
+    text = said(lines)
+    assert f"  service file   {unit}" in text and "unknown: Failed to connect to bus: No medium found" in text
+    lines.clear()
+    assert service.uninstall(backend, say=lines.append, dry_run=True) == 0
+    assert (
+        "systemd (Linux), cannot ask systemd: Failed to connect to bus: No medium found. Would run:"
+        in said(lines)
+    )
+    lines.clear()
+    assert service.uninstall(backend, say=lines.append) == 1
+    assert "could not ask systemd whether the desk still runs" in said(lines) and not unit.exists()
+
+
+def test_uninstall_and_status_say_when_they_cannot_tell_whether_the_service_is_there(project, monkeypatch):
+    """No unit file where it was looked for, and the manager cannot be asked: it may still run one (its
+    file removed while it ran, or written where this shell does not look). Neither says "not installed":
+    each names the folders it looked in, and says where to ask."""
+    plan = service.make_plan(db=None, mac=False)
+    home = project.parent
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "myconf"))
+    backend = linux(project, None)
+    looked = (
+        f"{home / 'myconf' / 'systemd' / 'user'} (where this shell's XDG_CONFIG_HOME leads) or in "
+        f"{home / '.config' / 'systemd' / 'user'}"
+    )
+    for dry_run in (False, True):
+        lines: list[str] = []
+        assert service.uninstall(backend, say=lines.append, dry_run=dry_run) == 1
+        text = said(lines)
+        assert (
+            "insiderdesk service: could not ask systemd whether the service is installed or runs (Failed to "
+            f"connect to bus: No medium found), and found no insiderdesk.service in {looked}. In a login of "
+            "your own (the console, or ssh), not through su or sudo, `insiderdesk service uninstall` stops "
+            "the service and removes it, if it is there." in text
+        )
+        assert "not installed" not in text
+    lines = []
+    assert service.status(backend, plan, say=lines.append) == 1
+    assert (
+        "  installed      unknown: systemd cannot be asked (Failed to connect to bus: No medium found), and "
+        f"no insiderdesk.service is in {looked}" in said(lines)
+    )
+    # No XDG_CONFIG_HOME in this shell: the one folder.
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    lines = []
+    assert service.uninstall(linux(project, None), say=lines.append) == 1
+    assert f"found no insiderdesk.service in {home / '.config' / 'systemd' / 'user'}. In a login" in said(
+        lines
+    )
+    # A manager that answers: nothing is installed, for certain.
+    lines = []
+    backend = linux(project, Systemctl(plan.db_path, home / ".config" / "systemd" / "user" / "x.service"))
+    assert service.uninstall(backend, say=lines.append) == 0 and "not installed" in said(lines)
+
+
+@pytest.mark.parametrize("system", ["launchd", "systemd"])
+def test_a_closed_service_folder_that_may_not_hold_the_file_is_said_so(project, monkeypatch, system):
+    """The folder of the service file closed to you, and nothing loaded: the file cannot be seen, so it
+    may or may not be there. The command given removes it either way, and nothing is said to be
+    stopped."""
+    plan = service.make_plan(db=None, mac=system == "launchd")
+    if system == "launchd":
+        backend = mac(project, Launchctl(plan.db_path))
+    else:
+        backend = linux(project, Systemctl(plan.db_path, project / "unit"))
+    path = backend.path
+    real_lstat = os.lstat
+
+    def closed(target, *args, **kwargs):
+        if Path(target) == path:
+            raise PermissionError(errno.EACCES, "Permission denied", str(target))
+        return real_lstat(target, *args, **kwargs)
+
+    real_unlink = Path.unlink
+
+    def refuse(self, missing_ok=False):
+        if self == path:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(os, "lstat", closed)
+    monkeypatch.setattr(Path, "unlink", refuse)
+    lines: list[str] = []
+    assert service.uninstall(backend, say=lines.append) == 1
+    text = said(lines)
+    assert (
+        f"insiderdesk service: could not look for {path} (Permission denied): a folder on the way is closed "
+        "to you, so it may or may not be there." in text
+    )
+    assert f"Remove it with `sudo rm -f {shlex.quote(str(path))}`" in text and "stopped" not in text
+
+
+def test_a_closed_folder_above_the_databases_own_folder_may_hold_records_too(project, tmp_path, monkeypatch):
+    """A folder closed to you above the database's folder hides even that folder: the records may be
+    there all the same. They are copied, not left behind for a desk on an empty database."""
+    closed = tmp_path / "system" / "closed"
+    (closed / "sub").mkdir(parents=True)
+    plan = service.make_plan(db=str(closed / "sub" / "desk.db"), mac=True)
+    real_stat = service._stat
+    monkeypatch.setattr(
+        service, "_stat", lambda path: None if closed in Path(path).parents else real_stat(path)
+    )
+    monkeypatch.setattr(service, "_access", lambda path, mode: Path(path) != closed)
+    lines: list[str] = []
+    assert service.install(mac(project, Launchctl(plan.db_path)), plan, say=lines.append) == 2
+    text = said(lines)
+    assert "The database there may hold the desk's records" in text
+    assert f'sudo sh -c \'cp "$1"* "$2"\' sh {shlex.quote(str(plan.db_path))} ~/insiderdesk-data/' in text
+    assert "Point --db or INSIDERDESK_DB at a file in a folder of your own." not in text
+    # A database not made yet, in a folder you can look into: nothing to copy.
+    open_folder = tmp_path / "open"
+    open_folder.mkdir()
+    monkeypatch.setattr(service, "_access", lambda path, mode: Path(path) != closed / "x")
+    plan = service.make_plan(db=str(open_folder / "new" / "desk.db"), mac=True)
+    lines.clear()
+    assert service.install(mac(project, Launchctl(plan.db_path)), plan, say=lines.append, dry_run=True) == 0
+    assert "may hold the desk's records" not in said(lines)

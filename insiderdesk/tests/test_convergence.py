@@ -919,7 +919,7 @@ def test_explain_tells_a_superseded_signal_by_its_own_withdrawn_brief(settings, 
         )
     )
     score_all(bot)  # 98
-    monkeypatch.setattr(config, "_env_files", lambda: [])  # no developer .env, no inherited settings
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [])  # no developer .env, no inherited settings
     for name in config.ENV_VARS:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("INSIDERDESK_DB", str(settings.db_path))

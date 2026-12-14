@@ -1277,7 +1277,16 @@ async def _senate_agreement(settings: Settings) -> int:
     from .sources.senate import AgreementChanged, SenateEFD
     from .store import Store
 
-    store = Store(settings.db_path)
+    # The check lifts a pause a refusal left in the desk's database. Where there is no database, it makes
+    # none: another path than the desk's (a relative --db typed elsewhere) must not pass for the desk's.
+    try:
+        os.stat(settings.db_path)
+        missing = False
+    except (FileNotFoundError, NotADirectoryError):
+        missing = True
+    except OSError:  # there may be one, in a folder closed to you: opening it says what is wrong
+        missing = False
+    store = Store(":memory:" if missing else settings.db_path)
     http = Http(settings, store)
     try:
         efd = SenateEFD(http, settings, store)
@@ -1333,6 +1342,11 @@ async def _senate_agreement(settings: Settings) -> int:
         out(
             "that you have read the text above and that your use fits its limits; insiderdesk cannot judge that for you."
         )
+    if missing:
+        out("")
+        where = os.path.abspath(settings.db_path)
+        out(f"There is no database at {where} yet, so no desk's Senate pause was checked or lifted.")
+        out("If your desk uses another database, run this again with its --db to check that desk's.")
     return 0
 
 
@@ -1342,13 +1356,22 @@ def cmd_version(_args: argparse.Namespace) -> int:
 
 
 # --- parser -----------------------------------------------------------------------------------------
+class _Parser(argparse.ArgumentParser):
+    """Options by their full names only: an abbreviation such as ``--d`` for ``--db`` would slip past
+    the words that repeat the --db a desk was started with (:func:`insiderdesk.config.started_with_db`)."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--db", metavar="PATH", help="SQLite database to use (default: INSIDERDESK_DB)")
     as_json = argparse.ArgumentParser(add_help=False)
     as_json.add_argument("--json", action="store_true", help="print machine-readable JSON")
 
-    parser = argparse.ArgumentParser(
+    parser = _Parser(  # its subcommands' parsers are made the same way
         prog="insiderdesk",
         description="Five bots over free official feeds: SEC Form 4 open-market insider buys, House and Senate "
         "periodic transaction reports, Polymarket whale clusters - scored for convergence and briefed. "

@@ -81,7 +81,7 @@ def test_the_alert_age_limit_has_a_finite_maximum():
 def test_doctor_names_an_alert_age_limit_it_cannot_use(raw, tmp_path, monkeypatch, capsys):
     from insiderdesk import cli, config
 
-    monkeypatch.setattr(config, "_env_files", lambda: [])
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [])
     for name in config.ENV_VARS:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("INSIDERDESK_DB", str(tmp_path / "desk.db"))
@@ -139,7 +139,7 @@ def test_doctor_names_an_interval_or_day_count_past_its_maximum(
 ):
     from insiderdesk import cli, config
 
-    monkeypatch.setattr(config, "_env_files", lambda: [])
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [])
     for var in config.ENV_VARS:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("INSIDERDESK_DB", str(tmp_path / "desk.db"))
@@ -170,3 +170,78 @@ def test_convergence_and_brief_work_at_the_largest_alert_age_limit(settings, sto
     assert (stats.errors, store.get_signal(sid)["status"]) == (0, "passed")
     assert run(Brief(ctx).run_once()).errors == 0
     assert store.get_signal(sid)["status"] == "briefed" and "INSIDER BUY" in capsys.readouterr().out
+
+
+# --- a value written into a .env file ---------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "value",
+    [
+        "~/insiderdesk-data/desk.db",
+        "~/insiderdesk-data/desk #1.db",  # " #" would start a comment
+        "/Users/me/Job Search #2/desk.db",
+        "~/my folder/desk.db",
+        "'quoted'.db",  # quotes at both ends would be taken off
+        '"quoted".db',
+        "desk.db ",  # a space at an end would be cut
+        "it's a desk.db",
+        "#desk.db",
+    ],
+)
+def test_a_printed_env_line_gives_the_value_back_unchanged(value, tmp_path):
+    """The lines the desk tells you to put in your .env are read back as the value they name: in double
+    quotes where the .env reader would otherwise change it."""
+    from insiderdesk import config
+
+    line = config.env_line("INSIDERDESK_DB", value)
+    env = tmp_path / ".env"
+    env.write_text(f"SEC_USER_AGENT=me\n{line}\n")
+    assert config._parse_env_file(env)["INSIDERDESK_DB"] == value
+    if " #" not in value and value == value.strip() and not (value[0] == value[-1] and value[0] in "'\""):
+        assert line == f"INSIDERDESK_DB={value}"  # quotes only where they are needed
+
+
+# --- the commands named for others ------------------------------------------------------------------------
+def test_a_command_for_others_reaches_the_desks_own_database(tmp_path, monkeypatch):
+    """The words that name a command for the web terminal or the brief carry what it needs to open the
+    database this desk uses: nothing when a plain run in the project folder opens that one, --db from
+    there for one inside it, and for one elsewhere a word to give its full path (which may name the
+    user, so it is not in them)."""
+    from pathlib import Path
+
+    from insiderdesk import config
+
+    home = tmp_path / "home"
+    project = home / "gradcafe_data" / "insiderdesk"
+    (project / "src" / "insiderdesk").mkdir(parents=True)
+    (project / "pyproject.toml").write_text("")
+    (project / ".venv" / "bin").mkdir(parents=True)
+    (project / ".venv" / "bin" / "insiderdesk").write_text("")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(config, "PROJECT_DIR", project)
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [project / ".env"])
+    monkeypatch.setattr(config.shutil, "which", lambda name: None)
+    monkeypatch.setattr(config.sys, "argv", [".venv/bin/insiderdesk", "run"])
+    monkeypatch.chdir(project)
+    named = "`.venv/bin/insiderdesk senate-agreement` in the project folder"
+    assert config.command_for_others("senate-agreement", project / "var" / "insiderdesk.db") == named
+    assert config.command_for_others("senate-agreement", Path("var/insiderdesk.db")) == named
+    assert config.command_for_others("senate-agreement", Path("var/other.db")) == (
+        "`.venv/bin/insiderdesk senate-agreement --db var/other.db` in the project folder"
+    )
+    # A relative --db typed in another folder is another file in the project folder: given in full.
+    monkeypatch.chdir(home / "gradcafe_data")
+    monkeypatch.setattr(config.sys, "argv", ["insiderdesk/.venv/bin/insiderdesk", "run", "--db", "desk.db"])
+    words = config.command_for_others("senate-agreement", Path("desk.db"))
+    assert words == f"{named}, with --db and the full path of the database this desk uses"
+    assert str(home) not in words
+    # INSIDERDESK_DB set in the shell only: a new window does not have it, so the command is given it.
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(config.sys, "argv", [".venv/bin/insiderdesk", "run"])
+    monkeypatch.setenv("INSIDERDESK_DB", str(home / "data" / "desk.db"))
+    words = config.command_for_others("senate-agreement", home / "data" / "desk.db")
+    assert words == f"{named}, with --db and the full path of the database this desk uses"
+    # The project's .env names it: a plain run there opens it, so nothing is added.
+    (project / ".env").write_text(f"INSIDERDESK_DB={home / 'data' / 'desk.db'}\n")
+    assert config.command_for_others("senate-agreement", home / "data" / "desk.db") == named
+    (project / ".env").write_text("INSIDERDESK_DB=../data.db\n")
+    assert config.command_for_others("senate-agreement", project.parent / "data.db") == named

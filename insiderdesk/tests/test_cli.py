@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -32,7 +33,7 @@ WEBHOOK = "https://discord.com/api/webhooks/123456789012345678/abcDEF_ghi-JKL.mn
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     """A clean environment: no developer .env, no inherited settings, a private database."""
-    monkeypatch.setattr(config, "_env_files", lambda: [])
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [])
     for name in config.ENV_VARS:
         monkeypatch.delenv(name, raising=False)
     db = tmp_path / "desk.db"
@@ -523,6 +524,41 @@ def test_senate_agreement_says_when_a_pause_was_lifted(env, monkeypatch, capsys)
 
 
 @pytest.mark.senate_parser
+def test_senate_agreement_makes_no_database_where_there_is_none(env, monkeypatch, capsys, tmp_path):
+    """The check lifts a pause in the desk's own database. Given a path where there is none (a relative
+    --db typed in another folder, or the usual place for a desk that runs on another), it makes no file
+    there, and says that no desk's pause was checked."""
+    page = (SENATE_FIXTURES / "home_agreement.html").read_bytes()
+    assert not env.exists()
+    with respx.mock() as router:
+        home = router.get(SENATE_HOME).mock(return_value=httpx.Response(200, content=page, headers=HTML_UTF8))
+        code, out = call(capsys, "senate-agreement")
+    assert code == 0 and [c.request.method for c in home.calls] == ["GET"]
+    assert not env.exists() and not any(tmp_path.glob("desk.db*"))
+    assert f"There is no database at {env} yet, so no desk's Senate pause was checked or lifted." in out
+    assert "run this again with its --db to check that desk's" in out
+    # The desk's own database: its pause is looked at, and nothing is said about a missing one.
+    Store(env).close()
+    with respx.mock() as router:
+        router.get(SENATE_HOME).mock(return_value=httpx.Response(200, content=page, headers=HTML_UTF8))
+        code, out = call(capsys, "senate-agreement")
+    assert code == 0 and "There is no database" not in out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["run", "--d", "x.db"], ["run", "--d=x.db"], ["once", "--d", "x.db"], ["serve", "--po", "8766"]],
+)
+def test_an_abbreviated_option_is_refused(env, argv, capsys):
+    """An option by its full name only: a desk started with ``--d`` for ``--db`` would run on that file,
+    while the commands it names for you would not carry the --db."""
+    with pytest.raises(SystemExit) as stopped:
+        cli.build_parser().parse_args(argv)
+    assert stopped.value.code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
+
+
+@pytest.mark.senate_parser
 def test_senate_agreement_shows_the_new_page_when_its_layout_changed(env, monkeypatch, capsys):
     """A layout the desk does not know is never accepted, but the operator can still read the page."""
     monkeypatch.setenv("SENATE_EFD_ACCEPT_AGREEMENT", "true")
@@ -690,6 +726,16 @@ def _cli_env(tmp_path: Path, db: Path) -> dict[str, str]:
     return env
 
 
+def _named_as_module(words: str) -> tuple[str, ...]:
+    """How a desk started with ``python -m insiderdesk.cli`` names one of its commands: with the python it
+    runs on, by its name where the PATH leads to it, else by its path (plain ``insiderdesk`` may find
+    nothing then)."""
+    return tuple(
+        f"{python} -m insiderdesk.cli {words}"
+        for python in (os.path.basename(sys.executable), shlex.quote(sys.executable))
+    )
+
+
 def _start(tmp_path: Path, db: Path, *argv: str) -> subprocess.Popen:
     return subprocess.Popen(
         [sys.executable, "-m", "insiderdesk.cli", *argv],
@@ -790,7 +836,8 @@ def test_serve_refuses_a_database_from_an_earlier_version_and_says_how_to_upgrad
         "written by an earlier version of insiderdesk: it has no alerts.status, alerts.status_reason"
         in done.stdout
     )
-    assert "insiderdesk stats --db PATH" in done.stdout and "Traceback" not in done.stdout + done.stderr
+    assert any(named in done.stdout for named in _named_as_module("stats --db PATH")), done.stdout
+    assert "Traceback" not in done.stdout + done.stderr
     assert db.read_bytes() == before, "serve changed the database"
     upgrade = subprocess.run(
         [*command, "stats", "--db", str(db)],
@@ -822,7 +869,8 @@ def test_a_second_desk_on_the_same_database_refuses_to_start(tmp_path):
             )  # fmt: skip
             assert second.returncode == 2, (argv, second.stdout, second.stderr)
             assert f"another desk is already running on {db} (process {desk.pid})" in second.stdout, argv
-            assert "insiderdesk serve" in second.stdout and "Traceback" not in second.stdout + second.stderr
+            assert any(named in second.stdout for named in _named_as_module("serve")), second.stdout
+            assert "Traceback" not in second.stdout + second.stderr
         stats = subprocess.run(
             [sys.executable, "-m", "insiderdesk.cli", "stats", "--json"],
             capture_output=True, text=True, env=_cli_env(tmp_path, db), cwd=tmp_path, timeout=30,

@@ -486,7 +486,7 @@ def test_real_filings_manifest_agrees_with_their_test():
 @pytest.fixture
 def desk(tmp_path, monkeypatch):
     """The command line on a private database, with no .env file and no inherited setting."""
-    monkeypatch.setattr(config, "_env_files", lambda: [])
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [])
     for name in ENV_VARS:
         monkeypatch.delenv(name, raising=False)
     db = tmp_path / "desk.db"

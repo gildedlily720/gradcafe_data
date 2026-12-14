@@ -1739,8 +1739,10 @@ def test_the_reason_names_the_command_as_it_is_typed_in_the_project_folder(
     (project / "pyproject.toml").write_text("")  # a checkout of the desk
     (project / "src" / "insiderdesk").mkdir(parents=True)
     monkeypatch.setattr(config, "PROJECT_DIR", Path(os.path.realpath(project)))
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [config.PROJECT_DIR / ".env"])
     monkeypatch.setattr(config.shutil, "which", lambda name: None)
     monkeypatch.setattr(config.sys, "argv", [str(program), "run"])
+    settings.db_path = config.PROJECT_DIR / "var" / "insiderdesk.db"  # the one a plain run there opens
 
     async def scenario(client: SenateEFD, http: Http):
         return client.enabled()
@@ -1748,18 +1750,31 @@ def test_the_reason_names_the_command_as_it_is_typed_in_the_project_folder(
     on, why = drive(settings, store, scenario)
     assert on is False and "`.venv/bin/insiderdesk senate-agreement` in the project folder (or in" in why
     assert str(tmp_path) not in why
-    # Started with --db: the command reads the desk's database, so it needs the same --db (not its path).
-    monkeypatch.setattr(config.sys, "argv", [str(program), "run", "--db", str(tmp_path / "data" / "x.db")])
+    # Another database: the command reads the desk's own, so it is given that one. One inside the
+    # project folder is named from there; one outside it is not named (its path may name the user).
+    settings.db_path = tmp_path / "data" / "x.db"
     on, why = drive(settings, store, scenario)
     assert (
-        "`.venv/bin/insiderdesk senate-agreement` in the project folder, with the --db the desk was started "
-        "with (or in" in why
+        "`.venv/bin/insiderdesk senate-agreement` in the project folder, with --db and the full path of "
+        "the database this desk uses (or in" in why
     )
     assert str(tmp_path) not in why
+    settings.db_path = config.PROJECT_DIR / "data" / "my desk.db"
+    on, why = drive(settings, store, scenario)
+    assert (
+        "`.venv/bin/insiderdesk senate-agreement --db 'data/my desk.db'` in the project folder (or in" in why
+    )
+    # The one the project's .env names is the one a plain run opens: nothing to add.
+    (project / ".env").write_text('INSIDERDESK_DB="data/my desk.db"\n')
+    on, why = drive(settings, store, scenario)
+    assert "`.venv/bin/insiderdesk senate-agreement` in the project folder (or in" in why
+    (project / ".env").unlink()
+    settings.db_path = config.PROJECT_DIR / "var" / "insiderdesk.db"
     monkeypatch.setattr(config.sys, "argv", [str(tmp_path / "tools" / "insiderdesk"), "run"])
     on, why = drive(settings, store, scenario)
     assert "Read it with `insiderdesk senate-agreement` (or in" in why and str(tmp_path) not in why
-    # A .venv that is a link to a folder elsewhere is still the project's own.
+    # A .venv that is a link to a folder elsewhere is still the project's own, typed by hand or run by
+    # the background service, which starts the script where the virtual environment really is.
     venvs = tmp_path / "venvs" / "desk"
     (venvs / "bin").mkdir(parents=True)
     (venvs / "bin" / "insiderdesk").write_text("")
@@ -1768,21 +1783,72 @@ def test_the_reason_names_the_command_as_it_is_typed_in_the_project_folder(
     (linked / "pyproject.toml").write_text("")
     (linked / ".venv").symlink_to(venvs)
     monkeypatch.setattr(config, "PROJECT_DIR", Path(os.path.realpath(linked)))
-    monkeypatch.setattr(config.sys, "argv", [str(linked / ".venv" / "bin" / "insiderdesk"), "run"])
-    on, why = drive(settings, store, scenario)
-    assert (
-        "`.venv/bin/insiderdesk senate-agreement` in the project folder (or in" in why
-        and str(tmp_path) not in why
-    )
+    settings.db_path = config.PROJECT_DIR / "var" / "insiderdesk.db"
+    for started in (linked / ".venv" / "bin" / "insiderdesk", venvs / "bin" / "insiderdesk"):
+        monkeypatch.setattr(config.sys, "argv", [str(started), "run"])
+        on, why = drive(settings, store, scenario)
+        assert "`.venv/bin/insiderdesk senate-agreement` in the project folder (or in" in why, started
+        assert str(tmp_path) not in why
     # No checkout of the desk (installed with pip, PROJECT_DIR only the folder it was started in): the
     # bare name, never a path from that folder.
     plain = tmp_path / "plain"
     (plain / "bin").mkdir(parents=True)
     (plain / "bin" / "insiderdesk").write_text("")
     monkeypatch.setattr(config, "PROJECT_DIR", Path(os.path.realpath(tmp_path)))
+    settings.db_path = config.PROJECT_DIR / "var" / "insiderdesk.db"
     monkeypatch.setattr(config.sys, "argv", [str(plain / "bin" / "insiderdesk"), "run"])
     on, why = drive(settings, store, scenario)
     assert "Read it with `insiderdesk senate-agreement` (or in" in why and "plain" not in why
+    # Started from the home folder, where a new Terminal window opens: named from there, which names no
+    # path outside it.
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    (home / ".local" / "bin" / "insiderdesk").write_text("")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(config, "PROJECT_DIR", home)
+    settings.db_path = home / "var" / "insiderdesk.db"
+    monkeypatch.setattr(config.sys, "argv", [str(home / ".local" / "bin" / "insiderdesk"), "run"])
+    on, why = drive(settings, store, scenario)
+    assert "Read it with `.local/bin/insiderdesk senate-agreement` in your home folder (or in" in why
+    assert str(tmp_path) not in why
+    assert site.log == []
+
+
+def test_a_desk_started_as_a_module_is_named_with_its_python(
+    site: FakeSite, settings: Settings, store: Store, monkeypatch, tmp_path
+):
+    """``python -m insiderdesk.cli`` puts the package's cli.py first in sys.argv. Plain ``insiderdesk``
+    may find nothing where the virtual environment is not activated, so the reason names the python the
+    desk runs on: the project's .venv/bin/python, from the project folder, even where .venv is a link to
+    a virtual environment made elsewhere. Any other python is not named by its path."""
+    from insiderdesk import config
+
+    project = tmp_path / "desk"
+    (project / "src" / "insiderdesk").mkdir(parents=True)
+    (project / "pyproject.toml").write_text("")
+    venv = tmp_path / "venvs" / "desk"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").write_text("")
+    (project / ".venv").symlink_to(venv)
+    monkeypatch.setattr(config, "PROJECT_DIR", Path(os.path.realpath(project)))
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [])
+    monkeypatch.setattr(config.shutil, "which", lambda name: None)
+    monkeypatch.setattr(config.sys, "argv", [str(config.PACKAGE_DIR / "cli.py"), "run"])
+    settings.db_path = config.PROJECT_DIR / "var" / "insiderdesk.db"
+
+    async def scenario(client: SenateEFD, http: Http):
+        return client.enabled()
+
+    for python in (project / ".venv" / "bin" / "python", venv / "bin" / "python"):
+        monkeypatch.setattr(config.sys, "executable", str(python))
+        monkeypatch.setattr(config.sys, "prefix", str(venv))
+        on, why = drive(settings, store, scenario)
+        assert "`.venv/bin/python -m insiderdesk.cli senate-agreement` in the project folder (or in" in why
+        assert str(tmp_path) not in why
+    monkeypatch.setattr(config.sys, "executable", str(tmp_path / "elsewhere" / "python3"))
+    monkeypatch.setattr(config.sys, "prefix", str(tmp_path / "elsewhere"))
+    on, why = drive(settings, store, scenario)
+    assert "Read it with `insiderdesk senate-agreement` (or in" in why and str(tmp_path) not in why
     assert site.log == []
 
 

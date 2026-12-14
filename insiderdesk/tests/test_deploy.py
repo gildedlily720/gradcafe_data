@@ -19,7 +19,7 @@ TEMPLATE = Path(__file__).resolve().parent.parent / "deploy" / "github-actions-d
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     """A clean environment: no developer .env, no inherited settings, a private database."""
-    monkeypatch.setattr(config, "_env_files", lambda: [])
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [])
     for name in config.ENV_VARS:
         monkeypatch.delenv(name, raising=False)
     db = tmp_path / "desk.db"
