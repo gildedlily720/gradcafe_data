@@ -193,7 +193,7 @@ tested offline against the records captured then. How far the live checks went d
 
 | Command | What it does |
 |---|---|
-| `insiderdesk run` | open the desk: all bots plus the terminal (`--no-web`, `--bots form4,congress`, `--port`). One desk per database: a second `run` or `once` on the same file, by any path or symbolic link to it, refuses to start (a hard link to the file is not recognised). A loop that fails is retried after a back-off; if one stops for good the process exits non-zero so systemd or Docker restarts it |
+| `insiderdesk run` | open the desk: all bots plus the terminal (`--no-web`, `--bots form4,congress`, `--port`; `--stay-awake` keeps a Mac on its power adapter from sleeping while the desk runs). One desk per database: a second `run` or `once` on the same file, by any path or symbolic link to it, refuses to start (a hard link to the file is not recognised). A loop that fails is retried after a back-off; if one stops for good the process exits non-zero so systemd or Docker restarts it |
 | `insiderdesk once` | one pass of every bot, then exit; for cron or CI (`--strict`, `--json`) |
 | `insiderdesk serve` | the terminal only, as a read-only view of an existing desk's database (safe beside a running desk); a path with no database is refused, not created, and so is a database written by an earlier version, which serve cannot bring up to date: it says how to |
 | `insiderdesk demo` | the terminal on fictional sample records; no network, nothing is sent |
@@ -207,6 +207,7 @@ tested offline against the records captured then. How far the live checks went d
 | `insiderdesk config` | the settings in effect, secrets hidden (`--example` prints a `.env` template) |
 | `insiderdesk test-brief` | example briefs; `--send` posts one to Discord, marked as a test |
 | `insiderdesk senate-agreement` | the Senate eFD agreement text and its fingerprint; submits nothing |
+| `insiderdesk service` | `install` sets the desk up to run in the background: a LaunchAgent on macOS (it starts at login and again whenever it stops, and keeps a Mac on its power adapter awake), a systemd user unit on Linux; `status`, the default, says whether it runs and shows the end of its log; `uninstall` stops and removes it and keeps the database. `--dry-run` shows what install or uninstall would change, and changes nothing |
 
 Every command except `demo` and `version` takes `--db PATH` to use another database file; `demo`
 builds its own throwaway database (`--keep PATH` keeps it in a new file).
@@ -339,10 +340,24 @@ All settings are environment variables, read from the real environment first and
 
 ## Running it all day
 
+[docs/ALWAYS_ON.md](docs/ALWAYS_ON.md) walks through each way step by step: on your own Mac, on a
+small rented server (with what one cost on 2026-12-14), and the alerts on your phone.
+
+- **One command, on a Mac or on Linux**: `insiderdesk service install`, run from the project
+  folder. On macOS it writes a LaunchAgent, `~/Library/LaunchAgents/local.insiderdesk.plist`: the
+  desk starts when you log in and again whenever it stops, and runs with `--stay-awake`, which keeps a
+  Mac on its power adapter from going to sleep (`caffeinate -s`). A closed lid, or a Mac on battery,
+  still sleeps: the desk pauses with it and carries on when it wakes. On Linux it writes a systemd
+  user unit, `~/.config/systemd/user/insiderdesk.service`, which keeps running after you log out
+  only once lingering is on for your user (`loginctl enable-linger`); install and status say which.
+  Either way the service reads its settings from the `.env` files only, never from the shell that
+  installed it, and its log is `desk.log` beside the database (`var/desk.log`). `insiderdesk
+  service status` says how it is doing; `insiderdesk service uninstall` removes it and keeps the
+  database; `--dry-run` shows the file and the commands and changes nothing.
 - **Docker**: `docker compose -f deploy/docker-compose.yml up -d --build` (see the notes at the top
   of [deploy/docker-compose.yml](deploy/docker-compose.yml)).
-- **systemd**: [deploy/insiderdesk.service](deploy/insiderdesk.service) is a user unit with the
-  install steps in its header.
+- **systemd by hand**: [deploy/insiderdesk.service](deploy/insiderdesk.service) is a user unit with
+  the install steps in its header, and a sandbox that `insiderdesk service` leaves out.
 - **GitHub Actions**: [deploy/github-actions-desk.yml](deploy/github-actions-desk.yml) is an
   opt-in template that runs `insiderdesk once` every 15 minutes. It does nothing until you copy it
   into `.github/workflows/` and add your secrets. It suits FORM 4 WATCH and CONGRESS RADAR; WHALE
@@ -350,12 +365,23 @@ All settings are environment variables, read from the real environment first and
   database travels in the Actions cache, which a pull request can restore, so it must never hold
   the eFD session cookie.
 
-None of the three has been run as a deployment yet. The package they install has been checked: a
-wheel built from this directory and installed into an empty environment passes
-`insiderdesk doctor --offline` and serves every page of the terminal. `systemd-analyze verify`
-accepts the unit file; its only complaint was the program path, which did not exist on the machine
-that ran the check. The Docker image itself was not built (no Docker daemon where this was written),
-and the Actions template has not been run.
+`insiderdesk service` has been checked against stand-ins that answer as launchctl, systemctl and
+loginctl do, and the unit it writes passes `systemd-analyze verify`, spaces in its paths included.
+It has not yet been run on a Mac, nor under a running systemd user manager.
+
+The Docker image was built and run on 2026-12-14 with Docker 29.9.3 and Compose 5.7.1; the build
+had two lines added to trust the TLS-intercepting proxy of the sandbox it ran in. The health check
+turned healthy; the desk ran as an unprivileged user whose data folder only it can read;
+`docker compose -f deploy/docker-compose.yml run --rm insiderdesk doctor --offline` passed; the
+desk stopped cleanly; and when its process ended, Docker had it running and answering again within
+two seconds. A build receives none of `.env`, `var/` or `.venv/` (see `.dockerignore`). The bots'
+live feeds were not reached from inside that container.
+
+The hand-installed systemd unit and the Actions template have not been run as deployments. The
+package they install has been checked: a wheel built from this directory and installed into an
+empty environment passes `insiderdesk doctor --offline` and serves every page of the terminal, and
+`systemd-analyze verify` accepts the unit file; its only complaint was the program path, which did
+not exist on the machine that ran the check.
 
 ## How it is built
 

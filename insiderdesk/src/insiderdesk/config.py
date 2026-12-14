@@ -316,12 +316,14 @@ def _parse_env_file(path: Path) -> dict[str, str]:
     return values
 
 
-def _env_files() -> list[Path]:
+def _env_files(cwd: Path | None = None) -> list[Path]:
+    """The .env files a desk started in ``cwd`` (default: this process's folder) reads, highest
+    priority first. ``insiderdesk service`` asks with the folder its service will start in."""
     files: list[Path] = []
     home = os.environ.get("INSIDERDESK_HOME")
     if home:
         files.append(Path(home).expanduser() / ".env")
-    files.append(Path.cwd() / ".env")
+    files.append((Path.cwd() if cwd is None else cwd) / ".env")
     files.append(PROJECT_DIR / ".env")
     files.append(Path.home() / ".config" / "insiderdesk" / ".env")
     seen: set[Path] = set()

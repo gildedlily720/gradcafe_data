@@ -63,3 +63,40 @@ def test_no_line_of_the_summary_step_can_close_its_code_fence(env, capsys):
     printed = capsys.readouterr().out
     assert "[a link]" in printed
     assert [line for line in printed.splitlines() if re.match(r" {0,3}```", line)] == []
+
+
+COMPOSE = TEMPLATE.parent / "docker-compose.yml"
+DOCKERFILE = TEMPLATE.parent / "Dockerfile"
+
+
+def test_doctor_points_out_a_container_bind_address_instead_of_failing_it(monkeypatch):
+    """deploy/Dockerfile binds the terminal to 0.0.0.0 inside the container, and the compose file
+    publishes that port on 127.0.0.1 only. doctor, run in the container as the compose file's header
+    says, cannot see how the port is published, and failed its bind-address check every time."""
+    assert "INSIDERDESK_HOST=0.0.0.0" in DOCKERFILE.read_text(encoding="utf-8")
+    assert yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["insiderdesk"]["ports"] == [
+        "127.0.0.1:8765:8765"
+    ]
+    monkeypatch.setattr(cli, "_in_container", lambda: True)
+    ok, detail = cli._bind_check("0.0.0.0", 8765)
+    assert ok is None and "inside a container" in detail and "on 127.0.0.1" in detail
+    assert cli._bind_check("192.168.1.5", 8765)[0] is False  # an address chosen on purpose is still checked
+    monkeypatch.setattr(cli, "_in_container", lambda: False)
+    assert cli._bind_check("0.0.0.0", 8765)[0] is False
+    assert cli._bind_check("127.0.0.1", 8765) == (None, "127.0.0.1:8765")
+
+
+def test_the_build_context_leaves_out_settings_database_and_environments():
+    """Only pyproject.toml, README.md and src/ go into the image, but a builder receives the whole
+    folder unless .dockerignore says otherwise: .env holds the SEC contact and the webhook, and the
+    database can hold the Senate session cookie. Checked on 2026-12-14 by listing what a build saw."""
+    rules = [
+        line.strip()
+        for line in (TEMPLATE.parent.parent / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    for kept_out in (".env", ".env.*", "var/", ".venv/"):
+        assert kept_out in rules, kept_out
+    assert "!.env.example" in rules  # the template is no secret
+    copied = re.findall(r"^COPY (.+) \./", DOCKERFILE.read_text(encoding="utf-8"), re.MULTILINE)
+    assert copied == ["pyproject.toml README.md", "src"]

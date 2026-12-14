@@ -1,0 +1,12 @@
+# The image needs only pyproject.toml, README.md and src/ (deploy/Dockerfile). Everything below stays
+# out of the build context, so that no builder, local or remote, is ever sent your settings (.env
+# holds the SEC contact, the Discord webhook and any RPC key), the database (it can hold the Senate
+# session cookie) or a local virtual environment.
+.env
+.env.*
+!.env.example
+var/
+.venv/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/

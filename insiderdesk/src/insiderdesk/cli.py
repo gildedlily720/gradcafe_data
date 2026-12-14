@@ -314,10 +314,27 @@ async def _open_desk(settings: Settings, bot_names: list[str] | None, *, web: bo
 def cmd_run(args: argparse.Namespace) -> int:
     settings = load_settings(args)
     setup_logging(settings.log_level)
+    bots = _bot_names(args)
+    awake = None
+    if getattr(args, "stay_awake", False):
+        from .service import stay_awake
+
+        awake = stay_awake()
     try:
-        return asyncio.run(_run(settings, _bot_names(args), web=not args.no_web))
+        return asyncio.run(_run(settings, bots, web=not args.no_web))
     except KeyboardInterrupt:
         return 130
+    finally:
+        if awake is not None:
+            from .service import let_sleep
+
+            let_sleep(awake)
+
+
+def cmd_service(args: argparse.Namespace) -> int:
+    from . import service
+
+    return service.main(args.action, db=args.db, dry_run=args.dry_run, say=out)
 
 
 def _stats_line(name: str, stats: Any, state: dict[str, Any]) -> list[Any]:
@@ -542,6 +559,28 @@ def _mark(ok: bool | None) -> str:
     return INFO if ok is None else (OK if ok else FAIL)
 
 
+def _in_container() -> bool:
+    """Whether this process runs in a Docker or Podman container (each leaves its marker file)."""
+    return any(Path(marker).exists() for marker in ("/.dockerenv", "/run/.containerenv"))
+
+
+def _bind_check(host: str, port: int) -> tuple[bool | None, str]:
+    """doctor's verdict on the terminal's bind address. Inside a container every address is the
+    container's own: 0.0.0.0 there is reached only through the port the container publishes, which
+    the container cannot see, so it is pointed out instead of failed."""
+    if host in {"127.0.0.1", "localhost", "::1"}:
+        return None, f"{host}:{port}"
+    if host in {"0.0.0.0", "::", ""} and _in_container():
+        return None, (
+            f"{host}:{port} inside a container: only its published port reaches the terminal. Publish it "
+            "on 127.0.0.1 (as deploy/docker-compose.yml does), never on every address: the terminal has no login"
+        )
+    return (
+        False,
+        f"{host}:{port} - the terminal has no login; bind to 127.0.0.1 unless a reverse proxy protects it",
+    )
+
+
 def _last_run(runs: dict[str, Any] | None) -> Any:
     """A bot's latest run as the desk recorded it (``bot_runs``): one that failed is a failure."""
     from .bots import Check
@@ -599,9 +638,7 @@ async def _doctor(settings: Settings, *, offline: bool) -> int:
         store = engine.store
         add("setup", "database", True, f"{settings.db_path} ({store.scalar('SELECT COUNT(*) FROM filings')} filings, "
             f"{store.scalar('SELECT COUNT(*) FROM whale_trades')} fills, {store.scalar('SELECT COUNT(*) FROM alerts')} alerts)")  # fmt: skip
-        add("setup", "bind address", None if settings.host in {"127.0.0.1", "localhost", "::1"} else False,
-            f"{settings.host}:{settings.port}" + ("" if settings.host in {"127.0.0.1", "localhost", "::1"}
-                                                 else " - the terminal has no login; bind to 127.0.0.1 unless a reverse proxy protects it"))  # fmt: skip
+        add("setup", "bind address", *_bind_check(settings.host, settings.port))
         try:
             runs = store.bot_status()
         except Exception as exc:
@@ -1266,6 +1303,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, help="terminal port (default 8765)")
     p.add_argument("--bots", metavar="LIST", help=f"comma-separated subset of: {','.join(BOTS)}")
     p.add_argument("--log-level", help="DEBUG, INFO, WARNING ...")
+    p.add_argument(
+        "--stay-awake",
+        action="store_true",
+        help="macOS: keep the Mac from sleeping while it is on its power adapter (caffeinate -s)",
+    )
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("once", parents=[common, as_json], help="one pass of every bot, then exit (cron, CI)")
@@ -1345,6 +1387,20 @@ def build_parser() -> argparse.ArgumentParser:
         "senate-agreement", parents=[common], help="show the Senate eFD agreement text and its fingerprint"
     )
     p.set_defaults(func=cmd_senate_agreement)
+
+    p = sub.add_parser(
+        "service",
+        parents=[common],
+        help="keep the desk running in the background: launchd on macOS, systemd on Linux",
+        description="install: run the desk as a background service that starts again after a failure "
+        "(macOS: also at login, and the Mac stays awake while on its power adapter). status: whether "
+        "it runs, and the end of its log. uninstall: stop it and remove it; the database is kept.",
+    )
+    p.add_argument("action", nargs="?", default="status", choices=["install", "status", "uninstall"])
+    p.add_argument(
+        "--dry-run", action="store_true", help="show what install or uninstall would do; change nothing"
+    )
+    p.set_defaults(func=cmd_service)
 
     p = sub.add_parser("version", help="print the version")
     p.set_defaults(func=cmd_version)

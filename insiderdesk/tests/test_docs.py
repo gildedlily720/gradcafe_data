@@ -263,6 +263,30 @@ def test_readme_links_point_at_files_that_exist():
         assert (README.parent / target).exists(), f"README.md links to a missing file: {target}"
 
 
+def test_the_always_on_guide_links_files_and_names_real_commands_and_settings():
+    """docs/ALWAYS_ON.md is the step-by-step version of the README's "Running it all day": its links,
+    the commands it tells people to type and the numbers it quotes must stay true to the code."""
+    guide = DOCS / "ALWAYS_ON.md"
+    text = guide.read_text()
+    assert "docs/ALWAYS_ON.md" in README.read_text()
+    for target in re.findall(r"\]\(([^)#]+)\)", text):
+        if "://" not in target:
+            assert (guide.parent / target).exists(), f"docs/ALWAYS_ON.md links to a missing file: {target}"
+    commands = next(a for a in build_parser()._actions if a.dest == "command").choices
+    named = set(re.findall(r"insiderdesk ([a-z][a-z-]*)", text))
+    assert {"service", "doctor", "test-brief", "config", "run"} <= named
+    assert named <= set(commands), f"docs/ALWAYS_ON.md names unknown commands: {named - set(commands)}"
+    for action in ("install", "status", "uninstall"):
+        assert f"insiderdesk service {action}" in text
+    assert "--send" in commands["test-brief"]._option_string_actions
+    assert "--stay-awake" in commands["run"]._option_string_actions
+    prose = _prose(guide)
+    assert f"`ALERT_MAX_AGE_HOURS` ({ENV_VARS['ALERT_MAX_AGE_HOURS'][0]} hours)" in prose
+    compose = (DOCS.parent / "deploy" / "docker-compose.yml").read_text()
+    assert "restart: unless-stopped" in compose and "`restart: unless-stopped`" in prose
+    assert '"127.0.0.1:8765:8765"' in compose and "ssh -L 8766:127.0.0.1:8765" in text
+
+
 def _prose(path: Path) -> str:
     """A document's text with its line breaks undone, so that a phrase is found across them."""
     return " ".join(path.read_text().split())
