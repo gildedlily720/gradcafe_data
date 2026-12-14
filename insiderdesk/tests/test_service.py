@@ -500,6 +500,28 @@ def test_without_a_user_service_manager_nothing_is_left_behind(project):
     assert "not through su or sudo" in said(lines)
 
 
+def test_an_install_that_cannot_reach_the_manager_leaves_an_installed_unit_as_it_was(project, monkeypatch):
+    """The unit an earlier install put in ~/.config/systemd/user, where the manager reads it, is found
+    there from a shell whose XDG_CONFIG_HOME leads elsewhere. An install from that shell that cannot
+    reach the manager says it could not install, and leaves that unit as it was: the manager would
+    otherwise start the desk on the new settings at its next start."""
+    home = project.parent
+    default = home / ".config" / "systemd" / "user"
+    unit = default / service.UNIT_NAME
+    unit.parent.mkdir(parents=True)
+    unit.write_bytes(b"[Unit]\nDescription=the unit an earlier install wrote\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "myconf"))
+    plan = service.make_plan(db=str(home / "other.db"), mac=False)
+    backend = linux(project, None)
+    assert backend.path == unit
+    backend.run = Systemctl(plan.db_path, unit, reload=(1, "", "Failed to connect to bus: No medium found\n"))
+    lines: list[str] = []
+    assert service.install(backend, plan, say=lines.append, answers=lambda url: True) == 1
+    assert "could not install the service" in said(lines)
+    assert unit.read_bytes() == b"[Unit]\nDescription=the unit an earlier install wrote\n"
+    assert not (home / "myconf").exists() and sorted(p.name for p in default.iterdir()) == [unit.name]
+
+
 def test_a_path_a_unit_cannot_carry_is_refused_before_anything_is_written(project, monkeypatch):
     odd = project.parent / "John's desk"
     odd.mkdir()

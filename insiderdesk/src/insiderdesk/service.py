@@ -1248,6 +1248,10 @@ def install(
 
     existed = _present(backend.path)
     try:
+        before = backend.path.read_bytes() if existed else None
+    except OSError:
+        before = None
+    try:
         _private_log(plan.log_path)
         _write(backend.path, content)
     except OSError as exc:  # what _blocked could not foresee, such as a full disk
@@ -1257,8 +1261,15 @@ def install(
         return 1
     ok, problem = backend.reload()
     if not ok:
+        # A failed install leaves nothing behind: neither a new file nor a changed one, which the
+        # service manager would read at its next start.
         if not existed:
-            backend.path.unlink(missing_ok=True)  # a failed install leaves nothing behind
+            backend.path.unlink(missing_ok=True)
+        elif before is not None and before != content:
+            try:
+                _write(backend.path, before)
+            except OSError:
+                pass
         say("")
         say(f"could not install the service: {problem}")
         return 1
