@@ -13,6 +13,7 @@ Response shape verified live on 2026-12-13 (``chart.result[0].meta`` + ``timesta
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -55,7 +56,26 @@ def yahoo_symbol(ticker: str) -> str:
 
 
 def parse_chart(payload: Any) -> tuple[Quote, list[Bar]]:
-    """Read one chart response. Raises :class:`PriceError` when it carries no usable data."""
+    """Read one chart response. Raises :class:`PriceError` when it carries no usable data, fields of
+    another shape than the API's included: the paper ledger notes a PriceError and gives a pending
+    position up after GIVE_UP_DAYS, where any other error is only counted, round after round."""
+    try:
+        return _read_chart(payload)
+    except PriceError:
+        raise
+    except (AttributeError, IndexError, KeyError, OSError, OverflowError, TypeError, ValueError) as exc:
+        raise PriceError(f"price response is malformed ({type(exc).__name__})") from exc
+
+
+def _finite(value: Any) -> float | None:
+    """``value`` as a float, or None when it is missing or not a finite number (JSON text may hold NaN)."""
+    if value is None:
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _read_chart(payload: Any) -> tuple[Quote, list[Bar]]:
     chart = (payload or {}).get("chart") if isinstance(payload, dict) else None
     if not isinstance(chart, dict):
         raise PriceError("unexpected price response")
@@ -73,7 +93,7 @@ def parse_chart(payload: Any) -> tuple[Quote, list[Bar]]:
     market_time = meta.get("regularMarketTime")
     quote = Quote(
         symbol=str(meta.get("symbol") or ""),
-        price=float(meta["regularMarketPrice"]) if meta.get("regularMarketPrice") is not None else None,
+        price=_finite(meta.get("regularMarketPrice")),
         at=iso(datetime.fromtimestamp(int(market_time), tz=timezone.utc)) if market_time else None,
         currency=meta.get("currency"),
         instrument_type=meta.get("instrumentType"),
@@ -84,10 +104,11 @@ def parse_chart(payload: Any) -> tuple[Quote, list[Bar]]:
     closes = (quotes[0] or {}).get("close") or []
     bars: list[Bar] = []
     for stamp, close in zip(stamps, closes, strict=False):
-        if stamp is None or close is None:
-            continue  # a halted or not-yet-settled session
+        value = _finite(close)
+        if stamp is None or value is None:
+            continue  # a halted or not-yet-settled session, or a close that is no number
         local = datetime.fromtimestamp(int(stamp) + offset, tz=timezone.utc)
-        bars.append(Bar(day=local.date().isoformat(), close=round(float(close), 4)))
+        bars.append(Bar(day=local.date().isoformat(), close=round(value, 4)))
     return quote, bars
 
 

@@ -40,6 +40,45 @@ def test_parse_chart_errors_are_explicit():
         prices.parse_chart("<html>")
 
 
+def _result(payload):
+    return payload["chart"]["result"][0]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda p: p["chart"].update(result={"0": _result(p)}),
+        lambda p: _result(p).update(meta=["AAPL"]),
+        lambda p: _result(p)["meta"].update(gmtoffset="minus five"),
+        lambda p: _result(p)["meta"].update(regularMarketTime={"at": 1}),
+        lambda p: _result(p)["meta"].update(regularMarketPrice="n/a"),
+        lambda p: _result(p).update(timestamp="abc"),
+        lambda p: _result(p).update(timestamp=[10**20] * 9),
+        lambda p: _result(p)["indicators"].update(quote="close"),
+        lambda p: _result(p)["indicators"]["quote"][0].update(close=["abc"] * 9),
+    ],
+    ids=["result", "meta", "gmtoffset", "time", "price", "timestamps", "huge stamp", "quote", "close"],
+)
+def test_a_chart_with_fields_of_another_shape_is_a_price_error(change):
+    """ValueError, TypeError and AttributeError escaped parse_chart, so the paper ledger counted a ticker
+    whose chart came back malformed as an error at every round and never gave its position up."""
+    payload = json.loads(json.dumps(AAPL))
+    change(payload)
+    with pytest.raises(prices.PriceError, match=r"price response is malformed \("):
+        prices.parse_chart(payload)
+
+
+def test_a_close_or_a_price_that_is_no_finite_number_is_left_out():
+    """JSON text may hold NaN and Infinity, which json.loads reads as floats."""
+    payload = json.loads(json.dumps(AAPL))
+    closes = _result(payload)["indicators"]["quote"][0]["close"]
+    closes[3], closes[4] = float("nan"), float("inf")
+    _result(payload)["meta"]["regularMarketPrice"] = float("nan")
+    quote, bars = prices.parse_chart(json.loads(json.dumps(payload)))
+    assert quote.price is None
+    assert len(bars) == 7 and {"2026-12-04", "2026-12-07"}.isdisjoint(b.day for b in bars)
+
+
 def test_unsettled_sessions_are_skipped():
     payload = json.loads(json.dumps(AAPL))
     payload["chart"]["result"][0]["indicators"]["quote"][0]["close"][3] = None
