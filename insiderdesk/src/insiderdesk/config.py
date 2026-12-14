@@ -14,6 +14,9 @@ from __future__ import annotations
 import math
 import os
 import re
+import shlex
+import shutil
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -205,6 +208,23 @@ DISCORD_WEBHOOK_RE = re.compile(
 DISCORD_WEBHOOK_HOSTS = frozenset(
     f"{build}discord{old}.com" for build in ("", "ptb.", "canary.") for old in ("", "app")
 )
+
+
+def program() -> str:
+    """The command to name in a message that says what to run next: the program as it was started
+    (``.venv/bin/insiderdesk``, or a full path under the background service), so that it runs when
+    typed. Plain ``insiderdesk`` when that name finds this same program, or when the desk was not
+    started as ``insiderdesk`` at all (``python -m insiderdesk.cli``, a test runner)."""
+    started = sys.argv[0] if sys.argv else ""
+    if os.path.basename(started) != "insiderdesk" or os.sep not in started:
+        return "insiderdesk"
+    found = shutil.which("insiderdesk")
+    try:
+        if found and os.path.samefile(found, started):
+            return "insiderdesk"
+    except OSError:
+        pass
+    return shlex.quote(started)
 
 
 def webhook_problem(url: str) -> str | None:

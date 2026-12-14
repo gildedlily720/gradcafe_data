@@ -4,8 +4,10 @@ is asked; stand-ins answer the way launchctl, systemctl and loginctl do."""
 
 from __future__ import annotations
 
+import errno
 import os
 import plistlib
+import shlex
 import stat
 import subprocess
 import types
@@ -163,7 +165,8 @@ def project(tmp_path, monkeypatch):
     for name in config.ENV_VARS:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    for name in ("XDG_CONFIG_HOME", "SSH_CONNECTION", "SSH_TTY", service.SERVICE_MARK):
+        monkeypatch.delenv(name, raising=False)
     return root
 
 
@@ -201,7 +204,12 @@ def test_the_launchagent_runs_this_desk_and_carries_no_setting_value(project):
         "Label": "local.insiderdesk",
         "ProgramArguments": [*service.desk_command(), "run", "--stay-awake"],
         "WorkingDirectory": str(project),
-        "EnvironmentVariables": {"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"},
+        # The mark is no setting: it tells the desk it is the service's (see _desk_busy).
+        "EnvironmentVariables": {
+            "PYTHONUNBUFFERED": "1",
+            "PYTHONIOENCODING": "utf-8",
+            "INSIDERDESK_SERVICE": "1",
+        },
         "RunAtLoad": True,
         "KeepAlive": True,  # again whenever it stops, however it stopped
         "ThrottleInterval": 60,
@@ -372,8 +380,14 @@ def test_a_folder_macos_guards_is_pointed_out_with_a_move_that_keeps_the_desk_wo
     service.install(mac(project, Launchctl(plan.db_path)), plan, say=lines.append, dry_run=True)
     notes = [line for line in lines if line.startswith("note:")]
     assert len(notes) == 1 and "~/Documents" in notes[0]
-    assert f"move the whole project ({checkout})" in notes[0] and "~/gradcafe_data" in notes[0]
-    assert "in its insiderdesk folder" in notes[0] and "python3 -m venv .venv" in notes[0]
+    assert (
+        f"move the whole project ({checkout})" in notes[0] and "for example to ~/gradcafe_data." in notes[0]
+    )
+    # Where to make the .venv again is part of the command (pasted in a new window, which opens in the
+    # home folder, it must not delete a ~/.venv), with the python this desk runs on.
+    python = f"python{os.sys.version_info[0]}.{os.sys.version_info[1]}"
+    assert f"`cd ~/gradcafe_data/insiderdesk && {python} -m venv --clear .venv && " in notes[0]
+    assert ".venv/bin/pip install -e . && .venv/bin/insiderdesk service install`" in notes[0]
 
 
 def test_a_database_in_a_guarded_folder_is_pointed_out_on_its_own(project):
@@ -575,10 +589,16 @@ def test_it_refuses_to_run_as_root(project, monkeypatch):
     """With sudo it would aim launchctl at root's domain and leave root-owned files in the project that
     the person's own desk could not use later."""
     monkeypatch.setattr(service, "_euid", lambda: 0)
+    monkeypatch.setenv("SUDO_USER", "me")
     for action in ("install", "status", "uninstall"):
         lines: list[str] = []
         assert service.main(action, db=None, dry_run=False, say=lines.append) == 2
         assert "without sudo" in said(lines)
+    monkeypatch.delenv("SUDO_USER")  # logged in as root: there is no sudo to leave out
+    lines = []
+    assert service.main("install", db=None, dry_run=False, say=lines.append) == 2
+    assert "as an ordinary user, not as root" in said(lines) and "sudo" not in said(lines)
+    assert "Docker" in said(lines)
     assert not (project / "var").exists()
     assert not (project.parent / "Library").exists() and not (project.parent / ".config").exists()
 
@@ -632,25 +652,61 @@ def test_a_dry_run_takes_no_lock_and_makes_no_lock_file(project):
     lines: list[str] = []
     assert service.install(mac(project, Launchctl(plan.db_path)), plan, say=lines.append, dry_run=True) == 0
     assert not lock_file(plan.db_path).exists()
-    lock_file(plan.db_path).write_text(f"{os.getpid()}\n")  # a desk that runs: named from its lock file
+    # A desk killed by a signal leaves its process id in the file, and the number may by now be another
+    # process's (this one's, here): with no lock held, no desk is named.
+    lock_file(plan.db_path).write_text(f"{os.getpid()}\n")
     lines.clear()
     service.install(mac(project, Launchctl(plan.db_path)), plan, say=lines.append, dry_run=True)
+    assert "Another desk" not in said(lines)
+    other = DeskLock(plan.db_path)
+    assert other.acquire()  # a desk that runs: it holds the lock
+    try:
+        lines.clear()
+        service.install(mac(project, Launchctl(plan.db_path)), plan, say=lines.append, dry_run=True)
+        assert lock_file(plan.db_path).read_text() == f"{os.getpid()}\n"  # the dry run wrote nothing
+    finally:
+        other.release()
     assert f"Another desk is running on this database (process {os.getpid()})" in said(lines)
 
 
-def test_a_busy_desk_names_the_service_once_one_is_installed(project, capsys):
+def test_a_busy_desk_names_the_service_once_one_is_installed(project, monkeypatch, capsys):
     from insiderdesk.engine import DeskBusy
 
-    assert cli._desk_busy(DeskBusy(project / "var" / "insiderdesk.db", 77)) == 2
-    assert "service" not in capsys.readouterr().out
-    backend = service.backend_for()
-    if backend is None:
-        pytest.skip("no service manager on this platform")
-    backend.path.parent.mkdir(parents=True, exist_ok=True)
+    db = project / "var" / "insiderdesk.db"
+    launchctl = Launchctl(db)
+    backend = mac(project, launchctl)
+    monkeypatch.setattr(service, "backend_for", lambda platform=None, run=None: backend)
+    assert cli._desk_busy(DeskBusy(db, 77)) == 2
+    assert "service" not in capsys.readouterr().out  # none installed
+    backend.path.parent.mkdir(parents=True)
     backend.path.write_text("installed\n")
-    cli._desk_busy(DeskBusy(project / "var" / "insiderdesk.db", 77))
+    cli._desk_busy(DeskBusy(db, 77))  # installed, but not running
     text = capsys.readouterr().out
-    assert "insiderdesk service uninstall" in text and "starts it again" in text
+    assert "It may be the background service" in text and "insiderdesk service uninstall" in text
+    assert "starts it again" in text
+    launchctl.loaded, launchctl.pid = True, 77  # the service's desk is the one in the way
+    cli._desk_busy(DeskBusy(db, 77))
+    text = capsys.readouterr().out
+    assert "It is the background service: `insiderdesk service uninstall` stops it" in text
+    launchctl.pid = 78  # the service runs, but another desk holds the database
+    cli._desk_busy(DeskBusy(db, 77))
+    assert "It may be the background service" in capsys.readouterr().out
+
+
+def test_the_services_own_desk_does_not_point_at_the_service(project, monkeypatch, capsys):
+    """Refused by a desk opened by hand, the service's desk writes into its log, and install and
+    status show that log: there it must not say that the service is the desk in the way."""
+    from insiderdesk.engine import DeskBusy
+
+    def no_service_manager(platform=None, run=None):
+        raise AssertionError("the service's own desk does not ask the service manager about itself")
+
+    monkeypatch.setattr(service, "backend_for", no_service_manager)
+    monkeypatch.setenv(service.SERVICE_MARK, "1")
+    assert cli._desk_busy(DeskBusy(project / "var" / "insiderdesk.db", 77)) == 2
+    text = capsys.readouterr().out
+    assert "This is the background service's desk" in text and "Control-C" in text
+    assert "uninstall" not in text and "serve" not in text
 
 
 def test_a_folder_outside_the_home_folder_is_never_handed_to_chown(project, tmp_path, monkeypatch):
@@ -663,3 +719,298 @@ def test_a_folder_outside_the_home_folder_is_never_handed_to_chown(project, tmp_
     text = said(lines)
     assert "cannot install yet" in text and str(elsewhere) in text
     assert "chown" not in text and "Point --db or INSIDERDESK_DB at a file in a folder of your own" in text
+
+
+# --- what the second review found ---------------------------------------------------------------------
+
+
+def notes_of(project: Path, plan: service.Plan) -> list[str]:
+    lines: list[str] = []
+    service.install(mac(project, Launchctl(plan.db_path)), plan, say=lines.append, dry_run=True)
+    return [line for line in lines if line.startswith("note:")]
+
+
+def test_a_folder_a_sudo_run_left_closed_is_given_back_with_all_that_is_in_it(project, monkeypatch):
+    """After a first `sudo .venv/bin/insiderdesk run`, var/ is root's with mode 0700: what is inside
+    cannot even be looked at from here, so one `chown -R` gives back the folder and all in it at once."""
+    plan = service.make_plan(db=None, mac=True)
+    var = plan.db_path.parent
+    var.mkdir(parents=True)
+    plan.db_path.write_bytes(b"")
+    real_stat = service._stat
+
+    def as_after_sudo(path):
+        path = Path(path)
+        if var in path.parents:
+            return None  # inside a folder you cannot look into
+        return types.SimpleNamespace(st_uid=0) if path == var else real_stat(path)
+
+    monkeypatch.setattr(service, "_stat", as_after_sudo)
+    monkeypatch.setattr(service, "_access", lambda path, mode: Path(path) != var)
+    launchctl = Launchctl(plan.db_path)
+    backend = mac(project, launchctl)
+    lines: list[str] = []
+    assert service.install(backend, plan, say=lines.append, answers=lambda url: True) == 2
+    text = said(lines)
+    assert f"  {var} (belongs to root)" in text
+    assert "Make it yours again: A run with sudo most likely made it." in text
+    assert f'  sudo chown -R "$(id -un)" {shlex.quote(str(var))}' in text
+    assert not backend.path.exists() and launchctl.verbs() == []
+
+
+def test_your_own_files_that_are_closed_to_you_are_opened_with_chmod(project, monkeypatch):
+    """chown changes nothing on what is already yours: a file of yours you cannot write is opened with
+    chmod, without sudo."""
+    monkeypatch.setattr(service, "_euid", lambda: os.stat(project).st_uid)  # the files here are yours
+    plan = service.make_plan(db=None, mac=True)
+    plan.log_path.parent.mkdir(parents=True)
+    plan.db_path.write_bytes(b"")
+    monkeypatch.setattr(service, "_access", lambda path, mode: Path(path) != plan.db_path)
+    lines: list[str] = []
+    assert service.install(mac(project, Launchctl(plan.db_path)), plan, say=lines.append) == 2
+    text = said(lines)
+    assert f"  {plan.db_path} (yours, but closed to you)" in text
+    assert f"  chmod u+rwX {shlex.quote(str(plan.db_path))}" in text
+    assert "chown" not in text and "sudo" not in text
+
+
+def test_a_database_behind_a_symbolic_link_is_checked_where_it_really_is(project, tmp_path, monkeypatch):
+    """SQLite follows the link and keeps its -wal and -shm files beside the real file, and the desk
+    keeps its lock there: those must be usable. A folder outside the home folder is never handed to
+    chown, even when a link in the home folder leads there."""
+    elsewhere = tmp_path / "system"
+    elsewhere.mkdir()
+    real = elsewhere / "desk.db"
+    real.write_bytes(b"")
+    Path(f"{real}-wal").write_bytes(b"")
+    plan = service.make_plan(db=None, mac=True)
+    plan.db_path.parent.mkdir(parents=True)
+    plan.db_path.symlink_to(real)
+    closed = {real, Path(f"{real}-wal")}
+    monkeypatch.setattr(service, "_access", lambda path, mode: Path(os.path.realpath(path)) not in closed)
+    lines: list[str] = []
+    assert service.install(mac(project, Launchctl(plan.db_path)), plan, say=lines.append) == 2
+    text = said(lines)
+    assert f"  {real} (" in text and f"  {real}-wal (" in text and f"  {plan.db_path} (" not in text
+    assert "chown" not in text and "Point --db or INSIDERDESK_DB at a file in a folder of your own" in text
+
+
+def test_a_service_folder_you_cannot_write_stops_the_install_before_anything_is_made(project, monkeypatch):
+    """~/Library/LaunchAgents left to root: the agent cannot be written there, and that is said before
+    the log is made or launchctl is asked, not as a traceback."""
+    plan = service.make_plan(db=None, mac=True)
+    launchctl = Launchctl(plan.db_path)
+    backend = mac(project, launchctl)
+    agents = backend.path.parent
+    agents.mkdir(parents=True)
+    monkeypatch.setattr(service, "_access", lambda path, mode: Path(path) != agents)
+    lines: list[str] = []
+    assert service.install(backend, plan, say=lines.append, answers=lambda url: True) == 2
+    text = said(lines)
+    assert f"  {agents} (belongs to " in text
+    assert f'  sudo chown "$(id -un)" {shlex.quote(str(agents))}' in text
+    assert "chown -R" not in text  # it holds other programs' agents too: the folder alone is given back
+    assert not (project / "var").exists() and launchctl.verbs() == []
+    agents.rmdir()  # not there yet: the folder it would be made in is checked
+    library = agents.parent
+    monkeypatch.setattr(service, "_access", lambda path, mode: Path(path) != library)
+    lines.clear()
+    assert service.install(backend, plan, say=lines.append, answers=lambda url: True) == 2
+    assert f"  {library} (belongs to " in said(lines) and not agents.exists()
+
+
+def test_a_database_folder_still_to_be_made_is_checked_where_it_would_be_made(project, tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    plan = service.make_plan(db=str(shared / "desks" / "desk.db"), mac=True)
+    monkeypatch.setattr(service, "_access", lambda path, mode: Path(path) != shared)
+    lines: list[str] = []
+    assert service.install(mac(project, Launchctl(plan.db_path)), plan, say=lines.append) == 2
+    assert f"  {shared} (" in said(lines) and not (shared / "desks").exists()
+
+
+def test_a_write_that_fails_anyway_is_said_plainly(project, monkeypatch):
+    """What the check cannot foresee, such as a full disk, ends in one sentence, not a traceback."""
+
+    def full(path, data, mode=0o644):
+        raise OSError(errno.ENOSPC, "No space left on device", str(path))
+
+    monkeypatch.setattr(service, "_write", full)
+    plan = service.make_plan(db=None, mac=True)
+    launchctl = Launchctl(plan.db_path)
+    backend = mac(project, launchctl)
+    lines: list[str] = []
+    assert service.install(backend, plan, say=lines.append, answers=lambda url: True) == 1
+    assert f"could not install the service: No space left on device ({backend.path})." in said(lines)
+    assert launchctl.verbs() == []
+
+
+def test_a_service_file_that_cannot_be_put_in_place_leaves_no_half_written_file(tmp_path, monkeypatch):
+    def refuse(source, target):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr(service.os, "replace", refuse)
+    with pytest.raises(OSError):
+        service._write(tmp_path / "local.insiderdesk.plist", b"<plist/>")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_launchctls_advice_to_run_it_as_root_is_left_out(project):
+    """launchctl may add "Try re-running the command as root": the service refuses root, and as root it
+    would be set up for root, so that line is not passed on."""
+    plan = service.make_plan(db=None, mac=True)
+    refused = (
+        5,
+        "",
+        "Bootstrap failed: 5: Input/output error\nTry re-running the command as root for richer errors.\n",
+    )
+    lines: list[str] = []
+    launchctl = Launchctl(plan.db_path, bootstrap=refused)
+    assert service.install(mac(project, launchctl), plan, say=lines.append, answers=lambda url: True) == 1
+    text = said(lines)
+    assert (
+        "could not start the service: Bootstrap failed: 5: Input/output error. Run `insiderdesk service "
+        "install` once more, as yourself (not with sudo)" in text
+    )
+    assert "as root" not in text and "not over ssh" not in text
+
+
+def test_over_ssh_a_failed_start_says_to_install_at_the_mac_itself(project, monkeypatch):
+    """Over ssh launchctl may answer 5 as well as 125: either way the Mac's own Terminal is needed."""
+    monkeypatch.setenv("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22")
+    plan = service.make_plan(db=None, mac=True)
+    launchctl = Launchctl(plan.db_path, bootstrap=(5, "", "Bootstrap failed: 5: Input/output error\n"))
+    lines: list[str] = []
+    service.install(mac(project, launchctl), plan, say=lines.append, answers=lambda url: True)
+    assert "run this in Terminal on the Mac, not over ssh" in said(lines)
+
+
+def test_a_git_folder_above_the_guarded_folder_is_not_taken_for_the_project(project, monkeypatch):
+    """A home folder kept in git, and a ~/Documents that is a repository: the note must not say to move
+    the home folder, or ~/Documents into the home folder. The project is the desk's own folder then."""
+    home = project.parent
+    (home / ".git").mkdir()
+    (home / "Documents" / ".git").mkdir(parents=True)
+    guarded = home / "Documents" / "insiderdesk"
+    guarded.mkdir()
+    (guarded / ".env").write_text(f"SEC_USER_AGENT={CONTACT}\n")
+    monkeypatch.setattr(config, "PROJECT_DIR", guarded)
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [guarded / ".env"])
+    notes = notes_of(project, service.make_plan(db=None, mac=True))
+    assert len(notes) == 1
+    assert (
+        f"move the whole project ({guarded}) into your home folder, for example to ~/insiderdesk." in notes[0]
+    )
+    assert "`cd ~/insiderdesk && " in notes[0]
+
+
+def test_project_files_lying_loose_in_a_guarded_folder_go_into_a_folder_of_their_own(project, monkeypatch):
+    loose = project.parent / "Downloads"
+    loose.mkdir()
+    (loose / ".env").write_text(f"SEC_USER_AGENT={CONTACT}\n")
+    monkeypatch.setattr(config, "PROJECT_DIR", loose)
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [loose / ".env"])
+    notes = notes_of(project, service.make_plan(db=None, mac=True))
+    assert len(notes) == 1  # the database is in there too: one note says it all
+    assert (
+        "move the project's files out of ~/Downloads into a folder of their own, for example to "
+        "~/insiderdesk." in notes[0]
+    )
+    assert "`cd ~/insiderdesk && " in notes[0]
+
+
+@pytest.mark.parametrize(
+    "drive", ["Library/CloudStorage/Dropbox", "Library/Mobile Documents/com~apple~CloudDocs"]
+)
+def test_a_cloud_drive_is_never_taken_for_the_project(project, monkeypatch, drive):
+    """Files lying loose at the top of a cloud drive: the note must not say to move the drive itself."""
+    loose = project.parent / drive
+    loose.mkdir(parents=True)
+    (loose / ".env").write_text(f"SEC_USER_AGENT={CONTACT}\n")
+    monkeypatch.setattr(config, "PROJECT_DIR", loose)
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [loose / ".env"])
+    notes = notes_of(project, service.make_plan(db=None, mac=True))
+    assert len(notes) == 1 and "move the whole project" not in notes[0]
+    assert f"move the project's files out of ~/{drive} into a folder of their own" in notes[0]
+    inside = loose / "insiderdesk"  # in a folder of its own on the drive: that folder is the project
+    inside.mkdir()
+    (inside / ".env").write_text(f"SEC_USER_AGENT={CONTACT}\n")
+    monkeypatch.setattr(config, "PROJECT_DIR", inside)
+    monkeypatch.setattr(config, "_env_files", lambda cwd=None: [inside / ".env"])
+    notes = notes_of(project, service.make_plan(db=None, mac=True))
+    assert (
+        f"move the whole project ({inside}) into your home folder, for example to ~/insiderdesk." in notes[0]
+    )
+
+
+def test_a_database_already_in_a_guarded_folder_is_moved_with_its_side_files(project):
+    """Pointing --db somewhere new, and nothing more, would start the desk again on an empty database."""
+    desktop = project.parent / "Desktop"
+    desktop.mkdir()
+    (desktop / "desk.db").write_bytes(b"")
+    notes = notes_of(project, service.make_plan(db=str(desktop / "desk.db"), mac=True))
+    assert len(notes) == 1
+    assert "With no desk running, move it out of ~/Desktop, with the desk.db-wal and -shm files" in notes[0]
+    assert "point --db or INSIDERDESK_DB at its new place" in notes[0]
+
+
+def test_a_settings_folder_in_a_guarded_folder_is_pointed_out(project, monkeypatch):
+    settings_home = project.parent / "Documents" / "desk-settings"
+    settings_home.mkdir(parents=True)
+    monkeypatch.setenv("INSIDERDESK_HOME", str(settings_home))
+    notes = notes_of(project, service.make_plan(db=None, mac=True))
+    assert len(notes) == 1 and f"INSIDERDESK_HOME ({settings_home}) is inside ~/Documents" in notes[0]
+    assert f"or put the settings in {project / '.env'}" in notes[0]
+
+
+def test_a_reinstall_is_seen_through_when_launchctl_names_no_process(project):
+    """launchctl's output is no API: when it names no process, the desk that held the database before
+    the install (here the old service desk) is not taken for the new one, nor said to be in a Terminal
+    window for certain, and a new process holding the database is the new desk."""
+    plan = service.make_plan(db=None, mac=True)
+    plan.log_path.parent.mkdir(parents=True)
+    quiet = Launchctl(plan.db_path, pid=4242)
+    backend = mac(project, quiet)
+
+    def without_pid(cmd):
+        result = quiet(cmd)
+        if cmd[1] == "print" and result.returncode == 0:
+            result = answer(cmd, out=result.stdout.replace(f"\tpid = {quiet.pid}\n", ""))
+        return result
+
+    backend.run = without_pid
+    old = DeskLock(plan.db_path)
+    assert old.acquire()  # the old service desk holds the database until it is booted out
+    stop = backend.stop
+    backend.stop = lambda: (old.release(), stop())
+    lines: list[str] = []
+    try:
+        code = service.install(backend, plan, say=lines.append, answers=lambda url: True)
+    finally:
+        old.release()
+    text = said(lines)
+    assert code == 0 and "started: the desk is running (process 5151)" in text
+    assert "Unless it is the service's own" in text and "probably in a Terminal window" not in text
+
+
+def test_commands_in_messages_are_named_the_way_the_desk_was_started(monkeypatch, tmp_path):
+    """The virtual environment is never activated, so a bare `insiderdesk` may not be found: messages
+    name the program as it was started, and the bare name only where it finds this same program."""
+    program = tmp_path / "desk" / ".venv" / "bin" / "insiderdesk"
+    program.parent.mkdir(parents=True)
+    program.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(config.sys, "argv", [str(program), "service", "install"])
+    monkeypatch.setattr(config.shutil, "which", lambda name: None)
+    assert config.program() == str(program)
+    monkeypatch.setattr(config.shutil, "which", lambda name: str(program))  # this one is on the PATH
+    assert config.program() == "insiderdesk"
+    monkeypatch.setattr(config.shutil, "which", lambda name: str(tmp_path / "other" / "insiderdesk"))
+    assert config.program() == str(program)  # another one is
+    spaced = tmp_path / "my desk" / "insiderdesk"
+    spaced.parent.mkdir()
+    spaced.write_text("")
+    monkeypatch.setattr(config.sys, "argv", [str(spaced)])
+    assert config.program() == shlex.quote(str(spaced))  # pasted as it is, it still runs
+    for started in ([".venv/bin/python", "-m"], ["/x/.venv/bin/insiderdesk-dev"], [], ["insiderdesk"]):
+        monkeypatch.setattr(config.sys, "argv", started)
+        assert config.program() == "insiderdesk"

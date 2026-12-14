@@ -375,8 +375,10 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
 def test_run_serves_the_terminal_and_shuts_down_cleanly(tmp_path, sig):
+    """Control-C, a service manager's stop, and a Terminal window that closes (SIGHUP) all close the
+    desk the same way: it lets go of its lock and empties the lock file, so no stale process id stays."""
     port = _free_port()
     env = {k: v for k, v in os.environ.items() if k not in config.ENV_VARS}
     env.update(
@@ -385,6 +387,8 @@ def test_run_serves_the_terminal_and_shuts_down_cleanly(tmp_path, sig):
     proc = subprocess.Popen(
         [sys.executable, "-m", "insiderdesk.cli", "run", "--port", str(port), "--bots", "convergence,brief"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, cwd=tmp_path,
+        # As from a Terminal window, whatever this suite inherited (nohup leaves SIGHUP ignored).
+        preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL),
     )  # fmt: skip
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -404,6 +408,16 @@ def test_run_serves_the_terminal_and_shuts_down_cleanly(tmp_path, sig):
             proc.kill()
     assert proc.returncode == 0, output
     assert "closing the desk" in output and "Traceback" not in output
+    assert Path(f"{os.path.realpath(tmp_path / 'desk.db')}.lock").read_text() == ""
+
+
+def test_a_desk_started_under_nohup_keeps_ignoring_sighup(monkeypatch):
+    """nohup leaves SIGHUP ignored so that the desk outlives its Terminal window: it stays ignored."""
+    ignored = {signal.SIGHUP}
+    monkeypatch.setattr(signal, "getsignal", lambda sig: signal.SIG_IGN if sig in ignored else signal.SIG_DFL)
+    assert cli._stop_signals() == [signal.SIGINT, signal.SIGTERM]
+    ignored.clear()
+    assert cli._stop_signals() == [signal.SIGINT, signal.SIGTERM, signal.SIGHUP]
 
 
 def test_brief_doctor_states(settings, store):

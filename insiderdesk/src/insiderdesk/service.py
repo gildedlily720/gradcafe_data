@@ -43,6 +43,8 @@ CAFFEINATE = "/usr/bin/caffeinate"
 MARKER = "Written by `insiderdesk service install`"
 # A setting that says where the other settings are: the service is given the installing shell's value.
 PASSTHROUGH = ("INSIDERDESK_HOME",)
+# Not a setting: set only for the desk the service starts, so that it knows it is the service's.
+SERVICE_MARK = "INSIDERDESK_SERVICE"
 RESTART_SECONDS = 60  # the least time between two starts of a desk that keeps failing
 STOP_SECONDS = 25  # how long a stopping desk gets before it is killed (its terminal needs at most 10)
 START_WAIT_SECONDS = 45  # how long install waits for the new desk to answer
@@ -170,7 +172,7 @@ def make_plan(*, db: str | None, mac: bool) -> Plan:
     read them: from the .env files as seen from its working folder, with nothing from this shell
     except the settings that say where the files are (:data:`PASSTHROUGH`)."""
     workdir = Path(os.path.abspath(config.PROJECT_DIR))
-    environment = {"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    environment = {"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", SERVICE_MARK: "1"}
     for name in PASSTHROUGH:
         if os.environ.get(name):
             # As this install reads it: relative to where you typed it, not to the service's folder.
@@ -306,16 +308,23 @@ class Launchd:
             answer = self.run(command)
         if answer.returncode == 0:
             return True, ""
-        said = (answer.stderr or answer.stdout).strip() or f"exit status {answer.returncode}"
-        hint = (
-            "launchd only takes a LaunchAgent from someone logged in at the Mac itself: run this in "
-            "Terminal on the Mac, not over ssh."
-            if answer.returncode == 125 or "Domain does not support" in said
-            else "If you switched it off under System Settings > General > Login Items & Extensions, "
-            "switch it on there and install again. Otherwise run `insiderdesk service install` once more; "
-            f"if it says the same, run `launchctl bootout {self.target}` and then install again."
-        )
-        return False, f"{_one_line(said)}. {hint}"
+        # launchctl may add "Try re-running the command as root for richer errors". That is about its
+        # own command line, and this one refuses root: as root it would set the desk up for root.
+        kept = [line for line in (answer.stderr or answer.stdout).splitlines() if "as root" not in line]
+        said = _one_line(" ".join(kept)).rstrip(".") or f"exit status {answer.returncode}"
+        if answer.returncode == 125 or "Domain does not support" in said or _over_ssh():
+            hint = (
+                "launchd only takes a LaunchAgent from someone logged in at the Mac itself: run this in "
+                "Terminal on the Mac, not over ssh."
+            )
+        else:
+            hint = (
+                f"Run `{config.program()} service install` once more, as yourself (not with sudo); if it "
+                f"says the same, run `launchctl bootout {self.target}` and then install again. If you "
+                "switched the desk off under System Settings > General > Login Items & Extensions (Login "
+                "Items on macOS 14 and earlier), switch it on there first."
+            )
+        return False, f"{said}. {hint}"
 
     def remove(self) -> None:
         self.stop()
@@ -338,8 +347,8 @@ class Launchd:
             "desk pauses with it and carries on when it wakes. After the Mac restarts, it begins once "
             "you have logged in.",
             'macOS may show a "Background Items Added" notice: that is this service. System Settings > '
-            "General > Login Items & Extensions lists it, perhaps under Python's name, with a switch "
-            "that keeps it from starting.",
+            "General > Login Items & Extensions (Login Items on macOS 14 and earlier) lists it, perhaps "
+            'as "insiderdesk" or under Python\'s name, with a switch that keeps it from starting.',
         ]
 
     def extra_status(self) -> list[tuple[str, str]]:
@@ -522,6 +531,11 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+def _over_ssh() -> bool:
+    """Whether this command was typed over ssh, where launchd does not take a LaunchAgent."""
+    return bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"))
+
+
 def _answers(url: str, timeout: float = 2.0) -> bool:
     """Whether the terminal answers ``/healthz``. Straight to it: no proxy is asked about localhost."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -572,6 +586,31 @@ def lock_pid(db_path: Path) -> int | None:
     return int(text) if text.isdigit() else None
 
 
+def lock_probe(db_path: Path) -> int | None:
+    """As :func:`lock_holder`, but it makes nothing and writes nothing: it tests the lock on the
+    lock file, if there is one, and lets go at once. A process id left in the file by a desk that was
+    killed is no holder: only a held lock counts."""
+    try:
+        import fcntl
+    except ImportError:  # no flock here, so no desk locks either
+        return None
+    try:
+        fd = os.open(_lock_file(db_path), os.O_RDONLY)
+    except OSError:  # no lock file: no desk has held this database
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return lock_pid(db_path) or -1
+    except OSError:  # a file system without flock: no desk can hold it either
+        return None
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return None
+    finally:
+        os.close(fd)
+
+
 def tail(path: Path, lines: int = 8) -> list[str]:
     try:
         with path.open("rb") as handle:
@@ -589,10 +628,14 @@ def _write(path: Path, data: bytes, mode: int = 0o644) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.tmp")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
-    os.chmod(temporary, mode)  # whatever the umask
-    os.replace(temporary, path)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.chmod(temporary, mode)  # whatever the umask
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def _user_name(uid: int) -> str:
@@ -604,32 +647,104 @@ def _user_name(uid: int) -> str:
         return f"user {uid}"
 
 
-def _unusable(plan: Plan) -> list[tuple[Path, str]]:
-    """The desk's folder and files that exist but that you cannot read and write, each with its
-    owner. A run with sudo leaves them behind; the service could not log, lock or open the database."""
-    db = str(plan.db_path)
-    needs = (
-        (plan.db_path.parent, os.R_OK | os.W_OK | os.X_OK),
-        (plan.log_path, os.R_OK | os.W_OK),
-        (plan.db_path, os.R_OK | os.W_OK),
-        (Path(f"{db}-wal"), os.R_OK | os.W_OK),
-        (Path(f"{db}-shm"), os.R_OK | os.W_OK),
-        (_lock_file(plan.db_path), os.R_OK | os.W_OK),
-    )
-    found: list[tuple[Path, str]] = []
-    for path, need in needs:
-        try:
-            owner = path.stat().st_uid
-        except OSError:  # not there yet (the desk makes it), or inside a folder already listed
+@dataclass(frozen=True)
+class Blocked:
+    """A folder or file the desk or its service needs that you cannot use."""
+
+    path: Path  # symbolic links followed: what a command given to fix it would change
+    owner: int
+    whole: bool = False  # a folder of the desk's own that you cannot even look into
+
+
+def _stat(path: Path) -> os.stat_result | None:
+    try:
+        return os.stat(path)
+    except OSError:  # not there, or inside a folder that cannot be looked into
+        return None
+
+
+def _made_in(path: Path) -> Path:
+    """The folder ``path`` would be made in: the nearest of its folders that exists."""
+    folder = path.parent
+    while _stat(folder) is None and folder != folder.parent:
+        folder = folder.parent
+    return folder
+
+
+def _blocked(plan: Plan, backend: Launchd | Systemd) -> list[Blocked]:
+    """What the desk and its service need but you cannot use, found before anything is made: the
+    database's folder and the log's (or the folder each would be made in), the desk's files, and the
+    folder the service file goes in. Symbolic links are followed, as SQLite follows them, and the
+    lock and the -wal and -shm files sit beside the real database. A run with sudo leaves such
+    things behind."""
+    real = Path(os.path.realpath(plan.db_path))
+    needs: list[tuple[Path, int, bool]] = []  # (path, access needed, a folder of the desk's own)
+    for folder in (real.parent, plan.log_path.parent, backend.path.parent):
+        if _stat(folder) is not None:
+            own = folder != backend.path.parent
+            needs.append((folder, os.W_OK | os.X_OK | (os.R_OK if own else 0), own))
+        else:
+            needs.append((_made_in(folder), os.W_OK | os.X_OK, False))
+    for path in (plan.log_path, real, Path(f"{real}-wal"), Path(f"{real}-shm"), _lock_file(plan.db_path)):
+        needs.append((path, os.R_OK | os.W_OK, False))
+    found: dict[Path, Blocked] = {}
+    for path, need, own in needs:
+        info = _stat(path)
+        if info is None:  # not there yet (the desk makes it), or inside a folder already listed
             continue
-        if not _access(path, need):
-            found.append((path, _user_name(owner)))
-    return found
+        key = Path(os.path.realpath(path))
+        if key in found or _access(path, need):
+            continue
+        found[key] = Blocked(key, info.st_uid, own and not _access(path, os.R_OK | os.X_OK))
+    return list(found.values())
 
 
-def _checkout(folder: Path) -> Path:
-    """The git checkout ``folder`` belongs to (the folder holding ``.git``), else ``folder``."""
+def _say_blocked(blocked: list[Blocked], backend: Launchd | Systemd, say: Say) -> None:
+    """What stops the install, and the commands that give each thing back. Someone else's folder or
+    file is given back with chown only inside your home folder: anywhere else, the desk should use a
+    folder of your own instead."""
+    me = _euid()
+    say("")
+    say("cannot install yet: the desk needs these, and you cannot use them:")
+    for item in blocked:
+        whose = "yours, but closed to you" if item.owner == me else f"belongs to {_user_name(item.owner)}"
+        say(f"  {item.path} ({whose})")
+    home = Path(os.path.realpath(backend.home))
+    theirs = [item for item in blocked if item.owner != me and home in item.path.parents]
+    mine = [item for item in blocked if item.owner == me]
+    elsewhere = [item for item in blocked if item.owner != me and home not in item.path.parents]
+    if theirs:
+        them = "it" if len(theirs) == 1 else "them"
+        why = f" A run with sudo most likely made {them}." if any(item.owner == 0 for item in theirs) else ""
+        say(f"Make {them} yours again:{why}")
+        whole = [str(item.path) for item in theirs if item.whole]
+        single = [str(item.path) for item in theirs if not item.whole]
+        if whole:  # everything in it is the desk's too, and cannot even be seen from here
+            say(f'  sudo chown -R "$(id -un)" {shlex.join(whole)}')
+        if single:
+            say(f'  sudo chown "$(id -un)" {shlex.join(single)}')
+    if mine:
+        say(f"Give yourself access to {'it' if len(mine) == 1 else 'them'} again:")
+        whole = [str(item.path) for item in mine if item.whole]
+        single = [str(item.path) for item in mine if not item.whole]
+        if whole:
+            say(f"  chmod -R u+rwX {shlex.join(whole)}")
+        if single:
+            say(f"  chmod u+rwX {shlex.join(single)}")
+        if backend.name == "launchd":  # a locked file stays closed whatever its mode
+            say("Anything Finder shows as locked (File > Get Info > Locked) needs unlocking there as well.")
+    if elsewhere:  # never advise taking over a folder outside your home: choose another place instead
+        say("Point --db or INSIDERDESK_DB at a file in a folder of your own.")
+    say("Then install again.")
+
+
+def _checkout(folder: Path, top: Path) -> Path:
+    """The git checkout ``folder`` belongs to (the folder holding ``.git``), looked for below ``top``
+    only (the guarded folder): a .git in ``top`` or above it, such as a home folder kept in git, is
+    not this project's. Else ``folder``."""
     for candidate in (folder, *folder.parents):
+        if top not in candidate.parents:
+            break
         if (candidate / ".git").exists():
             return candidate
     return folder
@@ -679,21 +794,48 @@ def _notes(plan: Plan, backend: Launchd | Systemd) -> list[str]:
             "which macOS keeps background programs out of until you allow them: it may ask, or the "
             "service may fail to start"
         )
+        python = f"python{sys.version_info[0]}.{sys.version_info[1]}"  # the one this desk runs on
         for name in guarded(plan.workdir):
-            checkout = _checkout(plan.workdir)
-            inner = plan.workdir.relative_to(checkout)
-            there = "in it" if str(inner) == "." else f"in its {inner} folder"
+            top = home / name
+            if "/" in name and plan.workdir != top:  # cloud drives: each drive's own folder is the top
+                top = top / plan.workdir.relative_to(top).parts[0]
+            checkout = _checkout(plan.workdir, top)
+            if checkout == top:  # the project's files lie loose in the guarded folder itself
+                loose_in = top.relative_to(home).as_posix()
+                move = f"move the project's files out of ~/{loose_in} into a folder of their own"
+                dest = Path("insiderdesk")
+            else:
+                move = f"move the whole project ({checkout}) into your home folder"
+                dest = Path(checkout.name) / plan.workdir.relative_to(checkout)
+            again = (
+                f"cd ~/{shlex.quote(dest.as_posix())} && {python} -m venv --clear .venv && "
+                ".venv/bin/pip install -e . && .venv/bin/insiderdesk service install"
+            )
             notes.append(
-                f"The desk is inside ~/{name}, {guard}. To avoid that, move the whole project "
-                f"({checkout}) into your home folder, for example to ~/{checkout.name}. A .venv does not "
-                f"survive a move, so make it again {there} (`rm -rf .venv && python3 -m venv .venv && "
-                ".venv/bin/pip install -e .`) and install from there."
+                f"The desk is inside ~/{name}, {guard}. To avoid that, {move}, for example to "
+                f"~/{dest.parts[0]}. A .venv does not survive a move, so then make it again and install "
+                f"from there: `{again}`"
             )
         for name in guarded(plan.db_path.parent):
+            if name in guarded(plan.workdir):
+                continue
+            if _stat(plan.db_path) is None:
+                notes.append(
+                    f"The database is inside ~/{name}, {guard}. Point --db or INSIDERDESK_DB at a file outside it."
+                )
+            else:  # a new place alone would start the desk again from an empty database
+                notes.append(
+                    f"The database is inside ~/{name}, {guard}. With no desk running, move it out of "
+                    f"~/{name}, with the {plan.db_path.name}-wal and -shm files beside it if there are "
+                    "any, and point --db or INSIDERDESK_DB at its new place."
+                )
+        settings_home = plan.environment.get("INSIDERDESK_HOME", "")
+        for name in guarded(Path(settings_home)) if settings_home else []:
             if name not in guarded(plan.workdir):
                 notes.append(
-                    f"The database is inside ~/{name}, {guard}. Point --db or INSIDERDESK_DB at a file "
-                    "outside it."
+                    f"INSIDERDESK_HOME ({settings_home}) is inside ~/{name}, {guard}: the service may "
+                    f"then run without the settings in its .env. Move that folder out of ~/{name} and "
+                    f"point INSIDERDESK_HOME at its new place, or put the settings in {env_file}."
                 )
     return notes
 
@@ -731,23 +873,9 @@ def install(
             "service file cannot carry safely. Move the desk to a folder without it and install again."
         )
         return 2
-    unusable = _unusable(plan)
-    if unusable:
-        paths = [str(path) for path, _ in unusable]
-        owners = sorted({owner for _, owner in unusable})
-        why = ", most likely from a run with sudo" if "root" in owners else ""
-        say("")
-        say(
-            f"cannot install yet: the desk could not use {', '.join(paths)}, which belong"
-            f"{'s' if len(paths) == 1 else ''} to {' and '.join(owners)}{why}."
-        )
-        home = backend.home
-        if all(home in path.parents for path, _ in unusable):
-            # Inside your home folder, the files are the desk's own: give them back, one by one.
-            say(f"Make {'it' if len(paths) == 1 else 'them'} yours again, then install again:")
-            say(f'  sudo chown "$(id -un)" {shlex.join(paths)}')
-        else:  # never advise taking over a folder outside your home: choose another place instead
-            say("Point --db or INSIDERDESK_DB at a file in a folder of your own, then install again.")
+    blocked = _blocked(plan, backend)
+    if blocked:
+        _say_blocked(blocked, backend, say)
         return 2
     current = backend.state()
     if current.problem:
@@ -756,17 +884,23 @@ def install(
     notes = _notes(plan, backend)
     if current.running and lock_pid(plan.db_path) == current.pid:
         holder = None  # the service's own desk
-    elif dry_run:  # a dry run takes no lock and makes no file: it only reads the lock file
-        pid = lock_pid(plan.db_path)
-        holder = pid if pid is not None and _alive(pid) else None
+    elif dry_run:  # a dry run makes no lock file and holds no lock: it tests the lock for a moment
+        holder = lock_probe(plan.db_path)
     else:
         holder = lock_holder(plan.db_path)
     if holder is not None:
-        notes.append(
-            f"Another desk is running on this database{f' (process {holder})' if holder > 0 else ''}, "
-            "probably in a Terminal window. Stop it there with Control-C: the service starts within "
-            f"{RESTART_SECONDS} seconds after that."
-        )
+        which = f" (process {holder})" if holder > 0 else ""
+        if current.loaded and current.pid is None:  # the service manager named no process: it may be its own
+            notes.append(
+                f"A desk is running on this database{which}. Unless it is the service's own, stop it with "
+                f"Control-C in the window it runs in: the service starts within {RESTART_SECONDS} seconds "
+                "after that."
+            )
+        else:
+            notes.append(
+                f"Another desk is running on this database{which}, probably in a Terminal window. Stop it "
+                f"there with Control-C: the service starts within {RESTART_SECONDS} seconds after that."
+            )
     if notes:
         say("")
         for note in notes:
@@ -782,9 +916,15 @@ def install(
         say("Nothing was changed (--dry-run).")
         return 0
 
-    _private_log(plan.log_path)
     existed = backend.path.exists()
-    _write(backend.path, content)
+    try:
+        _private_log(plan.log_path)
+        _write(backend.path, content)
+    except OSError as exc:  # what _blocked could not foresee, such as a full disk
+        say("")
+        where = f" ({exc.filename})" if exc.filename else ""
+        say(f"could not install the service: {exc.strerror or exc}{where}.")
+        return 1
     ok, problem = backend.reload()
     if not ok:
         if not existed:
@@ -806,7 +946,7 @@ def install(
         if existed:
             say(
                 f"{backend.path} stays in place, so the service is tried again when you next log in. "
-                "`insiderdesk service uninstall` removes it."
+                f"`{config.program()} service uninstall` removes it."
             )
         else:
             backend.remove()  # a failed install leaves nothing behind
@@ -823,7 +963,7 @@ def install(
             return None
         if state.pid is not None:
             return pid if pid == state.pid else None
-        return pid if holder is None else None
+        return pid if pid != holder else None  # a desk that was there before is not the new one
 
     say("")
     deadline = _monotonic() + START_WAIT_SECONDS
@@ -841,14 +981,16 @@ def install(
             say(f"installed, but the desk has not answered at {plan.terminal_url} yet ({state.summary}).")
             for line in tail(plan.log_path):
                 say(f"  {line}")
-            say("`insiderdesk service status` shows how it is doing.")
+            say(f"`{config.program()} service status` shows how it is doing.")
             break
         _sleep(1)
         state = backend.state()
     for note in backend.after_start():
         say(note)
+    name = config.program()
     say(
-        f"Its log: {plan.log_path}. How it is doing: insiderdesk service status. To remove it: insiderdesk service uninstall."
+        f"Its log: {plan.log_path}. How it is doing: `{name} service status`. To remove it: "
+        f"`{name} service uninstall`."
     )
     return 0 if answered else 1  # installed either way; 1 says the desk has not answered yet
 
@@ -871,7 +1013,7 @@ def uninstall(backend: Launchd | Systemd, *, say: Say, dry_run: bool = False) ->
     say(
         "The database"
         + (f" and the log ({log_path})" if log_path else " and the log")
-        + " are kept. `insiderdesk run` still opens the desk by hand."
+        + f" are kept. `{config.program()} run` still opens the desk by hand."
     )
     return 0
 
@@ -887,9 +1029,8 @@ def status(
     state = backend.state()
     present = backend.path.exists()
     if not present and not state.loaded:
-        say(
-            f"  installed      no ({'cannot ask: ' + state.problem if state.problem else 'insiderdesk service install sets it up'})"
-        )
+        setup = f"`{config.program()} service install` sets it up"
+        say(f"  installed      no ({'cannot ask: ' + state.problem if state.problem else setup})")
         return 3
     say(f"  service file   {backend.path}{'' if present else ' (missing)'}")
     say(f"  state          {state.summary if not state.problem else 'unknown: ' + state.problem}")
@@ -910,14 +1051,22 @@ def main(action: str, *, db: str | None, dry_run: bool, say: Say) -> int:
     if backend is None:
         say(
             "insiderdesk service sets the desk up with launchd on macOS or systemd on Linux. Here, run it "
-            "with Docker (deploy/docker-compose.yml restarts it), or keep `insiderdesk run` open."
+            f"with Docker (deploy/docker-compose.yml restarts it), or keep `{config.program()} run` open."
         )
         return 2
     if _euid() == 0:
-        say(
-            "insiderdesk service: run it without sudo. The service belongs to your own user: as root it "
-            "would be set up for root, and would leave files in the project that your desk cannot use."
-        )
+        if os.environ.get("SUDO_USER"):
+            say(
+                "insiderdesk service: run it without sudo. The service belongs to your own user: as root "
+                "it would be set up for root, and would leave files in the project that your desk cannot "
+                "use."
+            )
+        else:  # logged in as root: no sudo to leave out
+            say(
+                "insiderdesk service: run it as an ordinary user, not as root. It sets the desk up for "
+                "one user's own login; on a server, the Docker setup in docs/ALWAYS_ON.md keeps the desk "
+                "running instead."
+            )
         return 2
     if action == "uninstall":
         return uninstall(backend, say=say, dry_run=dry_run)

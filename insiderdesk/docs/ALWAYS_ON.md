@@ -26,7 +26,8 @@ It ends by saying whether the desk started and where its terminal answers
 - `.venv/bin/insiderdesk service uninstall` removes it and keeps the database.
 
 macOS may show a "Background Items Added" notice. System Settings > General > Login Items &
-Extensions lists the desk, perhaps under Python's name, with a switch that keeps it from starting.
+Extensions (Login Items on macOS 14 and earlier) lists the desk, perhaps as "insiderdesk" or under
+Python's name, with a switch that keeps it from starting.
 
 What it cannot do:
 

@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import re
 import signal
 import socket
@@ -21,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import __version__
 from .briefing import BIDI_CONTROLS, number, plain, usd
-from .config import ENV_VARS, SENSITIVE, Settings, env_example
+from .config import ENV_VARS, SENSITIVE, Settings, env_example, program
 from .models import BOT_TITLES, BOTS, KIND_CONGRESS_TRADE, SIGNAL_KINDS
 
 if TYPE_CHECKING:
@@ -205,27 +206,57 @@ def _local_failure(bot: Any) -> bool:
 
 
 def _desk_busy(exc: Exception) -> int:
+    from . import service
+
     out(f"{exc}.")
-    out(
-        "Stop that desk first. To look at it meanwhile, `insiderdesk serve` opens a read-only view on another port."
-    )
-    if _service_installed():
+    if os.environ.get(service.SERVICE_MARK):  # this desk is the one the background service started
         out(
-            "It may be the background service: `insiderdesk service status` shows it, and `insiderdesk "
-            "service uninstall` stops it. Ending its process does not: the service starts it again."
+            f"This is the background service's desk: it tries again within {service.RESTART_SECONDS} "
+            "seconds, and starts once the other desk has stopped. If that one is open in a Terminal "
+            "window, stop it there with Control-C."
+        )
+        return 2
+    name = program()
+    out(
+        f"Stop that desk first. To look at it meanwhile, `{name} serve` opens a read-only view on another port."
+    )
+    installed, service_pid = _service_desk()
+    if installed and service_pid is not None and service_pid == getattr(exc, "pid", None):
+        out(
+            f"It is the background service: `{name} service uninstall` stops it, and `{name} service "
+            "status` shows how it is doing. Ending its process does not stop it: the service starts it again."
+        )
+    elif installed:
+        out(
+            f"It may be the background service: `{name} service status` shows it, and `{name} service "
+            "uninstall` stops it. Ending its process does not: the service starts it again."
         )
     return 2
 
 
-def _service_installed() -> bool:
-    """Whether `insiderdesk service install` has left its file for this user."""
+def _service_desk() -> tuple[bool, int | None]:
+    """Whether `insiderdesk service install` has left its file for this user, and the process its
+    desk runs as, when the service manager says so."""
     from . import service
 
     try:
         backend = service.backend_for()
-        return backend is not None and backend.path.exists()
+        if backend is None or not backend.path.exists():
+            return False, None
+        state = backend.state()
     except OSError:
-        return False
+        return False, None
+    return True, state.pid if state.running else None
+
+
+def _stop_signals() -> list[int]:
+    """The signals that close a desk cleanly: Control-C, a service manager's stop, and SIGHUP, which a
+    Terminal window sends as it closes. Under nohup SIGHUP is ignored, and stays so."""
+    signals = [signal.SIGINT, signal.SIGTERM]
+    hangup = getattr(signal, "SIGHUP", None)
+    if hangup is not None and signal.getsignal(hangup) == signal.SIG_DFL:
+        signals.append(hangup)
+    return signals
 
 
 def _sample_desk(
@@ -236,7 +267,7 @@ def _sample_desk(
 
     if store.kv_get(KV_SAMPLE_DESK) is None:
         return False
-    out(f"{settings.db_path} holds the fictional sample desk written by `insiderdesk demo --keep`.")
+    out(f"{settings.db_path} holds the fictional sample desk written by `{program()} demo --keep`.")
     out(f"{harm} Point --db or INSIDERDESK_DB at another file.")
     return True
 
@@ -287,7 +318,7 @@ async def _open_desk(settings: Settings, bot_names: list[str] | None, *, web: bo
 
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    for sig in _stop_signals():
         try:
             loop.add_signal_handler(sig, stop.set)
         except (NotImplementedError, RuntimeError):  # Windows: Ctrl-C arrives as KeyboardInterrupt
@@ -470,14 +501,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
         store = Store(settings.db_path, readonly=True)
     except FileNotFoundError:
         out(f"no database at {settings.db_path}: serve only shows the database of an existing desk.")
-        out("Point --db or INSIDERDESK_DB at it, or start a desk with `insiderdesk run`.")
+        out(f"Point --db or INSIDERDESK_DB at it, or start a desk with `{program()} run`.")
         return 2
     except OutdatedDatabase as exc:
         missing = ", ".join(exc.missing)
         out(f"{settings.db_path} was written by an earlier version of insiderdesk: it has no {missing}.")
         out("serve never changes the database, so it cannot bring it up to date. Start the desk once")
-        out("with this version (`insiderdesk run`, or restart its service): it upgrades the file as it")
-        out("opens it. To upgrade a copy without running the bots, run `insiderdesk stats --db PATH` on")
+        name = program()
+        out(f"with this version (`{name} run`, or restart its service): it upgrades the file as it")
+        out(f"opens it. To upgrade a copy without running the bots, run `{name} stats --db PATH` on")
         out("it once. Then serve it again.")
         return 2
     except sqlite3.Error as exc:
@@ -512,11 +544,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 async def _serve_until_stopped(server: Any, sock: socket.socket) -> None:
-    """Serve until SIGINT or SIGTERM. While it serves, uvicorn takes either signal itself; once shut
-    down it puts back the handlers it found and raises the signal again. These handlers receive it, so
-    the caller's cleanup runs: without them SIGTERM would end the process by its default action."""
+    """Serve until SIGINT or SIGTERM, or SIGHUP (see :func:`_stop_signals`). While it serves, uvicorn
+    takes SIGINT and SIGTERM itself; once shut down it puts back the handlers it found and raises the
+    signal again. These handlers receive it, so the caller's cleanup runs: without them SIGTERM would
+    end the process by its default action."""
     loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    for sig in _stop_signals():
         try:
             loop.add_signal_handler(sig, setattr, server, "should_exit", True)
         except (NotImplementedError, RuntimeError):  # Windows: Ctrl-C arrives as KeyboardInterrupt
@@ -900,7 +933,7 @@ def cmd_signals(args: argparse.Namespace) -> int:
         )
     )
     out("")
-    out("`insiderdesk explain <id>` shows the full score and the evidence behind it.")
+    out(f"`{program()} explain <id>` shows the full score and the evidence behind it.")
     return 0
 
 
@@ -1184,7 +1217,7 @@ def cmd_config(args: argparse.Namespace) -> int:
     out(table(rows, ["variable", "value in effect", ""]))
     out("")
     out(f"database: {settings.db_path}")
-    out("`insiderdesk config --example` prints a commented .env template with every description.")
+    out(f"`{program()} config --example` prints a commented .env template with every description.")
     return 0
 
 
