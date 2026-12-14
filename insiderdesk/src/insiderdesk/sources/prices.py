@@ -108,8 +108,6 @@ def parse_chart(payload: Any) -> tuple[Quote, list[Bar]]:
             unread += 1
             continue
         bars.append(Bar(day=moment.date().isoformat(), close=round(value, 4)))
-    if unread and not bars:
-        raise _malformed("none of its bars can be read")
     at = _moment(meta.get("regularMarketTime"))
     quote = Quote(
         symbol=_text(meta.get("symbol")) or "",
@@ -120,7 +118,18 @@ def parse_chart(payload: Any) -> tuple[Quote, list[Bar]]:
         name=_text(meta.get("longName")) or _text(meta.get("shortName")),
         unread_bars=unread,
     )
+    if unread and not bars:
+        raise UnreadableSeries("price response is malformed (none of its bars can be read)", quote)
     return quote, bars
+
+
+class UnreadableSeries(PriceError):
+    """No bar of the chart can be read. ``quote`` keeps what the chart's meta says, such as the
+    instrument type, which CONGRESS RADAR still uses to recognise a fund."""
+
+    def __init__(self, message: str, quote: Quote):
+        super().__init__(message)
+        self.quote = quote
 
 
 def _malformed(what: str) -> PriceError:

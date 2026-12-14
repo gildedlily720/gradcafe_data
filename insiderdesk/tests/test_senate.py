@@ -798,10 +798,22 @@ def test_nul_and_lone_surrogates_are_fingerprinted_as_u_fffd(written):
     page = edited("home_agreement.html", r"It shall be unlawful", f"It shall{written}be unlawful")
     replaced = edited("home_agreement.html", r"It shall be unlawful", "It shall\ufffdbe unlawful")
     assert parse_agreement(page).sha256 == parse_agreement(replaced).sha256 != ACCEPTED_SHA256
+    shown = parse_agreement(page).text()  # what senate-agreement prints: the text fingerprinted
+    assert "\ufffd" in shown and not senate._NO_CHARACTER.search(shown)
+    shown.encode("utf-8")
     if not written.startswith("&"):
         items = [{"text": "item", "subitems": [f"sub{written}"]}]
         want = senate.agreement_fingerprint("lead", "", [{"text": "item", "subitems": ["sub\ufffd"]}], "box")
         assert senate.agreement_fingerprint("lead", "", items, "box") == want
+
+
+def test_a_card_nested_deeper_than_the_recursion_limit_is_a_change_of_layout():
+    """Made up: 3000 nested <span> in the citation. Walking the card's elements recursively ran out of
+    stack (a RecursionError, which named no change); the walk keeps its own stack now."""
+    nested = "<span>" * 3000 + "x" + "</span>" * 3000
+    page = edited("home_agreement.html", r"<p>(\s*)Title 1", "<p>" + nested + r"\1Title 1")
+    with pytest.raises(AgreementChanged, match="markup differs at <span>"):
+        parse_agreement(page)
 
 
 @pytest.mark.any_html_parser
@@ -1325,11 +1337,18 @@ def test_every_captured_home_page_answer_names_utf_8_and_reads_as_the_accepted_t
 
 @pytest.mark.parametrize(
     "content_type",
-    [None, "text/html", "text/html; charset=UTF-8", 'text/html;charset="utf-8"', "text/html; charset=utf8"],
+    [
+        None,  # a page read from a file
+        "text/html; charset=UTF-8",
+        'text/html;charset="utf-8"',
+        "text/html; charset=utf8",
+        "TEXT/HTML ; Charset=Unicode-1-1-UTF-8",
+    ],
 )
 def test_a_home_page_a_browser_reads_as_utf_8_keeps_the_accepted_fingerprint(content_type):
     """Pages are read as UTF-8 here. A browser takes the encoding from a byte order mark, else from the
-    charset of the Content-Type header, else from a <meta> in the first 1024 bytes: all name UTF-8."""
+    charset of the Content-Type header, else from a <meta> in the first 1024 bytes: all name UTF-8, and a
+    live answer names it in its header, as a browser reads a MIME type."""
     page = raw("home_agreement.html")
     for variant in (
         page,
@@ -1348,6 +1367,12 @@ def test_a_home_page_a_browser_reads_as_utf_8_keeps_the_accepted_fingerprint(con
         # two Content-Type headers, which the HTTP client joins with a comma
         ("text/html; charset=utf-8, text/html; charset=windows-1252", None, None, "windows-1252"),
         ("text/html; charset = utf-8", None, None, "charset = utf-8"),  # a browser takes no charset from it
+        ("text/html", None, None, "reads 'text/html', not"),  # a live answer must name UTF-8 in its header
+        ("", None, None, "reads '', not"),  # and must come with a header
+        (";charset=utf-8", None, None, "';charset=utf-8'"),  # a browser takes it for no MIME type
+        ("text/plain; charset=utf-8", None, None, "text/plain"),  # a browser shows it as plain text
+        ('text/html; foo="x; charset=utf-8;y"', None, None, "foo="),  # only in a quoted value: no charset
+        ("text/html; charset*=utf-8''utf-8", None, None, "charset*="),  # a browser reads no such charset
         (None, r'<meta charset="utf-8">', '<meta charset="windows-1252">', "windows-1252"),
         (None, r'<meta charset="UTF-8">', '<meta charset="iso-8859-1">', "iso-8859-1"),  # the second one
         (
@@ -1359,17 +1384,18 @@ def test_a_home_page_a_browser_reads_as_utf_8_keeps_the_accepted_fingerprint(con
         # no label: a browser skips this <meta> and reads the next one, but it is refused all the same
         (None, r'<meta charset="utf-8">', '<meta charset="utf-8/">', "utf-8/"),
         ("text/html; charset=utf-8", r"</head>", '<meta charset="shift_jis"></head>', "shift_jis"),
-        ("text/html", r"</head>", "<script>var a = '<meta charset=gbk>';</script></head>", "gbk"),
+        (None, r"</head>", "<script>var a = '<meta charset=gbk>';</script></head>", "gbk"),
     ],
 )
 def test_a_home_page_a_browser_can_read_in_another_encoding_is_a_change_of_layout(
     content_type, pattern, replacement, named, monkeypatch
 ):
     """Made up: a header or a <meta> that names another encoding than UTF-8, or names one in a form a
-    browser does not read as UTF-8. A browser would show the page's bytes through that encoding, so what
-    it shows can differ from the text read here: nothing is accepted. A <meta> counts wherever it is:
-    behind a header that names UTF-8 already, or in a script, where only the encoding prescan of a
-    browser reads it. Refusing more than a browser reads is the safe side."""
+    browser does not read as UTF-8, or a live answer whose header does not say text/html in UTF-8. A
+    browser would show the page's bytes through another encoding, so what it shows can differ from the
+    text read here: nothing is accepted. A <meta> counts wherever it is: behind a header that names UTF-8
+    already, or in a script, where only the encoding prescan of a browser reads it. Refusing more than a
+    browser reads is the safe side."""
     page = raw("home_agreement.html")
     if pattern is not None:
         page = edited("home_agreement.html", pattern, replacement).encode("utf-8")
@@ -1385,8 +1411,10 @@ def test_a_home_page_that_names_no_encoding_or_starts_with_a_utf_16_mark_is_a_ch
     often windows-1252. And a UTF-16 byte order mark, which a browser obeys before any header."""
     page = raw("home_agreement.html").decode("utf-8")
     unnamed = re.sub(r'<meta charset="utf-8">', "", page, flags=re.I).encode("utf-8")
-    for content_type in (None, "text/html"):
-        with pytest.raises(AgreementChanged, match="names no encoding where a browser looks for one"):
+    with pytest.raises(AgreementChanged, match="names no encoding where a browser looks for one"):
+        parse_agreement(unnamed)  # a page read from a file
+    for content_type in ("text/html", ""):  # a live answer whose header names no charset, or none at all
+        with pytest.raises(AgreementChanged, match="not text/html with a charset of UTF-8"):
             parse_agreement(unnamed, content_type=content_type)
     assert parse_agreement(unnamed, content_type="text/html; charset=utf-8").sha256 == ACCEPTED_SHA256
     late = re.sub(
@@ -1397,6 +1425,27 @@ def test_a_home_page_that_names_no_encoding_or_starts_with_a_utf_16_mark_is_a_ch
     for mark in (b"\xff\xfe", b"\xfe\xff"):
         with pytest.raises(AgreementChanged, match="UTF-16 byte order mark"):
             parse_agreement(mark + raw("home_agreement.html"), content_type="text/html; charset=utf-8")
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<!-- --!><meta charset="windows-1252"><!-- -->',  # a browser ends the comment at "--!>"
+        '<script>var s = "<!--";</script><meta charset="windows-1252"><!-- -->',  # "<!--" in a script
+        "<script>var a = '<meta charset=\"utf-8\">';</script>",  # read as a <meta> by the prescan only
+    ],
+)
+def test_a_header_that_names_utf_8_settles_markup_a_browser_reads_otherwise_than_the_prescan(markup):
+    """Made up, from a review: markup at the top of the page that the encoding prescan read here and a
+    browser's reading of the page take differently. A browser's parser ends a comment at "--!>" and
+    sees a <meta> behind it, and does not take a <meta> inside a script for one, where the prescan does
+    the opposite. Behind a header that names UTF-8 none of it matters, since a browser then keeps UTF-8
+    whatever a <meta> says; a live answer whose header names no charset is refused, whatever its
+    markup."""
+    page = edited("home_agreement.html", r"<head>", "<head>" + markup)
+    assert parse_agreement(page, content_type="text/html; charset=utf-8").sha256 == ACCEPTED_SHA256
+    with pytest.raises(AgreementChanged, match="reads 'text/html', not text/html with a charset of UTF-8"):
+        parse_agreement(page, content_type="text/html")
 
 
 @pytest.mark.parametrize(
@@ -1847,17 +1896,27 @@ def test_a_card_a_browser_shows_inside_another_element_is_not_accepted(
     assert store.kv_get(senate.KV_ACCEPTED) is None and store.kv_get(senate.KV_SESSION) is None
 
 
+@pytest.mark.parametrize(
+    ("content_type", "named"),
+    [
+        ("text/html; charset=windows-1252", "windows-1252"),
+        ("text/html", "reads 'text/html'"),
+        (None, "reads ''"),
+    ],
+)
 def test_a_home_page_served_in_another_encoding_is_read_but_never_submitted(
-    site: FakeSite, opted_in: Settings, store: Store
+    site: FakeSite, opted_in: Settings, store: Store, content_type, named
 ):
-    """Made up: the home page as captured, answered with 'charset=windows-1252'. A browser shows its
-    bytes through windows-1252, so nothing is accepted and the feed is off until the operator has read
-    the page again."""
-    headers = {"Content-Type": "text/html; charset=windows-1252", "X-Request-ID": REQUEST_ID}
+    """Made up: the home page as captured, answered with 'charset=windows-1252', with no charset, or with
+    no Content-Type at all. A browser shows the bytes of the first through windows-1252; for the others
+    it falls back on a <meta>, which a browser's parser can read otherwise than the prescan here, so a
+    live answer must name UTF-8 in its header, as every captured one does. Nothing is accepted and the
+    feed is off until the operator has read the page again."""
+    headers = {"X-Request-ID": REQUEST_ID} | ({} if content_type is None else {"Content-Type": content_type})
     site.canned["GET /search/home/"] = lambda: httpx.Response(200, headers=headers, content=site.home_page)
 
     async def scenario(client: SenateEFD, http: Http):
-        with pytest.raises(AgreementChanged, match="windows-1252"):
+        with pytest.raises(AgreementChanged, match=named):
             await client.discover(SINCE)
         return client.enabled()
 

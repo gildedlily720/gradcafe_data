@@ -263,3 +263,15 @@ def test_an_answer_nested_too_deeply_to_read_is_a_price_error(settings, store):
 
     with pytest.raises(prices.PriceError, match=r"DEEP did not return JSON \(HTTP 200\)"):
         run(go())
+
+
+def test_a_chart_with_no_readable_bar_keeps_what_its_meta_says():
+    """No close can be read, but the meta still names the instrument: the error carries the quote, so
+    CONGRESS RADAR can still recognise a fund."""
+    payload = json.loads((FIXTURES / "prices" / "yahoo_chart_AAPL.json").read_text())
+    _result(payload)["meta"]["instrumentType"] = "ETF"
+    _quote(payload).update(close=[0] * len(_quote(payload)["close"]))
+    with pytest.raises(prices.UnreadableSeries, match=r"none of its bars can be read") as caught:
+        prices.parse_chart(payload)
+    assert isinstance(caught.value, prices.PriceError)
+    assert (caught.value.quote.instrument_type, caught.value.quote.is_fund) == ("ETF", True)

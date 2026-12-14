@@ -4103,3 +4103,25 @@ def test_a_report_posted_while_the_previous_pass_was_reading_is_bounded_by_when_
     assert (payload["visible_at"], payload["visible_earliest"]) == (T0, True)
     d.score()
     assert d.signal("20040002")["status"] == SIG_KILLED
+
+
+@pytest.mark.parametrize("fill", [0, float("nan"), "n/a", None], ids=["zero", "nan", "text", "null"])
+@respx.mock
+def test_a_fund_the_price_data_names_is_killed_even_when_no_close_can_be_read(settings, store, fill):
+    """The price data lists the ticker as an ETF, but none of the chart's closes can be read: the
+    instrument type still counts as fund evidence (the chart's meta is read even so)."""
+    settings.price_provider = "yahoo"
+    chart = json.loads((FIXTURES / "prices" / "yahoo_chart_AAPL.json").read_text())
+    result = chart["chart"]["result"][0]
+    result["meta"]["instrumentType"] = "ETF"
+    result["indicators"]["quote"][0]["close"] = [fill] * len(result["indicators"]["quote"][0]["close"])
+    respx.get(prices.CHART_URL.format(symbol="AAPL")).mock(
+        return_value=httpx.Response(200, text=json.dumps(chart), headers={"Content-Type": "application/json"})
+    )
+    d = desk(settings, store, now=datetime(2026, 12, 11, 22, 0, tzinfo=timezone.utc))
+    d.house.add(
+        report(ref("20039001", filed="2026-12-11"), [row(ticker="AAPL")], filed_at="2026-12-11T16:00:00Z")
+    )
+    d.go()
+    (tx,) = d.rows("20039001")
+    assert tx["kill_reason"] == "ptr_fund_or_etf"

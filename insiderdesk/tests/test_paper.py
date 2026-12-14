@@ -876,6 +876,19 @@ def test_a_price_of_zero_or_less_is_never_a_mark(settings, store):
     assert (view["return_pct"], view["benchmark_last"], view["benchmark_return_pct"]) == (1.0, 606.0, 1.0)
 
 
+def test_an_spy_quote_of_zero_is_never_the_benchmark_mark(settings, store):
+    """The stock's own quote is fine and SPY's quote is 0: SPY's 0 must not stand as its mark (the test
+    above sets both quotes to 0, so it never reaches SPY's own check)."""
+    alert_for(store, insider_signal(), "2026-12-09T15:00:00Z")
+    series = {"ACME": [("2026-12-09", 100.0), ("2026-12-10", 101.0)],
+              "SPY": [("2026-12-09", 600.0), ("2026-12-10", 606.0)]}  # fmt: skip
+    history = fake_history(series, last={"ACME": 102.0, "SPY": 0.0})
+    run(ledger(settings, store, Clock("2026-12-10T22:00:00"), history=history).refresh())
+    view = paper.position_view(store.paper_positions()[0])
+    assert (view["status"], view["last_price"]) == (OPEN, 102.0)
+    assert view["benchmark_last"] is None and view["benchmark_return_pct"] is None
+
+
 def test_a_close_of_zero_or_less_is_left_out_of_the_series(settings, store):
     """OVM-07: an exit close of 0 closed a position at -100%, and an SPY close below zero became the
     benchmark's entry."""

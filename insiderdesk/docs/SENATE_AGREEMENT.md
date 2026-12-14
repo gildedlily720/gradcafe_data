@@ -91,13 +91,16 @@ Outside the card, insiderdesk checks what can change how the card itself is show
   line break inside `data:` does not hide one). The page of 2026-12-13 has none, and one could
   add text to the card, renumber it or hide part of it.
 - A browser must read the page as UTF-8, as insiderdesk does. The page may not start with a
-  UTF-16 byte order mark, every charset its `Content-Type` header names must be UTF-8 as a
-  browser reads the header, so must every encoding a `<meta>` names anywhere in the page, and a
-  UTF-8 byte order mark, the header or a `<meta>` in the first 1024 bytes must name it: a
-  browser guesses the encoding of a page that names none, and a page it shows in windows-1252
-  or another encoding shows other characters than the ones fingerprinted. On 2026-12-13 every
-  answer of the agreement page named UTF-8 in its header, and both pages captured name it in a
-  `<meta>` as well.
+  UTF-16 byte order mark, and its `Content-Type` header must say `text/html` with a charset of
+  UTF-8, read the way a browser reads a MIME type (a `charset=utf-8` inside a quoted value of
+  another parameter, a header with no charset, or no header at all does not count); every
+  charset the header names must be UTF-8, and so must every encoding a `<meta>` names anywhere
+  in the page. A browser takes the encoding from the header before any `<meta>`, so the places
+  where a browser's parser reads the markup otherwise than the encoding prescan insiderdesk
+  runs (a comment closed by `--!>`, a `<meta>` in a script or a title) cannot change it. A page
+  shown in windows-1252 or another encoding shows other characters than the ones fingerprinted.
+  On 2026-12-13 every answer of the agreement page named UTF-8 in its header, and both pages
+  captured name it in a `<meta>` as well.
 - insiderdesk reads the page with Python's `html.parser`, which reads some markup otherwise than
   a browser does. Where the two could disagree, the card read here and the card a browser shows
   could differ, so a page with such markup anywhere counts as a change: an attribute written

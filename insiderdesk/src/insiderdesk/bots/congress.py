@@ -2198,9 +2198,15 @@ class CongressRadar(Bot):
         day = parse_date(tx_date)
         if day is None:
             return None
-        quote, bars = await prices.history(
-            self.http, ticker, day - timedelta(days=PRICE_LOOKBACK_DAYS), to_eastern(self.ctx.now()).date()
-        )
+        try:
+            quote, bars = await prices.history(
+                self.http,
+                ticker,
+                day - timedelta(days=PRICE_LOOKBACK_DAYS),
+                to_eastern(self.ctx.now()).date(),
+            )
+        except prices.UnreadableSeries as exc:  # no close to read, but the meta still names the instrument
+            quote, bars = exc.quote, []
         bar = prices.close_on_or_before(bars, tx_date)
         return {
             "date": bar.day if bar else None,

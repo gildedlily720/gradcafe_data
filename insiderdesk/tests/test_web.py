@@ -345,10 +345,10 @@ def _open_connections(path) -> int:
     of the database file itself are no measure: SQLite keeps a closed connection's one open, for the
     next connection to reuse, while another holds a lock on the file (in WAL mode, always), so they
     follow the most threads that ever used the store at once (OVM-03)."""
-    count = 0
+    count, wal = 0, f"{os.path.realpath(path)}-wal"  # readlink gives the real path
     for fd in Path("/proc/self/fd").iterdir():
         try:
-            if os.readlink(fd) == f"{path}-wal":
+            if os.readlink(fd) == wal:
                 count += 1
         except OSError:
             continue
@@ -361,6 +361,7 @@ def test_requests_on_fresh_worker_threads_do_not_pile_up_open_files(client, sett
     do. The open files on the database must stay level: each left-behind connection holds some."""
     assert client.get("/api/overview?window=all").status_code == 200
     before = _open_connections(settings.db_path)
+    assert before >= 1, "no connection counted: is the database in WAL mode?"
     for _ in range(40):
         assert client.get("/api/overview").status_code == 200
         assert client.get("/api/state").status_code == 200
@@ -404,6 +405,7 @@ def test_bursts_after_the_idle_workers_retire_do_not_pile_up_open_files(settings
             burst()
             counts.append(settled())
     # Level, not growing: a connection left behind by each retired thread adds up burst after burst.
+    assert min(counts) >= 2, counts  # the anchor and this thread's connection: it measures something
     assert max(counts[-3:]) <= max(counts[:3]) + 1, counts
 
 
@@ -570,6 +572,55 @@ def test_a_request_that_saw_the_old_figures_as_the_pass_ended_starts_no_second_p
         pass
     assert sorted(source for source, _ in passes) == ["form4", "house_ptr", "senate_ptr"]
     assert figures["form4"]["lag_days"]["n"] == before["form4"]["lag_days"]["n"] + 1  # what the pass made
+
+
+def test_a_request_that_finds_a_pass_for_a_newer_filing_ended_starts_no_pass_of_its_own(
+    settings, store, monkeypatch
+):
+    """A request read the old figures and newest filing N1; before it tried the lock, filing N2 was
+    stored and another request ran a whole pass for N2. The first request then found the lock free
+    and figures that were not for N1, started a pass labelled N1 over the same filings, and the next
+    request, seeing N2 != N1, started a third."""
+    seed(settings, store)
+    cache = web.AllTimeStats(store)
+    cache.get()
+    store.save_filing(form4_filing(accession="0000999001-26-000131", owner_cik="0001700021"))
+    passes: list[str] = []
+    lag_stats = store.lag_stats
+
+    def counted(source, *args, **kwargs):
+        passes.append(source)
+        return lag_stats(source, *args, **kwargs)
+
+    monkeypatch.setattr(store, "lag_stats", counted)
+    newest_filing = cache._newest_filing
+    other_ran = threading.Event()
+
+    def newest_then_another_request_runs_a_pass() -> int:
+        newest = newest_filing()
+        if threading.current_thread().name == "first":
+            store.save_filing(form4_filing(accession="0000999001-26-000132", owner_cik="0001700022"))
+            other = threading.Thread(target=cache.get, name="other")
+            other.start()
+            other.join(10)
+            with cache._lock:  # the other request's pass ends
+                pass
+            other_ran.set()
+        return newest
+
+    monkeypatch.setattr(cache, "_newest_filing", newest_then_another_request_runs_a_pass)
+    first = threading.Thread(target=cache.get, name="first")
+    first.start()
+    first.join(10)
+    assert other_ran.is_set()
+    with cache._lock:  # a pass the first request started, if any, ends
+        pass
+    monkeypatch.setattr(cache, "_newest_filing", newest_filing)
+    cache.get()  # the next request
+    with cache._lock:
+        pass
+    assert sorted(passes) == ["form4", "house_ptr", "senate_ptr"], passes
+    assert cache._cached[0] == newest_filing()
 
 
 def test_a_failed_recomputation_keeps_the_figures_and_is_tried_again(settings, store, monkeypatch, caplog):

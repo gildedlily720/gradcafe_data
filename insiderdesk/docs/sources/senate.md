@@ -219,15 +219,21 @@ The left-hand column of the same page states the coverage of the site, also verb
   place, because a browser starts a new line there: a card written without white space between
   its paragraphs, lists and items reads as before (`_joined_words`);
 - a browser could read the page in another encoding than UTF-8, which it is read in here
-  (`_encoding_problem`): the page starts with a UTF-16 byte order mark; a charset in its
-  `Content-Type` header is not UTF-8 as a browser reads the header (`charset = utf-8` with
-  spaces counts, and so does a second charset that is not UTF-8, in the same header or in a
-  second one, which the HTTP client joins to the first with a comma); a `<meta>` anywhere in
-  the page names another encoding, as a browser's encoding prescan reads one (a `<meta>` a
-  browser meets late can still switch the encoding of a page whose header names none); or none
-  of a UTF-8 byte order mark, the header and a `<meta>` in the first 1024 bytes names an
-  encoding, so that a browser guesses one. A page shown in windows-1252 shows other characters
-  than the ones fingerprinted, starting with the section sign.
+  (`_encoding_problem`): the page starts with a UTF-16 byte order mark; its `Content-Type`
+  header does not say `text/html` with a charset of UTF-8 as a browser reads a MIME type
+  (`_mime_type` follows the MIME Sniffing standard: a header with no charset, no header at all,
+  `;charset=utf-8` with no type, `text/plain`, a `charset=utf-8` inside the quoted value of
+  another parameter and `charset*=` all fail); a charset in the header is not UTF-8 as written
+  (`charset = utf-8` with spaces counts, and so does a second charset that is not UTF-8, in the
+  same header or in a second one, which the HTTP client joins to the first with a comma); or a
+  `<meta>` anywhere in the page names another encoding, as a browser's encoding prescan reads
+  one. A browser takes the encoding from the header before any `<meta>`, so a header that
+  names UTF-8 settles it even where a browser's parser reads the markup otherwise than that
+  prescan (a comment closed by `--!>`, a `<meta>` inside a script or a title). A page read
+  without a header (`content_type=None`, as the tests read the fixtures) must name UTF-8
+  itself, in a UTF-8 byte order mark or a `<meta>` in its first 1024 bytes. A page shown in
+  windows-1252 shows other characters than the ones fingerprinted, starting with the section
+  sign.
 
 The fingerprint (section 2.2) covers the nine strings but neither the heading nor the nesting,
 so both are checked here. Words the fingerprint would not cover must never be accepted unseen,

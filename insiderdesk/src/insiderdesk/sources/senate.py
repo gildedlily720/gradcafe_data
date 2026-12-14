@@ -254,9 +254,16 @@ class SenateNotFound(SenateError):
 
 
 # --- small text helpers -----------------------------------------------------------------------------
+# A NUL or a lone surrogate: a browser and BeautifulSoup 4.13 and later read U+FFFD for a reference to one,
+# where BeautifulSoup 4.12 hands it on as it is.
+_NO_CHARACTER = re.compile(r"[\x00\ud800-\udfff]")
+
+
 def _squash(text: str | None) -> str:
-    """Collapse every run of whitespace (no-break spaces included) to one space and trim."""
-    return " ".join((text or "").split())
+    """Collapse every run of whitespace (no-break spaces included) to one space and trim. A NUL or a lone
+    surrogate reads as U+FFFD, so the text shown is the text fingerprinted, whatever the BeautifulSoup
+    version, and it can always be printed."""
+    return " ".join(_NO_CHARACTER.sub("\ufffd", text or "").split())
 
 
 def _decode(html: str | bytes) -> str:
@@ -321,11 +328,18 @@ def _is_text(node: Any) -> bool:
 
 
 def _elements(tag: Tag, depth: int = 1) -> Iterator[tuple[int, Tag]]:
-    """Every element inside ``tag`` in page order, with its depth below ``tag``."""
-    for child in tag.children:
-        if isinstance(child, Tag):
-            yield depth, child
-            yield from _elements(child, depth + 1)
+    """Every element inside ``tag`` in page order, with its depth below ``tag``. The walk keeps its own
+    stack, so markup nested deeper than Python's recursion limit is read like any other markup."""
+    stack = [(depth, iter(tag.children))]
+    while stack:
+        level, children = stack[-1]
+        for child in children:
+            if isinstance(child, Tag):
+                yield level, child
+                stack.append((level + 1, iter(child.children)))
+                break
+        else:
+            stack.pop()
 
 
 def _attributes(tag: Tag) -> dict[str, str]:
@@ -829,9 +843,6 @@ class Agreement:
 
 # NUL and lone surrogates name no character. A browser reads the references to them as U+FFFD (a NUL written
 # as itself it drops), and so does BeautifulSoup from 4.13 on; 4.12 hands them on.
-_NO_CHARACTER = re.compile(r"[\x00\ud800-\udfff]")
-
-
 def agreement_fingerprint(lead: str, citation: str, items: list[dict[str, Any]], checkbox_label: str) -> str:
     """SHA-256 of the canonical agreement text.
 
@@ -861,6 +872,80 @@ _HEADER_UTF8 = re.compile(
 _PRESCAN = re.compile(r"<!--|<meta[\t\n\f\r /]|</?[a-z]|<[!/?]", re.A | re.I)
 _SPACES = "\t\n\f\r "
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+_HTTP_SPACES = "\t\n\r "
+_TOKEN = frozenset("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+
+
+def _quoted_string(text: str, at: int) -> tuple[str, int]:
+    """The value of the quoted string that starts at ``at`` (a '"') and where it ends, as a browser
+    reads one in a MIME type (Fetch standard, "collect an HTTP quoted string")."""
+    value = []
+    at += 1
+    while at < len(text):
+        char, at = text[at], at + 1
+        if char == '"':
+            break
+        if char == "\\":
+            if at >= len(text):
+                value.append(char)
+                break
+            char, at = text[at], at + 1
+        value.append(char)
+    return "".join(value), at
+
+
+def _mime_type(header: str) -> tuple[str, dict[str, str]] | None:
+    """``header`` read as a browser reads a MIME type (MIME Sniffing standard, "parse a MIME type"): its
+    essence and its parameters, names in lower case, or None when a browser takes it for no MIME type."""
+    text = header.strip(_HTTP_SPACES)
+    slash = text.find("/")
+    end = text.find(";", slash + 1) if slash >= 0 else -1
+    end = len(text) if end < 0 else end
+    kind, subtype = text[: max(slash, 0)], text[slash + 1 : end].rstrip(_HTTP_SPACES)
+    if slash < 0 or not kind or not subtype or not set(kind + subtype) <= _TOKEN:
+        return None
+    parameters: dict[str, str] = {}
+    at = end
+    while at < len(text):
+        at += 1  # past the ";"
+        while at < len(text) and text[at] in _HTTP_SPACES:
+            at += 1
+        start = at
+        while at < len(text) and text[at] not in ";=":
+            at += 1
+        name = text[start:at].translate(_ASCII_LOWER)
+        if at < len(text) and text[at] == ";":
+            continue
+        at += 1  # past the "="
+        if at >= len(text):
+            break
+        if text[at] == '"':
+            value, at = _quoted_string(text, at)
+            while at < len(text) and text[at] != ";":
+                at += 1
+        else:
+            start = at
+            while at < len(text) and text[at] != ";":
+                at += 1
+            value = text[start:at].rstrip(_HTTP_SPACES)
+            if not value:
+                continue
+        readable = all(char == "\t" or " " <= char <= "~" or "\x80" <= char <= "\xff" for char in value)
+        if name and set(name) <= _TOKEN and readable and name not in parameters:
+            parameters[name] = value  # the first one counts
+    return f"{kind}/{subtype}".translate(_ASCII_LOWER), parameters
+
+
+def _header_names_utf8(header: str) -> bool:
+    """Whether a browser reads ``header``, a Content-Type, as text/html in UTF-8: a MIME type of that
+    essence whose charset is a label of UTF-8 (:func:`_mime_type`). Every "charset" in the header must
+    also be written as one, which is stricter than a browser: it takes the first charset parameter, and
+    none from inside a quoted value."""
+    mime = _mime_type(header)
+    charset = mime[1].get("charset", "") if mime is not None and mime[0] == "text/html" else ""
+    if charset.strip(_SPACES).translate(_ASCII_LOWER) not in _UTF8_LABELS:
+        return False
+    return len(re.findall("charset", header, re.A | re.I)) == len(_HEADER_UTF8.findall(header))
 
 
 def _attribute(text: str, at: int) -> tuple[str, str, int] | None:
@@ -959,21 +1044,27 @@ def _encoding_problem(html: str | bytes, content_type: str | None) -> str | None
     """Why a browser could read the agreement page in another encoding than UTF-8, described, or None.
 
     Pages are read as UTF-8 here (:func:`_decode`). A browser takes the encoding from a byte order mark,
-    else from the charset in the Content-Type header, else from a <meta> in the first 1024 bytes, and
-    guesses one when none of them names it. So the page may start with no byte order mark but UTF-8's,
-    every charset the header names must be UTF-8, written as a browser reads a charset, every encoding a
-    <meta> names anywhere in the page must be UTF-8 (a browser can switch to one it meets late), and one
-    of the three must name UTF-8. Every captured answer names it in the header and in a <meta> alike.
+    else from the charset in the Content-Type header, else from a <meta> it finds in the page, and
+    guesses one when none of them names it. So the page may start with no byte order mark but UTF-8's.
+    A page that came with a header (``content_type`` is not None, as for every live answer; a missing
+    header is "") must say text/html with a charset of UTF-8 there, as a browser reads a MIME type
+    (:func:`_header_names_utf8`): a browser then keeps UTF-8 whatever <meta> the page holds, so the
+    places where the prescan read here and a browser's own reading of the markup differ (a comment
+    closed by "--!>", a <meta> in a script or a title) cannot matter. Every encoding a <meta> names
+    anywhere in the page must be UTF-8 all the same (a browser can switch to one it meets late when no
+    header names one), and a page read without a header, as a saved page is, must name UTF-8 itself, in
+    a byte order mark or a <meta> in its first 1024 bytes. Every captured answer names UTF-8 in the
+    header and in a <meta> alike.
     """
     data = bytes(html) if isinstance(html, bytes | bytearray) else html.encode("utf-8", "surrogatepass")
     if data.startswith((b"\xfe\xff", b"\xff\xfe")):
         return "it starts with a UTF-16 byte order mark"
-    header = content_type or ""
-    if len(re.findall("charset", header, re.A | re.I)) != len(_HEADER_UTF8.findall(header)):
+    if content_type is not None and not _header_names_utf8(content_type):
         return (
-            f"its Content-Type header reads {header[:120]!r}, not a charset of UTF-8 as a browser reads one"
+            f"its Content-Type header reads {content_type[:120]!r}, not text/html with a charset of UTF-8 "
+            "as a browser reads one"
         )
-    named = data.startswith(b"\xef\xbb\xbf") or _HEADER_UTF8.search(header) is not None
+    named = content_type is not None or data.startswith(b"\xef\xbb\xbf")
     text = data.decode("latin-1")
     for label, start, end in _meta_labels(text):
         if label not in _UTF8_LABELS:
@@ -1011,7 +1102,8 @@ def parse_agreement(html: str | bytes, *, content_type: str | None = None) -> Ag
     nothing that ``html.parser`` reads otherwise than a browser (:class:`_PageReader`). Two words a
     browser shows run together are refused as well (:func:`_joined_words`), and so is a page a browser
     could read in another encoding than UTF-8, judged from the page and ``content_type``, the
-    Content-Type header it came with (:func:`_encoding_problem`). A text change that keeps this layout
+    Content-Type header it came with ("" when it came with none; None for a page read from a file),
+    which must name UTF-8 (:func:`_encoding_problem`). A text change that keeps this layout
     parses, with another fingerprint. What the page's scripts and the style sheet files it links to do
     in a browser, and what the page shows outside the card, cannot be seen here
     (``docs/SENATE_AGREEMENT.md``).
@@ -1794,7 +1886,7 @@ class SenateEFD:
         if verdict != AGREEMENT_REQUIRED or resp.status != 200:
             raise SenateError(f"the eFD home page did not show the agreement (HTTP {resp.status})")
         try:
-            agreement = parse_agreement(resp.content, content_type=resp.headers.get("Content-Type"))
+            agreement = parse_agreement(resp.content, content_type=resp.headers.get("Content-Type") or "")
         except AgreementChanged:
             self._flag_changed(None)
             raise
