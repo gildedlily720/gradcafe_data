@@ -46,6 +46,11 @@ filing watcher can produce, and nothing here pretends otherwise:
   fill by those 50, exactly one outcome was bought by three of them, and all three were such
   accounts. WHALE TRACKER therefore tracks the most profitable wallets that are *active* and *not*
   market makers, and counts *net* buying. Expect real clusters to be rare.
+- **From the United States, a whale alert is not a trade you can copy where the whales trade.**
+  Polymarket's documentation, as read on 2026-12-14, lists the United States as close-only on
+  polymarket.com: a US user can close positions there but not open new ones. Polymarket US is a
+  separate, CFTC-regulated exchange, with its own sign-up checks and fees; the wallets WHALE TRACKER
+  follows trade on polymarket.com.
 - **A score is not a prediction.** The 0-100 rubric is a transparent way to rank evidence. Its
   weights are a judgement, not a backtest. See [docs/SCORING.md](docs/SCORING.md).
 - **The paper ledger is how you find out.** It records a hypothetical fixed stake on every
