@@ -45,6 +45,11 @@ jobs:
         run: |
           ruff check .
           ruff format --check .
+      - name: html.parser has the fixes of 2025
+        # Without them the Senate tests are skipped (tests/conftest.py), so the run below could pass
+        # without reading a single Senate page: fail here instead, with the reason.
+        run: |
+          python -c "from insiderdesk.sources.senate import html_parser_problem as p; raise SystemExit(p())"
       - name: Tests (offline)
         run: pytest -m "not live"
       - name: Packaging smoke test

@@ -552,6 +552,45 @@ def test_a_page_cut_off_anywhere_is_never_read_as_a_shorter_report():
     assert not isinstance(caught.value, AgreementChanged)
 
 
+@pytest.mark.parametrize(
+    ("written", "named"),
+    [
+        ("&#1a;", "&#1a;"),
+        ("&#9e5;", "&#9e5;"),
+        ("&#0F ", "&#0F"),
+        ("&#x;&#x;", "&#x;"),
+        ("&#;", "&#;"),
+        ("&#a;", "&#a;"),
+    ],
+)
+def test_a_reference_html_parser_can_take_for_the_rest_of_the_page_makes_the_page_unreadable(written, named):
+    """Made up: the 33-row report with an odd reference in its first row. html.parser of Python 3.13
+    reads '&#', digits and a letter a to f as a reference cut off by the end of the page and hands the
+    whole rest of the page on as that reference: the report would read 0 rows. Releases without that
+    rule (3.10) do the same with a '&#' they cannot read and no ';' after it, and with every such '&#'
+    after the first. So a page with any '&#' html.parser cannot read as a reference is not read at all,
+    and the error names it, the way a page cut off is refused instead of read as a shorter report."""
+    name = "ptr_longest_33_rows.html"
+    assert len(report(name).rows) == 33
+    page = edited(name, r"(<td>\s*)(MH Built to Last LLC)", rf"\1Fund {written} \2")
+    line = page[: page.index(written)].count("\n") + 1
+    with pytest.raises(SenateError, match=rf"line {line} has {re.escape(repr(named))}"):
+        report(name, page)
+    home = edited("home_agreement.html", r"It shall be unlawful", f"It shall {written} be unlawful")
+    with pytest.raises(SenateError, match="nothing was parsed") as caught:
+        parse_agreement(home)
+    assert not isinstance(caught.value, AgreementChanged)
+
+
+def test_references_html_parser_reads_as_a_browser_does_still_parse():
+    """'&#35;' and '&#x27;' are in the captured report pages; a reference without its ';' or with a letter
+    after its hex digits is still one reference to html.parser and to a browser."""
+    name = "ptr_longest_33_rows.html"
+    for written in ("&#35;", "&#x27;", "&#X41;", "&#65 x", "&#x41g", "&#38;#1a;"):
+        page = edited(name, r"(<td>\s*)(MH Built to Last LLC)", rf"\1Fund {written} \2")
+        assert len(report(name, page).rows) == 33, written
+
+
 # --- the agreement page -----------------------------------------------------------------------------
 @pytest.mark.parametrize("name", HOME_FIXTURES)
 def test_parse_agreement_reads_both_committed_home_pages(name: str):
@@ -616,29 +655,24 @@ def test_the_fingerprint_ignores_whitespace_and_nothing_else():
     ("written", "char"),
     [
         ("\u1680", "\u1680"),  # Ogham space mark: a stroke in most fonts
-        ("\u3000", "\u3000"),  # ideographic space
-        ("\u2028", "\u2028"),  # line separator
         ("\x0b", "\x0b"),
-        ("\x0c", "\x0c"),  # form feed: white space in markup, a glyph of its own in text
+        ("\x0c", "\x0c"),  # form feed: white space in markup, a box of its own in text
         ("\x1c", "\x1c"),
         ("\x1f", "\x1f"),
         ("\x85", "\x85"),
         ("&#x1680;", "\u1680"),
         ("&#X1680;", "\u1680"),
         ("&#5760;", "\u1680"),
+        ("&#11;", "\x0b"),
         ("&#12;", "\x0c"),
         ("&#x1f;", "\x1f"),
-        ("&emsp;", "\u2003"),
-        ("&ThinSpace;", "\u2009"),
     ],
 )
-def test_a_character_the_fingerprint_takes_for_a_space_and_a_browser_does_not_is_a_change_of_layout(
-    written, char, monkeypatch
-):
+def test_a_space_to_python_that_a_browser_draws_as_a_mark_is_a_change_of_layout(written, char, monkeypatch):
     """Made up: the space in "shall be" written as a character Python counts as white space. The
     fingerprint folds it into one space, so without the check the page would pass as the accepted
-    agreement, while a browser keeps the character: it draws U+1680 as a stroke and control characters
-    as glyphs of their own."""
+    agreement, while a browser draws a visible mark there: U+1680 as a stroke, the control characters
+    as boxes."""
     page = edited("home_agreement.html", r"It shall be unlawful", f"It shall{written}be unlawful")
     with pytest.raises(AgreementChanged, match="layout") as caught:
         parse_agreement(page)
@@ -667,13 +701,49 @@ def test_a_character_the_fingerprint_takes_for_a_space_and_a_browser_does_not_is
         "&#13;",
         "&Tab;",
         "&NewLine;",
+        "\u2000",
+        "\u2003",
+        "\u200a",
+        "\u2028",
+        "\u2029",
+        "\u202f",
+        "\u205f",
+        "\u3000",
+        "&emsp;",
+        "&ThinSpace;",
+        "&#x2009;",
+        "&#8232;",
+        "&#x3000;",
     ],
 )
 def test_spaces_a_browser_shows_as_spaces_keep_the_accepted_fingerprint(written):
-    """Space, tab, line feed and carriage return a browser folds as the fingerprint does; a no-break
-    space it draws as a space. Written as such or as a reference, they change nothing."""
+    """Space, tab, line feed and carriage return a browser folds as the fingerprint does; the no-break
+    space, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F and U+3000 it draws as blank space, wider or
+    narrower, where the fingerprint reads one space. Written as such or as a reference, they change
+    nothing."""
     page = edited("home_agreement.html", r"It shall be unlawful", f"It shall{written}be unlawful")
     assert parse_agreement(page).sha256 == ACCEPTED_SHA256
+
+
+def test_the_characters_refused_as_marks_are_exactly_the_spaces_a_browser_does_not_draw_blank():
+    """Python takes 29 characters for white space (str.split and the fingerprint fold them all). Headless
+    Chromium draws U+000B, U+000C, U+001C to U+001F and U+0085 as boxes and U+1680 as a glyph: those are
+    refused in the card. It folds or draws as blank space all the others."""
+    spaces = {chr(code) for code in range(0x110000) if chr(code).isspace()}
+    refused = {char for char in spaces if senate._odd_space(char)}
+    assert len(spaces) == 29
+    assert refused == {"\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x1f", "\x85", "\u1680"}
+    blank = {" ", "\t", "\n", "\r", "\xa0", *map(chr, range(0x2000, 0x200B)), "\u2028", "\u2029", "\u202f"}
+    assert spaces - refused == blank | {"\u205f", "\u3000"}
+    assert senate._odd_space("x") is False and senate._odd_space("\u200b") is False  # no space to Python
+
+
+def test_the_refusal_of_a_mark_names_the_line_the_character_is_on():
+    """Made up: U+1680 on the fourth line of the text of item 2, a text that starts after its <li> on line
+    237 of the page."""
+    page = edited("home_agreement.html", r"Such remedy shall be", "Such remedy shall\u1680be")
+    with pytest.raises(AgreementChanged, match=r"line 240 has U\+1680 in the agreement card"):
+        parse_agreement(page)
 
 
 @pytest.mark.parametrize("written", ["&#x110000;", "&#xD800;", "&#0;", "&#" + "1" * 30 + ";"])
@@ -684,12 +754,73 @@ def test_a_numeric_reference_that_names_no_character_changes_the_fingerprint(wri
     assert parse_agreement(page).sha256 != ACCEPTED_SHA256
 
 
-def test_a_page_beautifulsoup_cannot_parse_raises_a_senate_error():
-    """Made up: a decimal reference of 5000 digits, which BeautifulSoup reads with int(). The ValueError
-    it raises comes out as a SenateError, as every other page the source cannot read does."""
+@pytest.mark.parametrize("written", ["&#133;", "&#x85;", "&#X85;"])
+def test_a_reference_to_u_0085_reads_through_windows_1252_and_changes_the_fingerprint(written):
+    """Made up: the space in "shall be" written as &#133;. U+0085 is white space to Python, but
+    BeautifulSoup and a browser read the numbers 128 to 159 through windows-1252: an ellipsis, which is
+    no space. The page parses, with another fingerprint."""
+    page = edited("home_agreement.html", r"It shall be unlawful", f"It shall{written}be unlawful")
+    agreement = parse_agreement(page)
+    assert agreement.sha256 != ACCEPTED_SHA256
+    assert agreement.items[0]["text"].startswith("It shall\u2026be unlawful")
+
+
+@pytest.mark.parametrize("char", ["\x0c", "\u1680"])
+def test_a_mark_outside_the_card_keeps_the_accepted_fingerprint(char):
+    """Made up: form feed or U+1680 right before the card and right after its end tag. The fingerprint
+    covers the card only, and what the page shows around it is not checked (docs/SENATE_AGREEMENT.md)."""
+    for pattern, replacement in (
+        (r'(<div class="card-body">)', rf"{char}\1"),
+        (r"(</form>\s*</div>)", rf"\1{char}"),
+    ):
+        assert parse_agreement(edited("home_agreement.html", pattern, replacement)).sha256 == ACCEPTED_SHA256
+
+
+def test_a_reference_reads_as_beautifulsoup_and_a_browser_read_it():
+    """0, a surrogate and a number above U+10FFFF name no character: U+FFFD. 128 to 159 go through
+    windows-1252, except the five numbers windows-1252 leaves undefined."""
+    for name in ("0", "x0", "55296", "xD800", "xdfff", "X110000", "1114112", "1" * 30):
+        assert senate._charref_char(name) == "\ufffd", name
+    assert [senate._charref_char(name) for name in ("133", "x85", "x81", "160", "x1680")] == [
+        "\u2026",
+        "\u2026",
+        "\x81",
+        "\xa0",
+        "\u1680",
+    ]
+
+
+@pytest.mark.parametrize("written", ["\x00", "\ud800", "\udfff", "&#0;", "&#xD800;"])
+def test_nul_and_lone_surrogates_are_fingerprinted_as_u_fffd(written):
+    """Made up: a NUL or a lone surrogate in the card, or a reference to one. BeautifulSoup 4.12 hands
+    them on as they are, where 4.15 and a browser read U+FFFD: the fingerprint reads U+FFFD, so it is the
+    same on every version, and a lone surrogate cannot stop it with an encoding error."""
+    page = edited("home_agreement.html", r"It shall be unlawful", f"It shall{written}be unlawful")
+    replaced = edited("home_agreement.html", r"It shall be unlawful", "It shall\ufffdbe unlawful")
+    assert parse_agreement(page).sha256 == parse_agreement(replaced).sha256 != ACCEPTED_SHA256
+    if not written.startswith("&"):
+        items = [{"text": "item", "subitems": [f"sub{written}"]}]
+        want = senate.agreement_fingerprint("lead", "", [{"text": "item", "subitems": ["sub\ufffd"]}], "box")
+        assert senate.agreement_fingerprint("lead", "", items, "box") == want
+
+
+@pytest.mark.any_html_parser
+def test_a_page_beautifulsoup_cannot_parse_raises_a_senate_error(monkeypatch):
+    """Made up: a decimal reference of 5000 digits, which BeautifulSoup reads with int(), which raises
+    ValueError; and a marked section of an unknown kind, on which html.parser of releases without the 2025
+    fixes gives up with an AssertionError that BeautifulSoup passes on as ParserRejectedMarkup (simulated
+    on a parser with the fixes). Either comes out as a SenateError, as every other page the source cannot
+    read does, also on a Python whose html.parser lacks the fixes."""
     page = edited("home_agreement.html", r"It shall be unlawful", "It shall&#" + "9" * 5000 + ";be unlawful")
     with pytest.raises(SenateError, match="could not be parsed"):
         parse_agreement(page)
+    _parser_before_2025(monkeypatch, "marked sections")
+    for name in ("home_agreement.html", "ptr_exchange_row.html", "paper_scanned_4_pages.html"):
+        page = edited(name, r"</head>", "<![x[ ]]></head>")
+        read = parse_agreement if name.startswith("home") else lambda page, name=name: report(name, page)
+        with pytest.raises(SenateError, match=r"could not be parsed \(ParserRejectedMarkup\)") as caught:
+            read(page)
+        assert not isinstance(caught.value, AgreementChanged)
 
 
 @pytest.mark.parametrize(
@@ -1036,6 +1167,7 @@ def test_a_tag_with_thousands_of_attributes_is_checked_in_linear_time():
     assert time.perf_counter() - started < 4
 
 
+@pytest.mark.any_html_parser
 def test_markup_an_older_html_parser_reads_otherwise_is_a_change_of_layout_too(monkeypatch):
     """Made up, and read the way html.parser of Python releases without the 2025 fixes reads pages:
     <title> and <noembed> as markup, and only "-->" ending a comment. Such a parser reads no agreement
@@ -1110,6 +1242,13 @@ def _parser_before_2025(monkeypatch, what: str) -> None:
         monkeypatch.setattr(parser, "RCDATA_CONTENT_ELEMENTS", (), raising=False)
     elif what == "xmp":
         monkeypatch.setattr(parser, "CDATA_CONTENT_ELEMENTS", ("script", "style"))
+    elif what == "marked sections":  # read by _markupbase, which gives up on a kind it does not know
+        declaration = parser.parse_html_declaration
+
+        def marked_section_first(self, i):
+            return self.parse_marked_section(i) if self.rawdata.startswith("<![", i) else declaration(self, i)
+
+        monkeypatch.setattr(parser, "parse_html_declaration", marked_section_first)
     else:
         assert what == "plaintext"
         set_cdata_mode = parser.set_cdata_mode
@@ -1169,6 +1308,130 @@ def test_scripts_and_style_sheet_files_outside_the_card_are_not_a_change():
     assert parse_agreement(page).sha256 == ACCEPTED_SHA256
 
 
+def test_every_captured_home_page_answer_names_utf_8_and_reads_as_the_accepted_text():
+    """What the site declared on 2026-12-13: every answer of the home page says 'Content-Type: text/html;
+    charset=utf-8', and both pages name utf-8 in a <meta charset> in their first 1024 bytes."""
+    exchanges = json.loads(raw("exchanges.json"))["exchanges"]
+    declared = [
+        exchange["response"]["headers"]["Content-Type"]
+        for exchange in exchanges
+        if exchange["request"]["url"] == senate.HOME_URL and exchange["request"]["method"] == "GET"
+    ]
+    assert declared == ["text/html; charset=utf-8"] * 3
+    for name in HOME_FIXTURES:
+        assert raw(name).index(b'<meta charset="utf-8">') < 1024
+        assert parse_agreement(raw(name), content_type=declared[0]).sha256 == ACCEPTED_SHA256
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [None, "text/html", "text/html; charset=UTF-8", 'text/html;charset="utf-8"', "text/html; charset=utf8"],
+)
+def test_a_home_page_a_browser_reads_as_utf_8_keeps_the_accepted_fingerprint(content_type):
+    """Pages are read as UTF-8 here. A browser takes the encoding from a byte order mark, else from the
+    charset of the Content-Type header, else from a <meta> in the first 1024 bytes: all name UTF-8."""
+    page = raw("home_agreement.html")
+    for variant in (
+        page,
+        b"\xef\xbb\xbf" + page,
+        edited("home_agreement.html", r'<meta charset="UTF-8">', ""),
+    ):
+        assert parse_agreement(variant, content_type=content_type).sha256 == ACCEPTED_SHA256
+
+
+@pytest.mark.parametrize(
+    ("content_type", "pattern", "replacement", "named"),
+    [
+        ("text/html; charset=windows-1252", None, None, "windows-1252"),
+        ("text/html; charset=ISO-8859-1", None, None, "ISO-8859-1"),
+        ("text/html; charset=utf-8; charset=windows-1252", None, None, "windows-1252"),
+        # two Content-Type headers, which the HTTP client joins with a comma
+        ("text/html; charset=utf-8, text/html; charset=windows-1252", None, None, "windows-1252"),
+        ("text/html; charset = utf-8", None, None, "charset = utf-8"),  # a browser takes no charset from it
+        (None, r'<meta charset="utf-8">', '<meta charset="windows-1252">', "windows-1252"),
+        (None, r'<meta charset="UTF-8">', '<meta charset="iso-8859-1">', "iso-8859-1"),  # the second one
+        (
+            None,
+            r'<meta charset="utf-8">',
+            '<meta http-equiv="Content-Type" content="text/html; charset=koi8-r">',
+            "koi8-r",
+        ),
+        # no label: a browser skips this <meta> and reads the next one, but it is refused all the same
+        (None, r'<meta charset="utf-8">', '<meta charset="utf-8/">', "utf-8/"),
+        ("text/html; charset=utf-8", r"</head>", '<meta charset="shift_jis"></head>', "shift_jis"),
+        ("text/html", r"</head>", "<script>var a = '<meta charset=gbk>';</script></head>", "gbk"),
+    ],
+)
+def test_a_home_page_a_browser_can_read_in_another_encoding_is_a_change_of_layout(
+    content_type, pattern, replacement, named, monkeypatch
+):
+    """Made up: a header or a <meta> that names another encoding than UTF-8, or names one in a form a
+    browser does not read as UTF-8. A browser would show the page's bytes through that encoding, so what
+    it shows can differ from the text read here: nothing is accepted. A <meta> counts wherever it is:
+    behind a header that names UTF-8 already, or in a script, where only the encoding prescan of a
+    browser reads it. Refusing more than a browser reads is the safe side."""
+    page = raw("home_agreement.html")
+    if pattern is not None:
+        page = edited("home_agreement.html", pattern, replacement).encode("utf-8")
+    with pytest.raises(AgreementChanged, match="layout") as caught:
+        parse_agreement(page, content_type=content_type)
+    assert named in str(caught.value) and caught.value.page_text
+    monkeypatch.setattr(senate, "_encoding_problem", lambda html, content_type: None)
+    assert parse_agreement(page, content_type=content_type).sha256 == ACCEPTED_SHA256
+
+
+def test_a_home_page_that_names_no_encoding_or_starts_with_a_utf_16_mark_is_a_change_of_layout():
+    """Made up: both <meta charset> taken out, no charset in the header: a browser guesses the encoding,
+    often windows-1252. And a UTF-16 byte order mark, which a browser obeys before any header."""
+    page = raw("home_agreement.html").decode("utf-8")
+    unnamed = re.sub(r'<meta charset="utf-8">', "", page, flags=re.I).encode("utf-8")
+    for content_type in (None, "text/html"):
+        with pytest.raises(AgreementChanged, match="names no encoding where a browser looks for one"):
+            parse_agreement(unnamed, content_type=content_type)
+    assert parse_agreement(unnamed, content_type="text/html; charset=utf-8").sha256 == ACCEPTED_SHA256
+    late = re.sub(
+        r"</head>", '<meta charset="utf-8"></head>', page.replace("<head>", "<head>" + " " * 1100), count=1
+    )
+    with pytest.raises(AgreementChanged, match="names no encoding"):  # only past the first 1024 bytes
+        parse_agreement(re.sub(r'<meta charset="utf-8">', "", late, count=2, flags=re.I).encode("utf-8"))
+    for mark in (b"\xff\xfe", b"\xfe\xff"):
+        with pytest.raises(AgreementChanged, match="UTF-16 byte order mark"):
+            parse_agreement(mark + raw("home_agreement.html"), content_type="text/html; charset=utf-8")
+
+
+@pytest.mark.parametrize(
+    ("pattern", "replacement", "shown"),
+    [
+        (r"search reports\.</em>", "search</em>reports.", "searchreports."),
+        (r"<em>You must", "You<em>must", "Youmust"),
+        (r"(<i [^>]*>)(</i>)Get Access", r"\1Get\2Access", "GetAccess"),
+        (r"(<label>\s*)(<input [^>]*/>) I understand", r"\1I\2understand", "Iunderstand"),
+    ],
+)
+def test_two_words_a_browser_shows_together_are_a_change_of_layout(pattern, replacement, shown, monkeypatch):
+    """Made up: words moved across the start or end of an inline element (the <em> of the lead, the icon
+    of the heading, the checkbox), so that no space is left between them. The fingerprint reads the text
+    on either side apart and keeps the words apart; a browser shows them together, as "searchreports."
+    or with the checkbox between "I" and "understand"."""
+    page = edited("home_agreement.html", pattern, replacement)
+    with pytest.raises(AgreementChanged, match="layout") as caught:
+        parse_agreement(page)
+    assert f"a browser shows {shown!r}" in str(caught.value) and caught.value.page_text
+    monkeypatch.setattr(senate, "_joined_words", lambda card: None)
+    assert parse_agreement(page).sha256 == ACCEPTED_SHA256  # what the fingerprint alone cannot tell apart
+
+
+def test_a_card_without_white_space_between_its_tags_keeps_the_accepted_fingerprint():
+    """Made up: the card written without white space around its tags. A browser starts each paragraph,
+    list and item on a line of its own and keeps the checkbox before the label's text, as the fingerprint
+    reads them: minified markup alone is no change."""
+    page = raw("home_agreement.html").decode("utf-8")
+    start, end = page.index('<div class="card-body">'), page.index("</form>") + len("</form>")
+    minified = page[:start] + re.sub(r"\s*(<[^>]*>)\s*", r"\1", page[start:end]) + page[end:]
+    assert "report:<ol><li>for any unlawful purpose;</li><li>" in minified and "/>I understand" in minified
+    assert parse_agreement(minified).sha256 == ACCEPTED_SHA256
+
+
 def test_no_fixture_keeps_a_form_token_value():
     token = re.compile(rb'name="csrfmiddlewaretoken" value="([^"]*)"')
     found = [value for path in SENATE.glob("*.html") for value in token.findall(path.read_bytes())]
@@ -1177,6 +1440,8 @@ def test_no_fixture_keeps_a_form_token_value():
 
 # --- telling the site's answers apart ---------------------------------------------------------------
 HTML = {"Content-Type": "text/html; charset=utf-8"}
+# made up: a title html.unescape cannot read, a decimal reference of 5000 digits (int() refuses them)
+UNREADABLE_TITLE = b"<html><head><title>eFD: Home&#" + b"9" * 5000 + b";</title></head><body></body></html>"
 
 
 @pytest.mark.parametrize(
@@ -1215,6 +1480,7 @@ HTML = {"Content-Type": "text/html; charset=utf-8"}
         *((status, HTML, b"", "refused") for status in (400, 401, 405, 408, 410, 451)),
         (200, HTML, b"<html><head><title>Just a moment...</title></head><body></body></html>", "refused"),
         (200, HTML, b"", "refused"),
+        (200, HTML, UNREADABLE_TITLE, "refused"),  # a page that cannot be read
         (503, HTML, b"Service Unavailable", "refused"),
     ],
 )
@@ -1581,6 +1847,28 @@ def test_a_card_a_browser_shows_inside_another_element_is_not_accepted(
     assert store.kv_get(senate.KV_ACCEPTED) is None and store.kv_get(senate.KV_SESSION) is None
 
 
+def test_a_home_page_served_in_another_encoding_is_read_but_never_submitted(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    """Made up: the home page as captured, answered with 'charset=windows-1252'. A browser shows its
+    bytes through windows-1252, so nothing is accepted and the feed is off until the operator has read
+    the page again."""
+    headers = {"Content-Type": "text/html; charset=windows-1252", "X-Request-ID": REQUEST_ID}
+    site.canned["GET /search/home/"] = lambda: httpx.Response(200, headers=headers, content=site.home_page)
+
+    async def scenario(client: SenateEFD, http: Http):
+        with pytest.raises(AgreementChanged, match="windows-1252"):
+            await client.discover(SINCE)
+        return client.enabled()
+
+    on, why = drive(opted_in, store, scenario)
+    assert site.log == ["GET /search/home/"]  # read, not submitted
+    assert on is False and "`insiderdesk senate-agreement`" in why
+    assert store.kv_get(senate.KV_CHANGED)["sha256"] is None
+    assert store.kv_get(senate.KV_ACCEPTED) is None and store.kv_get(senate.KV_SESSION) is None
+
+
+@pytest.mark.any_html_parser
 def test_an_html_parser_without_the_2025_fixes_keeps_the_feed_off_and_sends_nothing(
     site: FakeSite, opted_in: Settings, store: Store, monkeypatch
 ):
@@ -2092,6 +2380,29 @@ def test_a_refusal_before_any_session_exists_accepts_nothing(
 
     drive(opted_in, store, scenario)
     assert site.log == ["GET /search/home/"]
+    assert store.kv_get(senate.KV_ACCEPTED) is None and store.kv_get(senate.KV_SESSION) is None
+
+
+def test_a_home_page_whose_title_cannot_be_read_is_a_refusal_and_nothing_is_submitted(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    """Made up: a 200 answer whose title html.unescape cannot read. A page that cannot be read is
+    refused, by the read-only check behind `insiderdesk senate-agreement` and by doctor's probe alike: a
+    SenateError, not a ValueError, and the agreement form is never sent."""
+    site.canned["GET /search/home/"] = lambda: answer(200, UNREADABLE_TITLE)
+
+    async def scenario(client: SenateEFD, http: Http):
+        errors = []
+        for call in (client.agreement, client.probe, client.accept_agreement):
+            with pytest.raises(SenateError) as caught:
+                await call()
+            errors.append(caught.value)
+        return errors
+
+    errors = drive(opted_in, store, scenario)
+    assert [type(error) for error in errors] == [SenateRefused] * 3
+    assert site.log == ["GET /search/home/"] * 2  # the form is held back by the pause the refusal left
+    assert store.kv_get(senate.KV_PAUSED)["status"] == 200
     assert store.kv_get(senate.KV_ACCEPTED) is None and store.kv_get(senate.KV_SESSION) is None
 
 

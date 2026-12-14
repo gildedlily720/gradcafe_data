@@ -144,7 +144,9 @@ Title 1 of the Ethics in Government Act of 1978, as amended, 5 U.S.C. app. § 10
 [checkbox] I understand the prohibitions on obtaining and use of financial disclosure reports.
 ```
 
-The only non-ASCII character is the section sign (U+00A7) in the citation. The page is UTF-8.
+The only non-ASCII character is the section sign (U+00A7) in the citation. The page is UTF-8:
+each of the three captured answers says so in its `Content-Type` header (`charset=utf-8`), and
+both fixtures say so in two `<meta charset>` tags in their first 1024 bytes.
 
 The left-hand column of the same page states the coverage of the site, also verbatim:
 
@@ -201,10 +203,31 @@ The left-hand column of the same page states the coverage of the site, also verb
   In the card, also any comment, a named character reference without its semicolon or with a
   name HTML does not have, a character in an attribute value that Python counts as a space
   and HTML does not (a no-break space, for one), and a character in the text, written as itself
-  or as a reference, that Python counts as a space and a browser does not show as one: anything
-  but space, tab, line feed, carriage return and the no-break space. The fingerprint folds it
-  into one space, while a browser draws U+1680 as a stroke and form feed or another control
-  character as a glyph of its own.
+  or as a reference, that the fingerprint takes for a space and a browser draws as a visible
+  mark: U+000B, U+000C (form feed), U+001C to U+001F and U+0085, which a browser draws as boxes,
+  and U+1680, which most fonts draw as a stroke. The fingerprint folds each into one space, so
+  a mark the reader sees would not change it. The other characters Python counts as white space
+  are read as the space the fingerprint makes of them, because a browser folds them (space, tab,
+  line feed, carriage return) or draws them as blank space, wider or narrower (the no-break
+  space, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F and U+3000). A reference to 133
+  (`&#133;`, `&#x85;`) is not U+0085: BeautifulSoup reads it through windows-1252, as a browser
+  does, as an ellipsis, and the fingerprint changes;
+- two words of the card run together at the edge of an inline element (`em`, `i`, `label`, the
+  checkbox) with no white space on either side of the tag: the fingerprint reads the text on
+  either side of a tag apart, so `search</em>reports` gives it the words "search reports", and a
+  browser shows "searchreports". The edge of a block element, a list item or a `<br>` is no such
+  place, because a browser starts a new line there: a card written without white space between
+  its paragraphs, lists and items reads as before (`_joined_words`);
+- a browser could read the page in another encoding than UTF-8, which it is read in here
+  (`_encoding_problem`): the page starts with a UTF-16 byte order mark; a charset in its
+  `Content-Type` header is not UTF-8 as a browser reads the header (`charset = utf-8` with
+  spaces counts, and so does a second charset that is not UTF-8, in the same header or in a
+  second one, which the HTTP client joins to the first with a comma); a `<meta>` anywhere in
+  the page names another encoding, as a browser's encoding prescan reads one (a `<meta>` a
+  browser meets late can still switch the encoding of a page whose header names none); or none
+  of a UTF-8 byte order mark, the header and a `<meta>` in the first 1024 bytes names an
+  encoding, so that a browser guesses one. A page shown in windows-1252 shows other characters
+  than the ones fingerprinted, starting with the section sign.
 
 The fingerprint (section 2.2) covers the nine strings but neither the heading nor the nesting,
 so both are checked here. Words the fingerprint would not cover must never be accepted unseen,
@@ -213,6 +236,22 @@ nine strings and the fingerprint stay the same, but item 2 would be shown as ite
 wording within this layout parses and gives another fingerprint, which the operator can read and
 accept (section 2.3). A page that ends before its closing `</html>` tag raises `SenateError`
 instead: it arrived incomplete, which is not a change of the agreement.
+
+Every page the client parses (the home page, report pages, paper filing pages) also raises
+`SenateError`, with nothing parsed, when it holds a `&#` that `html.parser` cannot read as a
+numeric reference (`_soup`). `html.parser` can take such a `&#` for a reference cut off by the
+end of the page and hand the whole rest of the page on as that reference. Python 3.13.18 does so
+for `&#`, digits and a letter from a to f (`&#1a;`, `&#9e5;`); releases without that rule
+(3.10.20, 3.12.7) for a `&#` they cannot read with no `;` anywhere after it (`&#q`, `&#0F`), and
+for the second such `&#` and every one after it (`&#x;&#x;`). The check refuses every `&#` that
+is not a numeric reference to `html.parser`, also those that are harmless on the release in use
+(`&#;`, `&#a;`), so that a page is read alike on every release. On 3.13.18 without the check,
+the report page with 33 rows and `&#1a;` in its first row read as 0 rows, with two warnings.
+The error names the line and what is written there. A page BeautifulSoup cannot parse at all
+raises `SenateError` too: a decimal reference of more than 4300 digits, which `int()` refuses,
+or, on a parser without the 2025 fixes (below), a marked section of a kind it does not know
+(`<![x[ ]]>`), on which such a parser gives up with an `AssertionError` that BeautifulSoup
+passes on as `ParserRejectedMarkup`.
 
 The markup is checked because it can change what a browser shows without changing a word: the
 numbers, hidden or struck-through words, generated text. The page is read with `html.parser`
@@ -250,6 +289,14 @@ agreement page; nothing is submitted and nothing is recorded (section 2.3). The 
 every call and goes by what the parser does, not by a version number: a build with the fixes
 backported passes, and a parser that a test patches to read as an older one is refused.
 
+On a parser without the fixes, `tests/conftest.py` skips the tests of `tests/test_senate.py`,
+which read pages such a parser misreads, except those marked `any_html_parser` (registered in
+`pyproject.toml`). They check that such a parser sends nothing and keeps the source off, that
+markup it reads otherwise is refused, and that a page it cannot parse raises `SenateError`. A
+test in `tests/test_congress_bot.py` checks that `doctor` then asks the Senate nothing and fails
+its "Senate parser" check with the reason. The CI workflow stops before the tests when
+`html_parser_problem()` finds the fixes missing, so a passing run has read the Senate pages.
+
 Not covered, because the words and markup outside the card are not compared and nothing is run
 or fetched:
 
@@ -263,6 +310,12 @@ or fetched:
 
 Join these nine normalized strings with one `\n`: lead, citation, item 1, its four sub-items,
 item 2, checkbox label. Encode as UTF-8 and take SHA-256.
+
+A NUL or a lone surrogate counts as U+FFFD (`_NO_CHARACTER`). A browser reads `&#0;` and
+`&#xD800;` as U+FFFD (a NUL written as itself it drops), and so does BeautifulSoup from 4.13 on,
+while 4.12 hands them on, and a lone surrogate cannot be encoded as UTF-8 at all. This way the
+value does not depend on the version: the tests of `tests/test_senate.py` pass with
+BeautifulSoup 4.12.3, the oldest release `pyproject.toml` allows, and with 4.15.
 
 Value on 2026-12-13: `a28497d13861e886c61c800339d2956bc3cdcab9e3610e973f0c74952ba5a9d8`
 (1000 characters, 1001 bytes). The same value was computed from both home page fixtures.
@@ -475,7 +528,7 @@ transactions".
 | 403 with `CSRF verification failed` in the body | **V1** | `csrf_failed` | load `GET /search/` once (**V2**: it sets `csrftoken` again), then the request once more. A second failure, or no `csrftoken` cookie even after that load, pauses the source for 24 hours and raises `SenateError`; the session is kept. A new handshake would not change how the site checks the token, and one on every poll would submit the agreement every 15 minutes |
 | 404 (the page titled `eFD: Page Not Found`) | **V1** | `not_found` | raise `SenateNotFound`; no retry |
 | 200 with a JSON content type; 200 HTML titled `eFD: ...` other than the home page | **V2** | `ok` | parse. The parsers check again that the page is the kind that was asked for (sections 5.6, 6.8) |
-| any other 403, any 429, any other 4xx (400, 401, 405, 410, 451, ...), a 200 that is not an eFD page (a challenge page), a redirect to any other place, any other status below 500 | never seen. **OPEN**: what this site's edge sends when it refuses | `refused` | raise `SenateRefused`, write the pause record, send nothing for 24 hours, log the `X-Request-ID`. No retry, no change of identity |
+| any other 403, any 429, any other 4xx (400, 401, 405, 410, 451, ...), a 200 that is not an eFD page (a challenge page) or whose `<title>` cannot be read (a decimal reference of more than 4300 digits, which `int()` refuses), a redirect to any other place, any other status below 500 | never seen. **OPEN**: what this site's edge sends when it refuses | `refused` | raise `SenateRefused`, write the pause record, send nothing for 24 hours, log the `X-Request-ID`. No retry, no change of identity |
 
 Notes:
 
@@ -885,11 +938,13 @@ What the parser refuses, and what it only notes:
 
 - It raises `SenateError`, and returns nothing, when the page is not an electronic report page
   (another title or heading, the agreement page, the 404 page, the search page), when there is
-  not exactly one table with the nine header cells above, or when the page ends before its
-  closing `</html>` tag. A lapsed session or a changed layout must never read as "a report with
-  no transactions", and a body cut off inside the last cell, which still has nine cells and the
-  stated number of rows, must never read as a shorter value. The paper filing page and the
-  agreement page are checked for their closing tag in the same way.
+  not exactly one table with the nine header cells above, when the page ends before its
+  closing `</html>` tag, or when it holds a `&#` that `html.parser` cannot read as a reference
+  or cannot be parsed at all (section 2.1). A lapsed session or a changed layout must never read
+  as "a report with no transactions", and a body cut off inside the last cell, which still has
+  nine cells and the stated number of rows, must never read as a shorter value. The paper filing
+  page and the agreement page are checked for their closing tag and their references in the same
+  way.
 - It records a warning and still returns the rest for: an owner, transaction type or amount it
   does not know, an asset type other than the five of section 6.3, a date it cannot read, a row
   with another number of cells (skipped), a row count that differs from the stated total, a

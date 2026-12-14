@@ -48,7 +48,7 @@ from http.cookiejar import Cookie
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, ParserRejectedMarkup
 from bs4.element import NavigableString, PreformattedString, Tag
 
 from ..config import Settings
@@ -264,15 +264,36 @@ def _decode(html: str | bytes) -> str:
     return html.decode("utf-8", errors="replace") if isinstance(html, bytes | bytearray) else html
 
 
+# A numeric reference as html.parser reads one: '&#', then decimal digits or 'x' and hex digits, then no hex
+# digit. html.parser can take any other '&#' for a reference cut off by the end of the page (see _soup).
+_CHARREF = re.compile(r"&#(?:[0-9]+|[xX][0-9a-fA-F]+)(?![0-9a-fA-F])")
+
+
 def _soup(html: str | bytes) -> BeautifulSoup:
     """The page as BeautifulSoup reads it with html.parser; :class:`SenateError` if it cannot read it at all.
 
     BeautifulSoup turns a numeric reference such as ``&#160;`` into a number with int(), which refuses a
-    decimal number of more than 4300 digits with ValueError.
+    decimal number of more than 4300 digits with ValueError. html.parser of releases without the fixes of
+    2025 gives up on some markup (a marked section of a kind it does not know) with an AssertionError,
+    which BeautifulSoup passes on as ParserRejectedMarkup. And html.parser can take a '&#' it cannot read
+    as a reference for one cut off by the end of the page, and then hands the whole rest of the page on as
+    that reference: Python 3.13 does so for '&#', digits and a letter a to f ('&#1a;'), releases without
+    that rule (3.10) for such a '&#' with no ';' after it and for every such '&#' after the first. A page
+    with any '&#' that is not a reference to html.parser is therefore not read at all, the way a page cut
+    off is refused instead of read as a shorter one.
     """
+    page = _decode(html)
+    for found in re.finditer("&#", page):
+        if _CHARREF.match(page, found.start()) is None:
+            written = re.compile(r"&#[0-9a-zA-Z]{0,10};?").match(page, found.start())
+            line = page.count("\n", 0, found.start()) + 1
+            raise SenateError(
+                f"line {line} has {written.group()!r}, which html.parser cannot read as a reference and can "
+                "take for all the rest of the page: nothing was parsed"
+            )
     try:
-        return BeautifulSoup(_decode(html), "html.parser")
-    except (ValueError, OverflowError) as exc:
+        return BeautifulSoup(page, "html.parser")
+    except (ValueError, OverflowError, ParserRejectedMarkup) as exc:
         raise SenateError(f"the page could not be parsed ({type(exc).__name__})") from None
 
 
@@ -479,26 +500,38 @@ _START_TAG_NAME = re.compile(r"<([^\t\n\r\f />]*)")  # the name in a start tag, 
 _END_TAG_NAME = re.compile(r"</([^\t\n\r\f />]*)")
 
 
-def _odd_space(char: str) -> bool:
-    """True for a character in text that Python counts as white space and a browser does not show as a space.
+# The characters Python counts as white space that a browser shows as blank space in text: it folds space,
+# tab, line feed and carriage return, and draws the others as a space, wider or narrower.
+_BLANK = (
+    " \t\n\r\xa0\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
 
-    The fingerprint folds every run of Python's white space into one space (:func:`_squash`). In text a
-    browser folds only space, tab, line feed and carriage return, and draws a no-break space as a space.
-    It keeps every other such character as one of its own: U+1680 (Ogham space mark) is a stroke in most
-    fonts, and CSS has form feed and the other control characters (U+000B, U+001C to U+001F, U+0085)
-    drawn as visible glyphs. Attributes follow other rules (see :meth:`_PageReader._start`).
+
+def _odd_space(char: str) -> bool:
+    """True for a character in text that Python counts as white space and a browser draws as a visible mark.
+
+    The fingerprint folds every run of Python's white space into one space (:func:`_squash`). A browser
+    folds space, tab, line feed and carriage return, and draws the no-break space, U+2000 to U+200A,
+    U+2028, U+2029, U+202F, U+205F and U+3000 as blank space, wider or narrower (:data:`_BLANK`): those
+    read as the space the fingerprint makes of them. The rest it draws as a visible mark: U+000B,
+    U+000C (form feed), U+001C to U+001F and U+0085 as boxes, U+1680 (Ogham space mark) as a stroke in
+    most fonts. A mark the reader sees and the fingerprint ignores is not accepted in the card.
+    Attributes follow other rules (see :meth:`_PageReader._start`).
     """
-    return char.isspace() and char not in " \t\n\r\xa0"
+    return char.isspace() and char not in _BLANK
 
 
 def _charref_char(name: str) -> str:
     """The character of the numeric reference ``&#<name>;`` as BeautifulSoup and a browser read it.
 
-    128 to 159 are read through windows-1252, as both do; a number that names no character reads as
-    U+FFFD, which is no space either.
+    128 to 159 are read through windows-1252, as both do; a number that names no character (0, a
+    surrogate, above U+10FFFF) reads as U+FFFD, which is no space either.
     """
     try:
         number = int(name[1:], 16) if name[:1] in ("x", "X") else int(name)
+        if number == 0 or 0xD800 <= number <= 0xDFFF or number > 0x10FFFF:
+            return "\ufffd"
         if 0x80 <= number <= 0x9F:
             try:
                 return bytes([number]).decode("cp1252")
@@ -642,14 +675,16 @@ class _PageReader(HTMLParser):
             self._card = -1
 
     def _odd_text(self, text: str) -> None:
-        """Refuse the page when text in the card holds a space the fingerprint folds and a browser does not."""
+        """Refuse the page when text in the card holds a space the fingerprint folds and a browser draws
+        as a mark. ``text`` starts where the parser stands, so the mark's line is counted from there."""
         if self._card <= 0:
             return
-        odd = next((char for char in text if _odd_space(char)), None)
-        if odd is not None:
+        at = next((index for index, char in enumerate(text) if _odd_space(char)), None)
+        if at is not None:
             self._found(
-                f"has U+{ord(odd):04X} in the agreement card, a character the fingerprint takes for a space "
-                "and a browser does not"
+                f"has U+{ord(text[at]):04X} in the agreement card, a character the fingerprint takes for a "
+                "space and a browser draws as a visible mark",
+                self.getpos()[0] + text.count("\n", 0, at),
             )
 
     def handle_data(self, data: str) -> None:
@@ -703,6 +738,49 @@ def _own_text(tag: Tag, *, without: tuple[str, ...]) -> str:
     return _squash(" ".join(parts))
 
 
+# Elements a browser's own style sheet starts on a line of their own (blocks, list items, table parts) and
+# <br>, which ends a line: words on either side of one never run together.
+_BREAKS_LINE = frozenset(
+    "address article aside blockquote br center dd details dialog dir div dl dt fieldset figcaption figure "
+    "footer form h1 h2 h3 h4 h5 h6 header hgroup hr legend li listing main menu nav ol p plaintext pre "
+    "search section summary table tbody td tfoot th thead tr ul xmp".split()
+)
+
+
+def _joined_words(card: Tag) -> str | None:
+    """Two words of the card a browser shows run together and the fingerprint reads apart, described, or None.
+
+    The fingerprint reads the text on either side of a tag apart (``get_text(" ")``), so "search</em>
+    reports" and "search</em>reports" give it the same words. A browser runs the text on either side of
+    an inline element (em, i, label, a checkbox) together, so it shows the second as "searchreports". Text
+    on either side of an element in :data:`_BREAKS_LINE` stays apart in a browser as well, so markup
+    without white space between its paragraphs, lists and items is no change.
+    """
+    before = ""  # the text since the last line break, as a browser lays the card out
+
+    def walk(tag: Tag) -> str | None:
+        nonlocal before
+        for node in tag.children:
+            if isinstance(node, Tag):
+                before = "" if node.name in _BREAKS_LINE else before
+                found = walk(node)
+                if found is not None:
+                    return found
+                before = "" if node.name in _BREAKS_LINE else before
+            elif _is_text(node) and str(node):
+                text = str(node)
+                if before and not before[-1].isspace() and not text[0].isspace():
+                    left, right = before.split()[-1][-40:], text.split()[0][:40]
+                    return (
+                        f"{left!r} and {right!r} have no space between them at the edge of an inline "
+                        f"element: a browser shows {left + right!r} where the fingerprint reads two words"
+                    )
+                before = text
+        return None
+
+    return walk(card)
+
+
 def _header(headers: Mapping[str, str] | None, name: str) -> str:
     """Case-insensitive header lookup that also works for plain dicts."""
     wanted = name.lower()
@@ -749,22 +827,168 @@ class Agreement:
         return "\n".join(lines)
 
 
+# NUL and lone surrogates name no character. A browser reads the references to them as U+FFFD (a NUL written
+# as itself it drops), and so does BeautifulSoup from 4.13 on; 4.12 hands them on.
+_NO_CHARACTER = re.compile(r"[\x00\ud800-\udfff]")
+
+
 def agreement_fingerprint(lead: str, citation: str, items: list[dict[str, Any]], checkbox_label: str) -> str:
     """SHA-256 of the canonical agreement text.
 
     The canonical text is: lead, citation, each item followed by its sub-items, checkbox label,
     every string whitespace-normalised, joined with one newline, encoded as UTF-8. For the text
     of 2026-12-13 the value is ``a28497d13861e886c61c800339d2956bc3cdcab9e3610e973f0c74952ba5a9d8``.
+    A NUL or a lone surrogate counts as U+FFFD, which a browser and BeautifulSoup 4.13 and later read for
+    a reference to one where BeautifulSoup 4.12 hands it on, so the value does not depend on the version.
     """
     parts = [lead, citation]
     for item in items:
         parts.append(item["text"])
         parts.extend(item["subitems"])
     parts.append(checkbox_label)
-    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+    return hashlib.sha256(_NO_CHARACTER.sub("\ufffd", "\n".join(parts)).encode("utf-8")).hexdigest()
 
 
-def parse_agreement(html: str | bytes) -> Agreement:
+# How a browser picks the encoding of a page (HTML standard, "determining the character encoding"). The
+# labels of UTF-8 are those of the Encoding standard; names and values are lower-cased only from A to Z.
+_UTF8_LABELS = frozenset(
+    ("unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "utf-8", "utf8", "x-unicode20utf8")
+)
+_HEADER_UTF8 = re.compile(
+    r";[\t ]*charset=(\"?)(?:" + "|".join(map(re.escape, sorted(_UTF8_LABELS))) + r")\1[\t ]*(?=[;,]|$)",
+    re.A | re.I,
+)
+_PRESCAN = re.compile(r"<!--|<meta[\t\n\f\r /]|</?[a-z]|<[!/?]", re.A | re.I)
+_SPACES = "\t\n\f\r "
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _attribute(text: str, at: int) -> tuple[str, str, int] | None:
+    """The attribute at ``at`` as the encoding prescan reads it: (name, value, where it ends), or None at
+    the end of the tag."""
+    end = len(text)
+    while at < end and text[at] in _SPACES + "/":
+        at += 1
+    if at >= end or text[at] == ">":
+        return None
+    start = at
+    while at < end and text[at] not in _SPACES + "/>" and not (text[at] == "=" and at > start):
+        at += 1
+    name = text[start:at].translate(_ASCII_LOWER)
+    while at < end and text[at] in _SPACES:
+        at += 1
+    if at >= end or text[at] != "=":
+        return name, "", at
+    at += 1
+    while at < end and text[at] in _SPACES:
+        at += 1
+    if at < end and text[at] in "\"'":
+        close = text.find(text[at], at + 1)
+        close = end if close < 0 else close
+        return name, text[at + 1 : close].translate(_ASCII_LOWER), close + 1
+    start = at
+    while at < end and text[at] not in _SPACES + ">":
+        at += 1
+    return name, text[start:at].translate(_ASCII_LOWER), at
+
+
+def _charset_in_content(value: str) -> str | None:
+    """The label after "charset=" in the content attribute of a <meta>, as a browser takes it, or None."""
+    at = 0
+    while (at := value.find("charset", at)) >= 0:
+        at += len("charset")
+        while at < len(value) and value[at] in _SPACES:
+            at += 1
+        if at < len(value) and value[at] == "=":
+            break
+    else:
+        return None
+    at += 1
+    while at < len(value) and value[at] in _SPACES:
+        at += 1
+    if at < len(value) and value[at] in "\"'":
+        close = value.find(value[at], at + 1)
+        return None if close < 0 else value[at + 1 : close]
+    end = at
+    while end < len(value) and value[end] not in _SPACES + ";":
+        end += 1
+    return value[at:end] or None
+
+
+def _meta_label(attributes: list[tuple[str, str]]) -> str | None:
+    """The encoding label a <meta> with these attributes names, as the prescan reads it, or None: its
+    charset attribute, or the charset in its content attribute when its http-equiv is content-type."""
+    seen: dict[str, str] = {}
+    for name, value in attributes:
+        seen.setdefault(name, value)  # a repeated attribute counts once, with its first value
+    if "charset" in seen:  # it wins over a content attribute
+        return seen["charset"].strip(_SPACES)
+    label = _charset_in_content(seen.get("content", ""))
+    return label.strip(_SPACES) if label is not None and seen.get("http-equiv") == "content-type" else None
+
+
+def _meta_labels(text: str) -> Iterator[tuple[str, int, int]]:
+    """Each encoding label a <meta> in ``text`` names, with where its tag starts and where it ends.
+
+    ``text`` holds one character per byte. It is read as the encoding prescan of a browser reads the
+    first 1024 bytes of a page, skipping comments and the attributes of other tags, but to its end and
+    without stopping at the first label.
+    """
+    at = 0
+    while (found := _PRESCAN.search(text, at)) is not None:
+        token = found.group().lower()
+        meta = token.startswith("<meta")
+        if not meta and (token == "<!--" or not token[-1].isalpha()):  # a comment, or "<!", "</", "<?"
+            close = text.find("-->" if token == "<!--" else ">", found.start() + 2)
+            at = len(text) if close < 0 else close + (3 if token == "<!--" else 1)
+            continue
+        at = found.end() - (1 if meta else 0)
+        while not meta and at < len(text) and text[at] not in _SPACES + ">":
+            at += 1  # the rest of the name of another tag
+        attributes = []
+        while (attribute := _attribute(text, at)) is not None:
+            attributes.append(attribute[:2])
+            at = attribute[2]
+        label = _meta_label(attributes) if meta else None
+        if label is not None:
+            yield label, found.start(), at
+        at += 1
+
+
+def _encoding_problem(html: str | bytes, content_type: str | None) -> str | None:
+    """Why a browser could read the agreement page in another encoding than UTF-8, described, or None.
+
+    Pages are read as UTF-8 here (:func:`_decode`). A browser takes the encoding from a byte order mark,
+    else from the charset in the Content-Type header, else from a <meta> in the first 1024 bytes, and
+    guesses one when none of them names it. So the page may start with no byte order mark but UTF-8's,
+    every charset the header names must be UTF-8, written as a browser reads a charset, every encoding a
+    <meta> names anywhere in the page must be UTF-8 (a browser can switch to one it meets late), and one
+    of the three must name UTF-8. Every captured answer names it in the header and in a <meta> alike.
+    """
+    data = bytes(html) if isinstance(html, bytes | bytearray) else html.encode("utf-8", "surrogatepass")
+    if data.startswith((b"\xfe\xff", b"\xff\xfe")):
+        return "it starts with a UTF-16 byte order mark"
+    header = content_type or ""
+    if len(re.findall("charset", header, re.A | re.I)) != len(_HEADER_UTF8.findall(header)):
+        return (
+            f"its Content-Type header reads {header[:120]!r}, not a charset of UTF-8 as a browser reads one"
+        )
+    named = data.startswith(b"\xef\xbb\xbf") or _HEADER_UTF8.search(header) is not None
+    text = data.decode("latin-1")
+    for label, start, end in _meta_labels(text):
+        if label not in _UTF8_LABELS:
+            line = text.count("\n", 0, start) + 1
+            return f"a <meta> on line {line} names the encoding {label[:40]!r}"
+        named = named or end < 1024
+    if not named:
+        return (
+            "it names no encoding where a browser looks for one (a byte order mark, a charset in the "
+            "Content-Type header, a <meta> in its first 1024 bytes), and a browser then guesses"
+        )
+    return None
+
+
+def parse_agreement(html: str | bytes, *, content_type: str | None = None) -> Agreement:
     """Read the agreement and its form from the home page (``GET /search/home/``).
 
     Verified on 2026-12-13 against two captures of the page (with and without the notice shown
@@ -784,10 +1008,13 @@ def parse_agreement(html: str | bytes) -> Agreement:
     :data:`AGREEMENT_MARKUP`, the elements around the card (its parents in BeautifulSoup's tree and
     the elements open at its start tag) must be ones :data:`AROUND_CARD` allows, with the page's
     own <html> and <body> among them, the page may hold no style sheet of its own, and it may hold
-    nothing that ``html.parser`` reads otherwise than a browser (:class:`_PageReader`). A text
-    change that keeps this layout parses, with another fingerprint. What the page's scripts and the
-    style sheet files it links to do in a browser, and what the page shows outside the card, cannot
-    be seen here (``docs/SENATE_AGREEMENT.md``).
+    nothing that ``html.parser`` reads otherwise than a browser (:class:`_PageReader`). Two words a
+    browser shows run together are refused as well (:func:`_joined_words`), and so is a page a browser
+    could read in another encoding than UTF-8, judged from the page and ``content_type``, the
+    Content-Type header it came with (:func:`_encoding_problem`). A text change that keeps this layout
+    parses, with another fingerprint. What the page's scripts and the style sheet files it links to do
+    in a browser, and what the page shows outside the card, cannot be seen here
+    (``docs/SENATE_AGREEMENT.md``).
     """
     page = _decode(html)
     soup = _soup(page)
@@ -809,6 +1036,13 @@ def parse_agreement(html: str | bytes) -> Agreement:
         raise AgreementChanged(
             "the agreement card on the eFD home page no longer has the layout of 2026-12-13",
             page_text=_text(card) if card is not None else None,
+        )
+    encoding = _encoding_problem(html, content_type)
+    if encoding is not None:
+        raise AgreementChanged(
+            f"the eFD home page no longer has the layout of 2026-12-13: {encoding}, so a browser can show "
+            "other characters than the ones read here as UTF-8",
+            page_text=_text(card),
         )
 
     if _text(heading) != AGREEMENT_HEADING:
@@ -891,6 +1125,18 @@ def parse_agreement(html: str | bytes) -> Agreement:
             "shows can differ from the card read here",
             page_text=_text(card),
         )
+    joined = _joined_words(card)
+    if joined is not None:
+        raise AgreementChanged(
+            f"the agreement card on the eFD home page no longer has the layout of 2026-12-13: {joined}",
+            page_text=_text(card),
+        )
+    try:
+        sha256 = agreement_fingerprint(lead, citation, items, checkbox_label)
+    except UnicodeError as exc:
+        raise SenateError(
+            f"the agreement text could not be read ({type(exc).__name__}): nothing was submitted"
+        ) from None
 
     return Agreement(
         heading=_text(heading),
@@ -898,7 +1144,7 @@ def parse_agreement(html: str | bytes) -> Agreement:
         citation=citation,
         items=items,
         checkbox_label=checkbox_label,
-        sha256=agreement_fingerprint(lead, citation, items, checkbox_label),
+        sha256=sha256,
         csrf_token=str(token.get("value")),
     )
 
@@ -921,9 +1167,10 @@ def classify(response_status: int, headers: Mapping[str, str] | None, body: str 
       redirect was followed to the agreement (``agreement_required``).
 
     Everything else is ``refused``: any other 403, any 429, a 200 that is not an eFD page (a
-    challenge page), a redirect to anywhere else, any other status. That is deliberately broad:
-    an answer nobody has seen is not parsed and not retried. The client hands every 3xx and 4xx
-    answer to this function; a 5xx never reaches it, because the HTTP layer raises for it first.
+    challenge page) or whose title cannot be read, a redirect to anywhere else, any other status.
+    That is deliberately broad: an answer nobody has seen is not parsed and not retried. The client
+    hands every 3xx and 4xx answer to this function; a 5xx never reaches it, because the HTTP layer
+    raises for it first.
     """
     status = int(response_status)
     text = _decode(body or "")
@@ -942,7 +1189,10 @@ def classify(response_status: int, headers: Mapping[str, str] | None, body: str 
     if "json" in _header(headers, "Content-Type").lower():
         return OK
     found = _TITLE.search(text)
-    title = _squash(unescape(found.group(1))) if found else ""
+    try:
+        title = _squash(unescape(found.group(1))) if found else ""
+    except ValueError:  # a decimal reference of more than 4300 digits: a page that cannot be read
+        return REFUSED
     if title == HOME_TITLE or _AGREEMENT_FORM.search(text):
         return AGREEMENT_REQUIRED
     return OK if title.startswith("eFD:") else REFUSED
@@ -1544,7 +1794,7 @@ class SenateEFD:
         if verdict != AGREEMENT_REQUIRED or resp.status != 200:
             raise SenateError(f"the eFD home page did not show the agreement (HTTP {resp.status})")
         try:
-            agreement = parse_agreement(resp.content)
+            agreement = parse_agreement(resp.content, content_type=resp.headers.get("Content-Type"))
         except AgreementChanged:
             self._flag_changed(None)
             raise

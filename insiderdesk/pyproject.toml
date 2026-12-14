@@ -36,6 +36,7 @@ addopts = "-q -m 'not live'"
 markers = [
     "live: hits real public endpoints over the network (deselect with -m 'not live')",
     "senate_parser: reads Senate eFD pages, which needs an html.parser with the fixes of 2025 (skipped on an older Python)",
+    "any_html_parser: runs on every html.parser, also in tests/test_senate.py: it checks what the Senate source does on a parser without the fixes of 2025",
 ]
 filterwarnings = ["ignore:Using `httpx` with `starlette.testclient` is deprecated"]
 

@@ -90,6 +90,14 @@ Outside the card, insiderdesk checks what can change how the card itself is show
   stylesheet link to a `data:` address (read the way a browser reads an address, so a tab or a
   line break inside `data:` does not hide one). The page of 2026-12-13 has none, and one could
   add text to the card, renumber it or hide part of it.
+- A browser must read the page as UTF-8, as insiderdesk does. The page may not start with a
+  UTF-16 byte order mark, every charset its `Content-Type` header names must be UTF-8 as a
+  browser reads the header, so must every encoding a `<meta>` names anywhere in the page, and a
+  UTF-8 byte order mark, the header or a `<meta>` in the first 1024 bytes must name it: a
+  browser guesses the encoding of a page that names none, and a page it shows in windows-1252
+  or another encoding shows other characters than the ones fingerprinted. On 2026-12-13 every
+  answer of the agreement page named UTF-8 in its header, and both pages captured name it in a
+  `<meta>` as well.
 - insiderdesk reads the page with Python's `html.parser`, which reads some markup otherwise than
   a browser does. Where the two could disagree, the card read here and the card a browser shows
   could differ, so a page with such markup anywhere counts as a change: an attribute written
@@ -104,9 +112,16 @@ Outside the card, insiderdesk checks what can change how the card itself is show
   open). In the card, so does any comment, a character reference without its semicolon or with
   a name HTML does not know (a browser shows `&semi` as written, not as ";"), a character in
   an attribute that Python counts as a space and a browser does not (a no-break space, for one),
-  and a character in the text, written as itself or as a reference, that Python counts as a
-  space and a browser does not show as one (U+1680, which most fonts draw as a stroke, or a
-  control character such as form feed): the fingerprint would fold it into a space.
+  a character in the text, written as itself or as a reference, that the fingerprint takes for a
+  space and a browser draws as a visible mark, and two words that a browser shows as one. The
+  marks are the controls U+000B, U+000C (form feed), U+001C to U+001F and U+0085, which a browser
+  draws as boxes, and U+1680, which most fonts draw as a stroke: the fingerprint folds each into
+  a space, so a mark you would see does not change it. The other characters Python counts as
+  spaces (U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F and U+3000) a browser draws as blank
+  space, wider or narrower, as it does the no-break space, so they are read as spaces. Two words
+  run together where a tag inside a line, such as `</em>`, has no space on either side
+  (`search</em>reports`): the fingerprint reads the text on either side of a tag apart, a
+  browser shows "searchreports". The end of a paragraph or a list item is no such place.
   Both pages captured on 2026-12-13 hold none of these. The differences were checked with
   `html.parser` as Python 3.10.20 and 3.13.18 ship it and in headless Chromium, with every
   request blocked.
@@ -123,6 +138,11 @@ Outside the card, insiderdesk checks what can change how the card itself is show
   doctor` fails with an error that names the problem and the releases above, and `insiderdesk
   senate-agreement` prints it. The check looks at what the parser does, not at its version
   number, and runs every time the feed is asked whether it is on and every time a page is read.
+- A page that `html.parser` cannot read to its end is not read at all: the command or the poll
+  fails with the reason, nothing is submitted or recorded, and the next poll tries again. Such a
+  page has a `&#` that `html.parser` cannot read as a character reference (`&#1a;`, `&#;`),
+  which it can take for a reference cut off by the end of the page, reading all the rest of the
+  page as part of it, or a reference it cannot read at all (one of more than 4300 digits).
 
 What insiderdesk cannot see:
 

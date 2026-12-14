@@ -3703,6 +3703,37 @@ def test_doctor_fails_the_senate_parser_check_on_a_python_without_the_2025_fixes
         assert f"needs Python {senate_module.NEEDED_PYTHON}" in parser.detail
 
 
+def test_doctor_asks_the_senate_nothing_on_a_python_without_the_2025_fixes_and_fails_the_parser_check(
+    settings: Settings, store: Store, monkeypatch
+) -> None:
+    """`insiderdesk doctor` for an operator who asked for the Senate feed on a Python whose html.parser
+    lacks the 2025 fixes, read off the real Senate client: no request goes to the Senate site, the feed is
+    off, and the parser check fails with the releases the feed needs. Such a parser is simulated where
+    this Python has the fixes; the test is not marked senate_parser, so it runs on such a Python too."""
+    from insiderdesk.sources import senate as senate_module
+
+    if html_parser_problem() is None:
+        monkeypatch.setattr(senate_module, "_html_parser_misreads", lambda: "attributes")
+    settings.senate_accept_agreement = True
+    clock = Clock()
+    http = Http(settings, store, sleep=no_sleep, retries=0)
+    bot = CongressRadar(
+        Context(settings=settings, store=store, http=http, now=clock),
+        roster_loader=FakeLoader(FakeRoster(), clock),
+        resolver=FakeResolver(),
+    )
+    with respx.mock(assert_all_called=False) as router:
+        router.route().mock(return_value=httpx.Response(404))
+        checks = {c.name: c for c in run(bot.doctor())}
+        asked = [call.request.url.host for call in router.calls]
+    run(http.aclose())
+    assert senate_module.HOST not in asked
+    assert checks["Senate PTR"].ok is None
+    assert checks["Senate PTR"].detail.startswith("off - Senate feed is off: the html.parser of this Python")
+    assert checks["Senate parser"].ok is False
+    assert f"needs Python {senate_module.NEEDED_PYTHON}" in checks["Senate parser"].detail
+
+
 @pytest.mark.senate_parser
 def test_doctor_asks_each_chamber_that_is_on_for_one_plain_page_and_never_a_form_or_a_report(
     settings: Settings, store: Store
