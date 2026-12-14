@@ -374,10 +374,11 @@ brief, the terminal and `insiderdesk explain <id>`. A signal ends as `killed`
 (`score_below_threshold`, a veto included; `stale_at_first_sight`; `score_error`), `suppressed`
 (`duplicate_recent_alert`) or `passed`; of the signals on one subject only the strongest passes
 inside the cool-down, which is counted from when each signal was first recorded, so a re-score does
-not outlast it. A brief not sent yet that a newcomer beats by `realert_min_gain` is withdrawn
-(superseded by a stronger signal) and its signal suppressed, so one brief on the subject goes out,
-not two. A passed signal suppressed while it waits for BRIEF records when that was decided
-(`scored_at`), so a brief that then never goes out re-opens it. A signal that cannot be scored
+not outlast it. A newcomer that beats every brief inside its cool-down by `realert_min_gain`, sent
+or not, supersedes each one not sent yet: each is withdrawn (superseded by a stronger signal) and its
+signal suppressed. A newcomer that one of those briefs still holds back supersedes none. A passed
+signal suppressed while it waits for BRIEF records when that was decided (`scored_at`), so a brief
+that then never goes out re-opens it. A signal that cannot be scored
 (gathering its evidence or scoring it raises) is
 parked as `killed` / `score_error`, counted as an error of the pass and never briefed (one whose
 brief was already delivered or given up stays `briefed`, as its alert records, and keeps its last

@@ -1489,6 +1489,19 @@ class Store:
             params.append(since)
         return self.query_one(sql + " ORDER BY id DESC LIMIT 1", params)
 
+    def live_alerts_for_subject(
+        self, kind: str, subject: str, *, since: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Every alert on a subject that was not withdrawn or given up, written since ``since``,
+        latest first: each of them, not only the latest, can hold back a signal on the subject as
+        its duplicate."""
+        sql = "SELECT * FROM alerts WHERE kind = ? AND subject = ? AND status NOT IN (?, ?)"
+        params: list[Any] = [kind, subject, ALERT_WITHDRAWN, ALERT_GIVEN_UP]
+        if since:
+            sql += " AND created_at >= ?"
+            params.append(since)
+        return self.query(sql + " ORDER BY id DESC", params)
+
     # -- bot runs --------------------------------------------------------------------------------
     def start_run(self, bot: str) -> int:
         with self.tx() as conn:

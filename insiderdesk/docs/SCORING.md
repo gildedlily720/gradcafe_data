@@ -45,24 +45,27 @@ cannot drift from the code.
      (`stale_at_first_sight`). Old filings are context for clusters, not news;
    - under the threshold, or vetoed (see the whale clusters below): killed
      (`score_below_threshold`);
-   - the same subject was already briefed inside `alert_cooldown_hours` (24) and this signal is
-     not at least `realert_min_gain` (10) points stronger, or another signal on the subject,
-     passing now or waiting for BRIEF, scores higher (the earlier one on a tie): suppressed
+   - the same subject was already briefed inside `alert_cooldown_hours` (24), unless this signal
+     is at least `realert_min_gain` (10) points stronger than each of those briefs, sent or not
+     (every one counts, not only the latest); or another signal on the subject, passing now or
+     waiting for BRIEF, scores higher (the earlier one on a tie): suppressed
      (`duplicate_recent_alert`). The cool-down is counted from when the signal was first
      recorded, not from its latest scoring: a brief written up to 24 hours before the signal
      arrived, or at any time since, holds it back. A brief not sent yet counts at its signal's
      current score, the one it will go out with, and holds back a signal that does not score
-     higher even when `realert_min_gain` is 0. A signal that beats such a brief by
-     `realert_min_gain` supersedes it: the brief is withdrawn before it is sent (superseded by a
-     stronger signal) and its signal is suppressed as a duplicate, so one brief on the subject
-     goes out, not two. That holds whichever arrived first: when a re-score lowers its own
+     higher even when `realert_min_gain` is 0. A signal that beats every such brief by
+     `realert_min_gain` supersedes the ones not sent yet: each is withdrawn before it is sent
+     (superseded by a stronger signal) and its signal is suppressed as a duplicate, so one brief
+     on the subject goes out, not two. A signal that one of those briefs still holds back
+     supersedes none of them. That holds whichever arrived first: when a re-score lowers its own
      signal's score, the duplicates the brief held back are scored again in that pass. A brief
      that was withdrawn or given up never went out, so it holds nothing back: the duplicates
      decided within the cool-down before its signal was first recorded, or since, are scored
      again (in the same pass when a re-score of its own signal withdraws it, otherwise in the
      next one), and one of them that is old news by then stays suppressed. A signal waiting for
      BRIEF holds its duplicates back the same way: when a re-score finds that it no longer
-     passes, cannot score it, or scores it lower, they are scored again in that pass, and the
+     passes, cannot score it, or scores it lower, or when it loses its subject to a stronger
+     signal or to a brief that holds it back, they are scored again in that pass, and the
      strongest one that is still news can go out. A signal that passed and was then suppressed
      while it waited for BRIEF counts as decided when it was suppressed;
    - otherwise it passes, and BRIEF writes the five-line message once and delivers it. Delivery is
@@ -72,8 +75,8 @@ cannot drift from the code.
    reverse. A re-score never briefs old news: a director's purchase that died alone stays killed
    once it is older than the age limit, but it still counts as cluster evidence, so two more
    insiders filing later can pass on it. Nor does a re-score brief a duplicate because the
-   cool-down has run out since it was held back: it stays suppressed unless it now beats the
-   brief by `realert_min_gain`.
+   cool-down has run out since it was held back: it stays suppressed unless it now beats each
+   brief inside its cool-down by `realert_min_gain`.
 
 ## Insider buys (FORM 4 WATCH)
 
