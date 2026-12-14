@@ -2408,6 +2408,20 @@ def test_a_search_answer_that_is_not_json_is_not_parsed(site: FakeSite, opted_in
     assert site.log == [*HANDSHAKE, SEARCH]
 
 
+def test_a_search_answer_nested_deeper_than_the_json_parser_goes_is_not_parsed(
+    site: FakeSite, opted_in: Settings, store: Store
+):
+    """Made up: json.loads raises RecursionError, not ValueError, for an array nested a hundred thousand deep."""
+    site.canned[SEARCH] = lambda: answer(200, b"[" * 100_000, Content_Type="application/json")
+
+    async def scenario(client: SenateEFD, http: Http):
+        with pytest.raises(SenateError, match="JSON that cannot be decoded"):
+            await client.discover(SINCE)
+
+    drive(opted_in, store, scenario)
+    assert site.log == [*HANDSHAKE, SEARCH]
+
+
 def test_the_home_page_of_an_agreed_session_may_redirect_and_the_text_is_still_read(
     site: FakeSite, opted_in: Settings, store: Store
 ):

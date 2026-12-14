@@ -597,7 +597,7 @@ class Response:
     def json(self) -> Any:
         try:
             return json.loads(self.content)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:  # RecursionError: nested deeper than the parser goes
             raise HTTPError(self.status, self.url, "invalid JSON: " + clip(self.text, 200)) from exc
 
 

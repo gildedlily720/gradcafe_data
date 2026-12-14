@@ -1449,6 +1449,7 @@ def test_a_redirect_loop_is_cut_short(settings: Settings, store: Store):
     ("name", "body", "message"),
     [
         (L.FILE_CURRENT, b"<html>moved</html>", "legislators-current.json did not send JSON"),
+        (L.FILE_CURRENT, b"[" * 100_000, "legislators-current.json did not send JSON"),  # RecursionError
         (L.FILE_CURRENT, b'{"legislators": []}', "legislators-current.json: not a list"),
         (L.FILE_CURRENT, b"[]", "lists 0 legislators; fewer than 400 is refused"),
         (L.FILE_MEMBERSHIP, b"[]", "committee-membership-current.json: not an object"),

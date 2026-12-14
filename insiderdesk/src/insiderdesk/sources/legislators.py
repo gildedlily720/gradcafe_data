@@ -1981,7 +1981,7 @@ async def _refresh(
                 continue
             try:
                 parts[name] = json.loads(response.content)
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:  # RecursionError: nested too deeply
                 raise LegislatorsError(f"{url} did not send JSON: {exc}") from exc
             files[name] = {
                 "sha256": hashlib.sha256(response.content).hexdigest(),

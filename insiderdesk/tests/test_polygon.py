@@ -779,6 +779,7 @@ def test_a_single_error_object_as_the_node_served_it(settings: Settings):
     ("body", "message"),
     [
         (b"<html><body>502 Bad Gateway</body></html>", "the answer is not JSON"),
+        (b"[" * 100_000, "the answer is not JSON"),  # json.loads raises RecursionError
         (b'{"jsonrpc": "2.0", "id": 1, "result": "0x1"}', "the answer is not a JSON-RPC batch response"),
         (
             b'[{"jsonrpc": "2.0", "id": 1, "result": "0x1"}]',

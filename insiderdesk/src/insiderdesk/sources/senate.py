@@ -1970,7 +1970,7 @@ def _json_body(resp: Response) -> Any:
         raise SenateError("the eFD search answered 200 without JSON; nothing was parsed")
     try:
         return json.loads(resp.content)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:  # RecursionError: nested deeper than the parser goes
         raise SenateError(
             "the eFD search answered with JSON that cannot be decoded; nothing was parsed"
         ) from exc

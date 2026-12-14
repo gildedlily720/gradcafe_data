@@ -16,6 +16,7 @@ from insiderdesk.http import (
     HostBlocked,
     Http,
     HTTPError,
+    Response,
     count_requests,
     redact_url,
     scrub,
@@ -1433,3 +1434,11 @@ def test_an_error_status_the_caller_takes_gets_longer_for_its_page_but_not_the_w
     assert (whole.status, whole.content) == (403, page)
     assert endless.status == 403 and set(endless.content) <= set(b"x") and 1.4 < took < 3.5
     assert http.blocked_for(url) == 0 and server.requests == 2
+
+
+def test_a_body_nested_deeper_than_the_json_parser_goes_is_invalid_json():
+    """json.loads raises RecursionError, not ValueError, for an array nested a hundred thousand deep. It
+    escaped Response.json, so a caller that handles HTTPError for a body that is not JSON did not catch it."""
+    deep = Response(200, "https://example.org/data", httpx.Headers(), b"[" * 100_000)
+    with pytest.raises(HTTPError, match="invalid JSON"):
+        deep.json()

@@ -328,7 +328,7 @@ async def rpc(http: Http, url: str, calls: Sequence[tuple[str, Sequence[Any]]]) 
         raise RpcError(f"{label} to {host}: the RPC address is not a valid URL", method=label) from None
     try:
         answer = json.loads(response.content)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: nested deeper than the parser goes
         raise RpcError(f"{label} to {host}: the answer is not JSON", method=label) from None
     if isinstance(answer, dict) and isinstance(answer.get("error"), dict):
         raise _error_object(label, host, answer["error"], quote=quote)
