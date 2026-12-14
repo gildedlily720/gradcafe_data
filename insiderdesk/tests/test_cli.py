@@ -423,6 +423,7 @@ def test_brief_doctor_states(settings, store):
 
 # --- senate-agreement -------------------------------------------------------------------------------
 SENATE_HOME = "https://efdsearch.senate.gov/search/home/"
+HTML_UTF8 = {"Content-Type": "text/html; charset=utf-8"}  # what the site declares
 SENATE_FIXTURES = PROJECT / "tests" / "fixtures" / "senate"
 PROMISE = "I understand the prohibitions on obtaining and use of financial disclosure reports."
 
@@ -456,7 +457,9 @@ def test_senate_agreement_reports_a_changed_text_instead_of_accepting_it(env, mo
     changed = page.replace(b"any commercial purpose", b"any commercial or research purpose")
     assert changed != page
     with respx.mock() as router:
-        home = router.get(SENATE_HOME).mock(return_value=httpx.Response(200, content=changed))
+        home = router.get(SENATE_HOME).mock(
+            return_value=httpx.Response(200, content=changed, headers=HTML_UTF8)
+        )
         code, out = call(capsys, "senate-agreement")
     assert code == 0 and [c.request.method for c in home.calls] == ["GET"]
     # The new text is shown with its own fingerprint, and the earlier opt-in does not cover it.
@@ -492,7 +495,7 @@ def test_senate_agreement_says_when_a_pause_was_lifted(env, monkeypatch, capsys)
 
     page = (SENATE_FIXTURES / "home_agreement.html").read_bytes()
     with respx.mock() as router:
-        home = router.get(SENATE_HOME).mock(return_value=httpx.Response(200, content=page))
+        home = router.get(SENATE_HOME).mock(return_value=httpx.Response(200, content=page, headers=HTML_UTF8))
         code, out = call(capsys, "senate-agreement")
     assert code == 0 and [c.request.method for c in home.calls] == ["GET"]
     assert "Until this check the feed was off: Senate feed is paused until" in out
@@ -500,7 +503,7 @@ def test_senate_agreement_says_when_a_pause_was_lifted(env, monkeypatch, capsys)
     assert "The site answered normally just now, so the feed is on again." in out
     # A second look finds nothing left to report.
     with respx.mock() as router:
-        router.get(SENATE_HOME).mock(return_value=httpx.Response(200, content=page))
+        router.get(SENATE_HOME).mock(return_value=httpx.Response(200, content=page, headers=HTML_UTF8))
         code, out = call(capsys, "senate-agreement")
     assert code == 0 and "Until this check" not in out and "on your behalf" in out
 
@@ -513,7 +516,9 @@ def test_senate_agreement_shows_the_new_page_when_its_layout_changed(env, monkey
     changed = page.replace(b"Get Access", b"Get Access - additional terms of use apply", 1)
     assert changed != page
     with respx.mock() as router:  # any request other than the one GET below would raise
-        home = router.get(SENATE_HOME).mock(return_value=httpx.Response(200, content=changed))
+        home = router.get(SENATE_HOME).mock(
+            return_value=httpx.Response(200, content=changed, headers=HTML_UTF8)
+        )
         code, out = call(capsys, "senate-agreement")
     assert code == 1 and [c.request.method for c in home.calls] == ["GET"]
     assert "The Senate eFD agreement page has changed" in out
