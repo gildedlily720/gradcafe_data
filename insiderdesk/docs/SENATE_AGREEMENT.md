@@ -102,8 +102,11 @@ Outside the card, insiderdesk checks what can change how the card itself is show
   a tag name with a character that is not ASCII (the parser lowercases it by Python's rules,
   which turn the Kelvin sign into a `k`, so such a tag can close an element a browser keeps
   open). In the card, so does any comment, a character reference without its semicolon or with
-  a name HTML does not know (a browser shows `&semi` as written, not as ";"), and a character in
-  an attribute that Python counts as a space and a browser does not (a no-break space, for one).
+  a name HTML does not know (a browser shows `&semi` as written, not as ";"), a character in
+  an attribute that Python counts as a space and a browser does not (a no-break space, for one),
+  and a character in the text, written as itself or as a reference, that Python counts as a
+  space and a browser does not show as one (U+1680, which most fonts draw as a stroke, or a
+  control character such as form feed): the fingerprint would fold it into a space.
   Both pages captured on 2026-12-13 hold none of these. The differences were checked with
   `html.parser` as Python 3.10.20 and 3.13.18 ship it and in headless Chromium, with every
   request blocked.

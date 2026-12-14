@@ -613,6 +613,86 @@ def test_the_fingerprint_ignores_whitespace_and_nothing_else():
 
 
 @pytest.mark.parametrize(
+    ("written", "char"),
+    [
+        ("\u1680", "\u1680"),  # Ogham space mark: a stroke in most fonts
+        ("\u3000", "\u3000"),  # ideographic space
+        ("\u2028", "\u2028"),  # line separator
+        ("\x0b", "\x0b"),
+        ("\x0c", "\x0c"),  # form feed: white space in markup, a glyph of its own in text
+        ("\x1c", "\x1c"),
+        ("\x1f", "\x1f"),
+        ("\x85", "\x85"),
+        ("&#x1680;", "\u1680"),
+        ("&#X1680;", "\u1680"),
+        ("&#5760;", "\u1680"),
+        ("&#12;", "\x0c"),
+        ("&#x1f;", "\x1f"),
+        ("&emsp;", "\u2003"),
+        ("&ThinSpace;", "\u2009"),
+    ],
+)
+def test_a_character_the_fingerprint_takes_for_a_space_and_a_browser_does_not_is_a_change_of_layout(
+    written, char, monkeypatch
+):
+    """Made up: the space in "shall be" written as a character Python counts as white space. The
+    fingerprint folds it into one space, so without the check the page would pass as the accepted
+    agreement, while a browser keeps the character: it draws U+1680 as a stroke and control characters
+    as glyphs of their own."""
+    page = edited("home_agreement.html", r"It shall be unlawful", f"It shall{written}be unlawful")
+    with pytest.raises(AgreementChanged, match="layout") as caught:
+        parse_agreement(page)
+    assert f"has U+{ord(char):04X} in the agreement card" in str(caught.value)
+    assert caught.value.page_text and "x" * 64 not in str(caught.value)
+    assert senate._squash(f"shall{char}be") == "shall be"
+    monkeypatch.setattr(senate, "_odd_space", lambda char: False)
+    assert parse_agreement(page).sha256 == ACCEPTED_SHA256  # what the fingerprint alone cannot tell apart
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        " ",
+        "\t",
+        "\n",
+        "\r",
+        "\r\n",
+        "\xa0",
+        "&nbsp;",
+        "&#160;",
+        "&#xA0;",
+        "&#32;",
+        "&#9;",
+        "&#10;",
+        "&#13;",
+        "&Tab;",
+        "&NewLine;",
+    ],
+)
+def test_spaces_a_browser_shows_as_spaces_keep_the_accepted_fingerprint(written):
+    """Space, tab, line feed and carriage return a browser folds as the fingerprint does; a no-break
+    space it draws as a space. Written as such or as a reference, they change nothing."""
+    page = edited("home_agreement.html", r"It shall be unlawful", f"It shall{written}be unlawful")
+    assert parse_agreement(page).sha256 == ACCEPTED_SHA256
+
+
+@pytest.mark.parametrize("written", ["&#x110000;", "&#xD800;", "&#0;", "&#" + "1" * 30 + ";"])
+def test_a_numeric_reference_that_names_no_character_changes_the_fingerprint(written):
+    """Made up: a reference to no character in the card. BeautifulSoup and a browser read U+FFFD, so the
+    fingerprint is another one, and nothing but a parsed agreement comes out."""
+    page = edited("home_agreement.html", r"It shall be unlawful", f"It shall{written}be unlawful")
+    assert parse_agreement(page).sha256 != ACCEPTED_SHA256
+
+
+def test_a_page_beautifulsoup_cannot_parse_raises_a_senate_error():
+    """Made up: a decimal reference of 5000 digits, which BeautifulSoup reads with int(). The ValueError
+    it raises comes out as a SenateError, as every other page the source cannot read does."""
+    page = edited("home_agreement.html", r"It shall be unlawful", "It shall&#" + "9" * 5000 + ";be unlawful")
+    with pytest.raises(SenateError, match="could not be parsed"):
+        parse_agreement(page)
+
+
+@pytest.mark.parametrize(
     "name",
     ["search_form_page.html", "not_found_404.html", "ptr_exchange_row.html", "data_403_csrf_failed.html"],
 )

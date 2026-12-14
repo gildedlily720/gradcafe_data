@@ -265,7 +265,15 @@ def _decode(html: str | bytes) -> str:
 
 
 def _soup(html: str | bytes) -> BeautifulSoup:
-    return BeautifulSoup(_decode(html), "html.parser")
+    """The page as BeautifulSoup reads it with html.parser; :class:`SenateError` if it cannot read it at all.
+
+    BeautifulSoup turns a numeric reference such as ``&#160;`` into a number with int(), which refuses a
+    decimal number of more than 4300 digits with ValueError.
+    """
+    try:
+        return BeautifulSoup(_decode(html), "html.parser")
+    except (ValueError, OverflowError) as exc:
+        raise SenateError(f"the page could not be parsed ({type(exc).__name__})") from None
 
 
 def _require_whole(page: str, kind: str) -> None:
@@ -471,6 +479,36 @@ _START_TAG_NAME = re.compile(r"<([^\t\n\r\f />]*)")  # the name in a start tag, 
 _END_TAG_NAME = re.compile(r"</([^\t\n\r\f />]*)")
 
 
+def _odd_space(char: str) -> bool:
+    """True for a character in text that Python counts as white space and a browser does not show as a space.
+
+    The fingerprint folds every run of Python's white space into one space (:func:`_squash`). In text a
+    browser folds only space, tab, line feed and carriage return, and draws a no-break space as a space.
+    It keeps every other such character as one of its own: U+1680 (Ogham space mark) is a stroke in most
+    fonts, and CSS has form feed and the other control characters (U+000B, U+001C to U+001F, U+0085)
+    drawn as visible glyphs. Attributes follow other rules (see :meth:`_PageReader._start`).
+    """
+    return char.isspace() and char not in " \t\n\r\xa0"
+
+
+def _charref_char(name: str) -> str:
+    """The character of the numeric reference ``&#<name>;`` as BeautifulSoup and a browser read it.
+
+    128 to 159 are read through windows-1252, as both do; a number that names no character reads as
+    U+FFFD, which is no space either.
+    """
+    try:
+        number = int(name[1:], 16) if name[:1] in ("x", "X") else int(name)
+        if 0x80 <= number <= 0x9F:
+            try:
+                return bytes([number]).decode("cp1252")
+            except UnicodeDecodeError:  # 0x81, 0x8D, 0x8F, 0x90 and 0x9D stay as they are
+                return chr(number)
+        return chr(number)
+    except (ValueError, OverflowError):
+        return "\ufffd"
+
+
 class _PageReader(HTMLParser):
     """The page read token by token, by the tokenizer BeautifulSoup builds its tree from.
 
@@ -603,9 +641,24 @@ class _PageReader(HTMLParser):
         if self._card > len(self._open):
             self._card = -1
 
+    def _odd_text(self, text: str) -> None:
+        """Refuse the page when text in the card holds a space the fingerprint folds and a browser does not."""
+        if self._card <= 0:
+            return
+        odd = next((char for char in text if _odd_space(char)), None)
+        if odd is not None:
+            self._found(
+                f"has U+{ord(odd):04X} in the agreement card, a character the fingerprint takes for a space "
+                "and a browser does not"
+            )
+
     def handle_data(self, data: str) -> None:
         if self._open and self._open[-1][0] in _TEXT_ONLY:
             self._text.append(data)
+        self._odd_text(data)
+
+    def handle_charref(self, name: str) -> None:
+        self._odd_text(_charref_char(name))
 
     def handle_comment(self, data: str) -> None:
         if self._card > 0:
@@ -634,6 +687,8 @@ class _PageReader(HTMLParser):
                 f"writes &{name} in the agreement card without a semicolon or with a name HTML does not "
                 "know, which a browser shows otherwise than this parser reads it"
             )
+        elif self._card > 0:
+            self._odd_text(html5_entities[f"{name};"])
 
 
 def _own_text(tag: Tag, *, without: tuple[str, ...]) -> str:

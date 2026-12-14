@@ -199,8 +199,12 @@ The left-hand column of the same page states the coverage of the site, also verb
   (`html.parser` lowercases names with `str.lower()`, which also turns the Kelvin sign into `k`,
   so `</mar\u212a>` ends a `<mark>` for it and not for a browser, which lowercases A to Z only).
   In the card, also any comment, a named character reference without its semicolon or with a
-  name HTML does not have, and a character in an attribute value that Python counts as a space
-  and HTML does not (a no-break space, for one).
+  name HTML does not have, a character in an attribute value that Python counts as a space
+  and HTML does not (a no-break space, for one), and a character in the text, written as itself
+  or as a reference, that Python counts as a space and a browser does not show as one: anything
+  but space, tab, line feed, carriage return and the no-break space. The fingerprint folds it
+  into one space, while a browser draws U+1680 as a stroke and form feed or another control
+  character as a glyph of its own.
 
 The fingerprint (section 2.2) covers the nine strings but neither the heading nor the nesting,
 so both are checked here. Words the fingerprint would not cover must never be accepted unseen,
