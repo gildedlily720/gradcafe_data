@@ -51,7 +51,7 @@ from urllib.parse import urljoin, urlsplit
 from bs4 import BeautifulSoup, ParserRejectedMarkup
 from bs4.element import NavigableString, PreformattedString, Tag
 
-from ..config import Settings, program_from_project
+from ..config import Settings, program_from_project, started_with_db
 from ..http import Http, Response, remember_secret_text, scrub
 from ..models import SRC_SENATE
 from ..store import Store
@@ -1788,9 +1788,12 @@ class _Recovery:
 
 def _agreement_command() -> str:
     """The command that shows the agreement, as typed where commands are typed. These words reach the
-    web terminal and the brief, so no path outside the project folder is in them."""
+    web terminal and the brief, so no path outside the project folder is in them: a desk started with
+    --db is told to use that --db again (the command reads the desk's database), without its path."""
     name = program_from_project()
-    return f"`{name} senate-agreement`" + ("" if name == "insiderdesk" else " in the project folder")
+    where = "" if name == "insiderdesk" else " in the project folder"
+    db = ", with the --db the desk was started with" if started_with_db() else ""
+    return f"`{name} senate-agreement`{where}{db}"
 
 
 class SenateEFD:

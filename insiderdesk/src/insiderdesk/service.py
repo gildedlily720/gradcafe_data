@@ -19,6 +19,7 @@ to run as root: the service belongs to your own user.
 
 from __future__ import annotations
 
+import errno
 import http.client
 import logging
 import os
@@ -216,6 +217,7 @@ class State:
     pid: int | None = None
     summary: str = "not loaded"
     problem: str = ""  # why the service manager could not be asked
+    pending: bool = False  # not running now, but its service manager starts it again by itself
 
 
 class Launchd:
@@ -289,7 +291,7 @@ class Launchd:
             last = fields.get("last exit code", "")
             if last and last != "(never exited)":
                 summary += f" (last exit: {last})"
-        return State(loaded=True, running=running, pid=pid, summary=summary)
+        return State(loaded=True, running=running, pid=pid, summary=summary, pending=not running)
 
     def reload(self) -> tuple[bool, str]:
         return True, ""
@@ -358,7 +360,8 @@ class Launchd:
 
 
 class Systemd:
-    """A systemd user unit in ``~/.config/systemd/user``, run by your user's service manager."""
+    """A systemd user unit, run by your user's service manager, in the folder that manager reads unit
+    files from (normally ``~/.config/systemd/user``)."""
 
     name = "systemd"
     title = "systemd (Linux)"
@@ -367,12 +370,37 @@ class Systemd:
         self.run = run
         self.home = Path.home() if home is None else home
         self.user = user or os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+        self._folder: tuple[Path, str] | None = None
 
     @property
     def path(self) -> Path:
-        base = os.environ.get("XDG_CONFIG_HOME", "")
-        root = Path(base) if base and Path(base).is_absolute() else self.home / ".config"
-        return root / "systemd" / "user" / UNIT_NAME
+        return self.folder / UNIT_NAME
+
+    @property
+    def folder(self) -> Path:
+        return self._unit_folder()[0]
+
+    @property
+    def folder_from(self) -> str:
+        """Where :attr:`folder` was learnt: "manager", "shell" (this shell's XDG_CONFIG_HOME) or "default"."""
+        return self._unit_folder()[1]
+
+    def _unit_folder(self) -> tuple[Path, str]:
+        """The folder your user's service manager reads the unit files you write from. The manager says:
+        its search path (UnitPath) begins with that folder's ".control" twin. Only when it cannot be asked
+        is this shell's XDG_CONFIG_HOME used, which the manager may not share (a shell's own settings
+        never reach it), then ~/.config."""
+        if self._folder is None:
+            answer = self._systemctl("show", "--property=UnitPath", "--value")
+            words = answer.stdout.split() if answer.returncode == 0 else []
+            first = words[0] if words else ""
+            if os.path.isabs(first) and first.endswith("/systemd/user.control"):
+                self._folder = (Path(first[: -len(".control")]), "manager")
+            elif (base := os.environ.get("XDG_CONFIG_HOME", "")) and Path(base).is_absolute():
+                self._folder = (Path(base) / "systemd" / "user", "shell")
+            else:
+                self._folder = (self.home / ".config" / "systemd" / "user", "default")
+        return self._folder
 
     def unsafe(self, plan: Plan) -> list[str]:
         paths = [plan.workdir, plan.log_path, *plan.command, *plan.environment.values()]
@@ -426,20 +454,28 @@ class Systemd:
         if answer.returncode != 0:
             return State(problem=_one_line((answer.stderr or answer.stdout).strip()))
         props = dict(line.partition("=")[::2] for line in answer.stdout.splitlines() if "=" in line)
-        if props.get("LoadState") != "loaded":
-            return State()
         pid = int(props.get("MainPID") or 0) or None
-        running = props.get("ActiveState") == "active" and pid is not None
+        active = props.get("ActiveState", "")
+        # A unit whose file was removed while it ran stays with the manager, "not-found", until it stops.
+        if props.get("LoadState") != "loaded" and pid is None and active in ("", "inactive", "failed"):
+            return State()
+        running = active == "active" and pid is not None
         summary = (
             f"running, process {pid}"
             if running
-            else f"loaded, {props.get('ActiveState', '?')} ({props.get('SubState', '?')})"
+            else f"loaded, {active or '?'} ({props.get('SubState', '?')})"
         )
+        if props.get("LoadState") == "not-found":
+            summary += ", its unit file removed"
         if props.get("NRestarts", "0") not in ("", "0"):
             summary += f", restarted {props['NRestarts']} times"
         if not running and props.get("ExecMainStatus", "0") not in ("", "0"):
             summary += f" (last exit: {props['ExecMainStatus']})"
-        return State(loaded=True, running=running, pid=pid, summary=summary)
+        pending = not running and active in (
+            "activating",
+            "reloading",
+        )  # auto-restart: waiting to start again
+        return State(loaded=True, running=running, pid=pid, summary=summary, pending=pending)
 
     def reload(self) -> tuple[bool, str]:
         answer = self._systemctl("daemon-reload")
@@ -468,9 +504,17 @@ class Systemd:
         return True, ""
 
     def remove(self) -> None:
+        self._systemctl("stop", UNIT_NAME)  # stops it even where switching it off fails
         self._systemctl("disable", "--now", UNIT_NAME)
         try:
             self.path.unlink(missing_ok=True)
+            # A disable that could not reach the manager leaves the link that switched it on, now to nothing.
+            wants = self.folder / "default.target.wants" / UNIT_NAME
+            try:
+                if os.path.islink(wants) and not os.path.exists(wants):
+                    wants.unlink()
+            except OSError:
+                pass  # it leads nowhere: the manager passes it over
         finally:  # stopped and switched off either way
             self._systemctl("daemon-reload")
             self._systemctl("reset-failed", UNIT_NAME)
@@ -485,6 +529,7 @@ class Systemd:
 
     def remove_commands(self) -> list[list[str]]:
         return [
+            ["systemctl", "--user", "stop", UNIT_NAME],
             ["systemctl", "--user", "disable", "--now", UNIT_NAME],
             ["rm", str(self.path)],
             ["systemctl", "--user", "daemon-reload"],
@@ -670,6 +715,29 @@ def _stat(path: Path) -> os.stat_result | None:
         return None
 
 
+def _new_folder(home: Path) -> Path:
+    """A folder name that nothing in ``home`` has yet, for records moved out of a folder they cannot
+    stay in. The commands made with it create it with mkdir, which stops them if something has taken
+    the name since: they never put a database beside, or over, another one."""
+    for number in range(1, 100):
+        name = DATA_FOLDER if number == 1 else f"{DATA_FOLDER}-{number}"
+        if not os.path.lexists(home / name):
+            return Path(name)
+    return Path(DATA_FOLDER)
+
+
+def _present(path: Path) -> bool:
+    """Whether ``path`` is there (a link that leads nowhere is); true when that cannot be told, inside
+    a folder closed to you."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:  # a loop of links on the way leads nowhere; a refusal tells nothing
+        return exc.errno != errno.ELOOP
+    return True
+
+
 def _under(path: Path, folder: Path) -> bool:
     """Whether ``path`` is ``folder`` or inside it (as written: no link is followed)."""
     return path == folder or folder in path.parents
@@ -733,10 +801,17 @@ def _blocked(plan: Plan, backend: Launchd | Systemd) -> list[Blocked]:
 
 def _say_blocked(blocked: list[Blocked], plan: Plan, backend: Launchd | Systemd, say: Say) -> None:
     """What stops the install, and the commands that give each thing back. Someone else's folder or
-    file is given back with chown only inside your home folder: anywhere else, the desk should use a
-    folder of your own instead."""
+    file is given back with chown only inside your home folder, or inside a folder of your own:
+    anywhere else, the desk should use a folder of your own instead, with its records copied there."""
     me = _euid()
     home = Path(os.path.realpath(backend.home))
+
+    def yours_around(item: Blocked) -> bool:  # in your home folder, or in a folder of your own
+        if _under(item.path, home):
+            return True
+        around = _stat(item.path.parent)
+        return around is not None and around.st_uid == me
+
     say("")
     say("cannot install yet: the desk needs these, and you cannot use them:")
     for item in blocked:
@@ -749,9 +824,9 @@ def _say_blocked(blocked: list[Blocked], plan: Plan, backend: Launchd | Systemd,
         say(f"  {item.path} ({whose})")
     in_the_way = [item for item in blocked if item.not_folder]
     closed = [item for item in blocked if not item.not_folder]
-    theirs = [item for item in closed if item.owner != me and _under(item.path, home)]
+    theirs = [item for item in closed if item.owner != me and yours_around(item)]
     mine = [item for item in closed if item.owner == me]
-    elsewhere = [item for item in closed if item.owner != me and not _under(item.path, home)]
+    elsewhere = [item for item in closed if item.owner != me and not yours_around(item)]
     if in_the_way:  # no access to give: a folder cannot be made where a file is
         desk = any(not item.service for item in in_the_way)
         say(
@@ -780,30 +855,41 @@ def _say_blocked(blocked: list[Blocked], plan: Plan, backend: Launchd | Systemd,
             say("Anything Finder shows as locked (File > Get Info > Locked) needs unlocking there as well.")
     # Never advise taking over a folder or file outside your home folder: choose another place instead.
     last = "Then install again."
-    if any(item.records for item in elsewhere):  # a new place alone would start from an empty database
-        real = Path(os.path.realpath(plan.db_path))
-        copy = f"~/{DATA_FOLDER}/{shlex.quote(real.name)}"
+    real = Path(os.path.realpath(plan.db_path))
+    known = _stat(real) is not None
+    unseen = not known and _stat(real.parent) is not None and not _access(real.parent, os.X_OK)
+    if any(not item.service for item in elsewhere) and (known or unseen):
+        # A new place alone would start the desk again from an empty database: copy the records there.
+        folder = _new_folder(backend.home)
+        copy = f"~/{folder}/{shlex.quote(real.name)}"
         say(
-            "The database there holds the desk's records. To keep them, copy it into a folder of your own "
-            "while no desk runs on it, with the files beside it that start with its name, and make the "
-            "copies yours:"
+            f"The database there {'holds' if known else 'may hold'} the desk's records. To keep them, copy it, "
+            "with the files beside it that start with its name, into a new folder of your own while no desk "
+            "runs on it, and make the copies yours:"
         )
-        say(f"  mkdir -p ~/{DATA_FOLDER}")
-        say(f'  sudo sh -c \'cp "$1"* "$2"\' sh {shlex.quote(str(real))} ~/{DATA_FOLDER}/')
-        say(f'  sudo chown "$(id -un)" {copy}*')
+        say(
+            f'  mkdir ~/{folder} && sudo sh -c \'cp "$1"* "$2"\' sh {shlex.quote(str(real))} ~/{folder}/ && '
+            f'sudo chown "$(id -un)" {copy}*'
+        )
+        if not known:
+            say(
+                "If cp finds nothing to copy, there are no records to keep: choose any file in a folder of your own."
+            )
         if plan.db_given:
             last = f"Then install again with --db pointing at the copy: `{config.program()} service install --db {copy}`."
         else:
-            last = f"Then set INSIDERDESK_DB=~/{DATA_FOLDER}/{real.name} in your .env, and install again."
+            last = f"Then set INSIDERDESK_DB=~/{folder}/{real.name} in your .env, and install again."
     elif any(not item.service for item in elsewhere):
         say("Point --db or INSIDERDESK_DB at a file in a folder of your own.")
     if any(item.service for item in elsewhere):
         where = backend.path.parent
-        xdg = os.environ.get("XDG_CONFIG_HOME", "") if backend.name == "systemd" else ""
-        if xdg and os.path.isabs(xdg):
+        if backend.name == "systemd" and getattr(backend, "folder_from", "") == "shell":
+            # Its user's service manager could not be asked, so the folder came from this shell, whose
+            # XDG_CONFIG_HOME the manager does not see: it reads ~/.config unless told otherwise at login.
             say(
-                f"The service file goes in {where}, inside XDG_CONFIG_HOME ({xdg}): point XDG_CONFIG_HOME at "
-                "a folder of your own, or unset it."
+                f"The service file goes in {where} because this shell sets XDG_CONFIG_HOME "
+                f"({os.environ.get('XDG_CONFIG_HOME', '')}). Your user's service manager reads unit files from "
+                "~/.config/systemd/user unless it was told otherwise at login: run `unset XDG_CONFIG_HOME`."
             )
         else:
             say(
@@ -820,7 +906,7 @@ def _checkout(folder: Path, top: Path) -> Path:
     for candidate in (folder, *folder.parents):
         if top not in candidate.parents:
             break
-        if (candidate / ".git").exists():
+        if os.path.lexists(candidate / ".git"):  # one that cannot be looked at counts as none
             return candidate
     return folder
 
@@ -867,7 +953,9 @@ def _notes(plan: Plan, backend: Launchd | Systemd) -> list[str]:
 def _mac_notes(plan: Plan, backend: Launchd | Systemd, env_file: Path) -> list[str]:
     """The folders macOS guards (:data:`PROTECTED`): where the desk, its database or its settings
     folder stands in one, what to move where, and the commands that set the service up again after.
-    Symbolic links are followed, as the desk follows them."""
+    Symbolic links are followed, as the desk follows them. A database note comes before the desk's own
+    note: followed in the order printed, the records are in their new place before the service is set
+    up there."""
     notes: list[str] = []
     homes = list(dict.fromkeys((backend.home, Path(os.path.realpath(backend.home)))))
 
@@ -886,10 +974,16 @@ def _mac_notes(plan: Plan, backend: Launchd | Systemd, env_file: Path) -> list[s
     command = config.program()
     python = f"python{sys.version_info[0]}.{sys.version_info[1]}"  # the one this desk runs on
     real_db = Path(os.path.realpath(plan.db_path))
-    data = Path(DATA_FOLDER)
+    given_db = Path(os.path.realpath(plan.db_path.parent)) / plan.db_path.name  # a link at the end kept
+    env_db = plan.file_values.get("INSIDERDESK_DB", "")
+    env_db_fixed = (
+        not plan.db_given and Path(env_db).expanduser().is_absolute()
+    )  # stays when the project moves
+    data = _new_folder(backend.home)
 
     moved: Path | None = None  # what the desk's own note says to move into the home folder
-    new = Path()  # its place there, from the home folder
+    goes: Path | None = None  # what surely goes with it: all of a checkout, of loose files the desk's own
+    new = Path()  # its place in the home folder
     project = guarded(plan.workdir)
     if project:
         name, home = project
@@ -898,23 +992,32 @@ def _mac_notes(plan: Plan, backend: Launchd | Systemd, env_file: Path) -> list[s
             top = top / plan.workdir.relative_to(top).parts[0]
         checkout = _checkout(plan.workdir, top)
         if checkout == top:  # the project's files lie loose in the guarded folder itself
-            moved, new = top, Path("insiderdesk")
-            move = f"move the project's files out of ~/{top.relative_to(home).as_posix()} into a folder of their own"
+            moved, new, goes = top, Path("insiderdesk"), plan.workdir / "var"
+            move = (
+                f"move the project's files out of ~/{top.relative_to(home).as_posix()} into a folder of their own"
+                + (", its var folder with the database too" if _under(real_db, goes) else "")
+            )
         else:
-            moved, new = checkout, Path(checkout.name)
+            moved, new, goes = checkout, Path(checkout.name), checkout
             move = f"move the whole project ({checkout}) into your home folder"
 
     def moves(path: Path) -> bool:
         """Whether ``path`` moves with the project."""
-        return moved is not None and _under(path, moved)
+        return goes is not None and _under(path, goes)
 
     # The database holds the desk's records. One that moves with the project needs no note of its own.
     db_note = ""
     db_instead = ""  # the place that note points --db at, for the desk's own note to use as well
+    db_moves_out = False  # that note moves the records
     db_shown = str(plan.db_path) if plan.db_path == real_db else f"{plan.db_path}, which leads to {real_db}"
     found = None if moves(real_db) else guarded(real_db)
-    link_stays = not moves(Path(os.path.realpath(plan.db_path.parent)) / plan.db_path.name)
-    through = None if found or moves(real_db) or not link_stays else guarded(plan.db_path)
+    # A link in a guarded folder on the way to it: the path as written, the file itself or a folder above
+    # it (a ".." is never a link: a path that only passes through and out again leads past no link there).
+    link = next(
+        (path for path in (plan.db_path, *plan.db_path.parents) if os.path.islink(path) and guarded(path)),
+        None,
+    )
+    through = None if found or moves(real_db) or moves(given_db) or link is None else guarded(link)
     if found or through:
         if through:  # a link in a guarded folder, to a file outside them
             what = f"The database ({db_shown}) is reached through ~/{through[0]}, {guard}."
@@ -924,12 +1027,12 @@ def _mac_notes(plan: Plan, backend: Launchd | Systemd, env_file: Path) -> list[s
             plain, db_instead = f"~/{target.as_posix()}", f"~/{shlex.quote(target.as_posix())}"
             what = (
                 f"The database ({db_shown}) "
-                + ("would be made" if _stat(real_db) is None else "is")
+                + ("is" if _present(real_db) else "would be made")
                 + f" inside ~/{found[0]}, {guard}."
             )
-        if through or _stat(real_db) is None:  # nothing to move: another place is enough
+        if through or not _present(real_db):  # nothing to move: another place is enough
             if plan.db_given:
-                point = "at the file itself" if through else "outside it, such as"
+                point = "at the file itself" if through else "at a file outside it"
                 how = f"Install again with --db pointing {point}: `{command} service install --db {db_instead}`."
             elif through:
                 how = (
@@ -943,38 +1046,54 @@ def _mac_notes(plan: Plan, backend: Launchd | Systemd, env_file: Path) -> list[s
                 )
             db_note = f"{what} {how}"
         else:  # it holds the records: a new place alone would start again from an empty database
-            steps = f"{command} service uninstall && mkdir -p ~/{data} && mv -i {shlex.quote(str(real_db))}* ~/{data}/"
+            db_moves_out = True
+            # mkdir, not mkdir -p: a folder that is there already stops it all before anything is moved.
+            steps = (
+                f"mkdir ~/{data} && {command} service uninstall && mv {shlex.quote(str(real_db))}* ~/{data}/"
+            )
             if plan.db_given:
                 how = f"`{steps} && {command} service install --db {db_instead}`."
             else:
                 how = f"`{steps}`, then set INSIDERDESK_DB={plain} in your .env and run `{command} service install`."
-            db_note = f"{what} To move it out, with the files beside it that start with its name: {how}"
+            db_note = (
+                f"{what} To move it, with the files beside it that start with its name, into a new folder "
+                f"~/{data}: {how}"
+            )
+    if db_note:
+        notes.append(db_note)
 
     if project and moved is not None:
         dest = new / plan.workdir.relative_to(moved)
-        db_arg, stale = "", ""
-        if moves(real_db):
+        db_arg, env_step = "", ""
+        if moves(real_db):  # the records go along: name their new place
             new_db = new / real_db.relative_to(moved)
             if plan.db_given:
                 db_arg = f" --db ~/{shlex.quote(new_db.as_posix())}"
-            elif Path(plan.file_values.get("INSIDERDESK_DB", "")).expanduser().is_absolute():
-                stale = (
-                    f" Before that, set INSIDERDESK_DB in your .env to ~/{new_db.as_posix()}: it names the "
-                    "old place."
+            elif env_db_fixed:
+                env_step = (
+                    f", and set INSIDERDESK_DB in your .env to ~/{new_db.as_posix()}: it names the old place"
                 )
-        elif plan.db_given:
-            db_arg = f" --db {db_instead or shlex.quote(str(plan.db_path))}"
+        elif plan.db_given:  # they stay: name the file itself, a link to it may move or go
+            db_arg = f" --db {db_instead or shlex.quote(str(real_db))}"
+        elif not db_note and (moves(plan.db_path) or moves(given_db) or (env_db and not env_db_fixed)):
+            # They stay, and the desk reaches them through the project folder (a link in it, or an
+            # INSIDERDESK_DB taken from it): after the move, that way leads elsewhere.
+            env_step = (
+                f", and set INSIDERDESK_DB={real_db} in your .env, the file itself: the desk now reaches it "
+                "through the project folder, which moves"
+            )
         again = (
             f"cd ~/{shlex.quote(dest.as_posix())} && {python} -m venv --clear .venv && "
             f".venv/bin/pip install -e . && .venv/bin/insiderdesk service install{db_arg}"
         )
-        notes.append(
-            f"The desk is inside ~/{project[0]}, {guard}. To avoid that, run `{command} service uninstall`, "
-            f"then {move}, for example to ~/{new}. A .venv does not survive a move, so then make it again "
-            f"and install from there: `{again}`{stale}"
+        start = (
+            "Once the database is moved as the note above says, run" if db_moves_out else "To avoid that, run"
         )
-    if db_note:
-        notes.append(db_note)
+        notes.append(
+            f"The desk is inside ~/{project[0]}, {guard}. {start} `{command} service uninstall`, then {move}, "
+            f"for example to ~/{new}{env_step}. A .venv does not survive a move, so then make it again and "
+            f"install from there: `{again}`"
+        )
 
     settings_home = plan.environment.get("INSIDERDESK_HOME", "")
     if settings_home:  # the desk reads the .env there first: macOS may keep the service from reading it
@@ -1072,7 +1191,7 @@ def install(
         say("Nothing was changed (--dry-run).")
         return 0
 
-    existed = backend.path.exists()
+    existed = _present(backend.path)
     try:
         _private_log(plan.log_path)
         _write(backend.path, content)
@@ -1153,7 +1272,7 @@ def install(
 
 def uninstall(backend: Launchd | Systemd, *, say: Say, dry_run: bool = False) -> int:
     state = backend.state()
-    present = backend.path.exists()
+    present = _present(backend.path)
     if not present and not state.loaded:
         say(f"insiderdesk service: not installed ({backend.path} does not exist), nothing to remove.")
         return 0
@@ -1164,22 +1283,46 @@ def uninstall(backend: Launchd | Systemd, *, say: Say, dry_run: bool = False) ->
         say("Nothing was changed (--dry-run).")
         return 0
     log_path = backend.installed_log()
+    kept: OSError | None = None
     try:
         backend.remove()
-    except OSError as exc:  # its folder closed to you, for instance: the desk is stopped all the same
+    except OSError as exc:  # its folder closed to you, for instance
+        kept = exc
+    after = backend.state()  # what happened, not what was asked for
+    if after.running or after.pending or after.problem or kept is not None:
         path = shlex.quote(str(backend.path))
-        say(f"insiderdesk service: stopped, but could not remove {backend.path}: {exc.strerror or exc}.")
         if backend.name == "launchd":
-            say(
-                f"While it is there, the service starts again when you next log in. Remove it with `sudo rm {path}`."
-            )
+            stop = f"launchctl bootout gui/{getattr(backend, 'uid', os.getuid())}/{LABEL}"
+            back = "the service starts again when you next log in"
+            remove = f"`sudo rm {path}`"
         else:
+            stop = f"systemctl --user stop {UNIT_NAME}"
+            back = "the service may start again when your user's service manager starts"
+            remove = f"`sudo rm {path}`, then `systemctl --user daemon-reload`"
+        if after.running:
+            say(f"insiderdesk service: the desk still runs ({after.summary}). `{stop}` stops it.")
+        elif after.pending:
             say(
-                f"It is switched off and does not start again by itself. Remove it with `sudo rm {path}`, "
-                "then run `systemctl --user daemon-reload`."
+                f"insiderdesk service: the service is still loaded ({after.summary}) and starts the desk again "
+                f"by itself. `{stop}` stops it."
             )
+        elif after.problem:
+            say(
+                f"insiderdesk service: could not ask {backend.name} whether the desk still runs "
+                f"({after.problem}). If it does, `{stop}` stops it: run that in a login of your own (the "
+                "console, or ssh), not through su or sudo."
+            )
+        if kept is not None:
+            done = "" if after.running or after.pending or after.problem else "stopped, but "
+            say(f"insiderdesk service: {done}could not remove {backend.path}: {kept.strerror or kept}.")
+            say(f"While it is there, {back}. Remove it with {remove}.")
+        else:
+            say(f"{backend.path} was removed, so once stopped the desk does not start again by itself.")
         return 1
-    say(f"insiderdesk service: stopped, and removed {backend.path}.")
+    if present:
+        say(f"insiderdesk service: stopped, and removed {backend.path}.")
+    else:  # its file was gone already, the desk still running
+        say(f"insiderdesk service: stopped ({backend.path} was gone already).")
     say(
         "The database"
         + (f" and the log ({log_path})" if log_path else " and the log")
@@ -1197,7 +1340,7 @@ def status(
 ) -> int:
     say(f"insiderdesk service: {backend.title}")
     state = backend.state()
-    present = backend.path.exists()
+    present = _present(backend.path)
     if not present and not state.loaded:
         setup = f"`{config.program()} service install` sets it up"
         say(f"  installed      no ({'cannot ask: ' + state.problem if state.problem else setup})")

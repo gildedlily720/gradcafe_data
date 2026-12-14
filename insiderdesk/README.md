@@ -357,8 +357,9 @@ small rented server (with what one cost on 2026-12-14), and the alerts on your p
   desk starts when you log in and again whenever it stops, and runs with `--stay-awake`, which keeps a
   Mac on its power adapter from going to sleep (`caffeinate -s`). A closed lid, or a Mac on battery,
   still sleeps: the desk pauses with it and carries on when it wakes. On Linux it writes a systemd
-  user unit, `~/.config/systemd/user/insiderdesk.service`, which keeps running after you log out
-  only once lingering is on for your user (`loginctl enable-linger`); install and status say which.
+  user unit where your user's service manager reads them, normally
+  `~/.config/systemd/user/insiderdesk.service`, which keeps running after you log out only once
+  lingering is on for your user (`loginctl enable-linger`); install and status say which.
   Either way the service reads its settings from the `.env` files only, never from the shell that
   installed it, and its log is `desk.log` beside the database (`var/desk.log`).
   `.venv/bin/insiderdesk service status` says how it is doing;

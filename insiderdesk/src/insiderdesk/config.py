@@ -230,15 +230,28 @@ def program() -> str:
 def program_from_project() -> str:
     """:func:`program`, for words that may leave this computer (the web terminal, the brief): never a
     path outside the project folder, which would name the home folder and with it the user. A program
-    inside the project folder, such as ``.venv/bin/insiderdesk``, is named from there."""
+    inside the project folder, such as ``.venv/bin/insiderdesk``, is named from there. The project
+    folder must be a checkout of the desk: without one, PROJECT_DIR is only the folder the desk was
+    started in, which may be the home folder or the top of the disk."""
     name = program()
     if name == "insiderdesk":
         return name
-    try:
-        inside = Path(os.path.realpath(sys.argv[0])).relative_to(PROJECT_DIR)
-    except ValueError:
+    if not ((PROJECT_DIR / "pyproject.toml").is_file() and (PROJECT_DIR / "src" / "insiderdesk").is_dir()):
         return "insiderdesk"
-    return shlex.quote(inside.as_posix())
+    # As typed first: a .venv that is a link to a folder elsewhere is still the project's .venv.
+    for path in (os.path.abspath(sys.argv[0]), os.path.realpath(sys.argv[0])):
+        try:
+            inside = Path(path).relative_to(PROJECT_DIR)
+        except ValueError:
+            continue
+        if ".." not in inside.parts:
+            return shlex.quote(inside.as_posix())
+    return "insiderdesk"
+
+
+def started_with_db() -> bool:
+    """Whether this desk was started with --db: then a command it tells you to run needs that --db too."""
+    return any(arg == "--db" or arg.startswith("--db=") for arg in sys.argv[1:])
 
 
 def webhook_problem(url: str) -> str | None:

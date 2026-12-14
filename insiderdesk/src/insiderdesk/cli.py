@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import signal
 import socket
 import sys
@@ -22,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import __version__
 from .briefing import BIDI_CONTROLS, number, plain, usd
-from .config import ENV_VARS, SENSITIVE, Settings, env_example, program
+from .config import ENV_VARS, SENSITIVE, Settings, env_example, program, started_with_db
 from .models import BOT_TITLES, BOTS, KIND_CONGRESS_TRADE, SIGNAL_KINDS
 
 if TYPE_CHECKING:
@@ -221,9 +222,12 @@ def _desk_busy(exc: Exception, settings: Settings) -> int:
     name = program()
     # The desk in the way most likely serves its terminal on the usual port: a view beside it takes another.
     port = settings.port + 1 if settings.port < 65535 else settings.port - 1
+    db = getattr(exc, "db", None)
+    # The view must open the same database: name it when this desk was not on the usual one.
+    on_db = f" --db {shlex.quote(str(db))}" if db is not None and started_with_db() else ""
     out(
         f"Stop that desk first. To look at it meanwhile, open its terminal if it serves one, or run "
-        f"`{name} serve --port {port}` for a read-only view beside it."
+        f"`{name} serve --port {port}{on_db}` for a read-only view beside it."
     )
     if installed and service_pid is not None and service_pid == getattr(exc, "pid", None):
         out(
