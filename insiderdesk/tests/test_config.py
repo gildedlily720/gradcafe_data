@@ -374,27 +374,12 @@ def test_a_pip_user_install_run_as_a_module_is_named_by_its_script(tmp_path, mon
     (user_site / "insiderdesk").mkdir(parents=True)
     scripts = home / ".local" / "bin"
     scripts.mkdir(parents=True)
-    python = tmp_path / "usr" / "local" / "bin" / "python3.13"  # outside the home folder
-    python.parent.mkdir(parents=True)
-    python.write_text("")
-    monkeypatch.setattr(config.sys, "executable", str(python))
     script = scripts / "insiderdesk"
-    script.write_text(f"#!{python}\n")
+    script.write_text("#!/bin/sh\n")
     script.chmod(0o755)
     monkeypatch.setattr(site, "getusersitepackages", lambda: str(user_site))
     monkeypatch.setattr(sysconfig, "get_path", lambda name, scheme=None, *args, **kwargs: str(scripts))
     monkeypatch.setattr(config, "PACKAGE_DIR", user_site / "insiderdesk")
-    assert config._user_script() == str(script)
-    # Written since by another Python's pip --user (all share ~/.local/bin on Linux): it runs another
-    # installation, so it is not named. A link to this Python is this Python.
-    other = tmp_path / "usr" / "bin" / "python3.10"
-    other.parent.mkdir(parents=True)
-    other.write_text("")
-    for shebang, named in ((f"#!{other}\n", False), ("#!/bin/sh\n", False), ("print()\n", False)):
-        script.write_text(shebang)
-        assert (config._user_script() == str(script)) is named, shebang
-    (tmp_path / "usr" / "bin" / "python3").symlink_to(python)
-    script.write_text(f"#!{tmp_path / 'usr' / 'bin' / 'python3'}\n")
     assert config._user_script() == str(script)
     script.chmod(0o644)  # not a program
     assert config._user_script() is None
@@ -410,6 +395,7 @@ def test_a_pip_user_install_run_as_a_module_is_named_by_its_script(tmp_path, mon
     monkeypatch.chdir(home)
     monkeypatch.setattr(config.shutil, "which", lambda name: None)
     monkeypatch.setattr(config, "_as_module", lambda: True)
+    monkeypatch.setattr(config.sys, "executable", str(tmp_path / "usr" / "local" / "bin" / "python3.13"))
     assert config.command_for_others("senate-agreement", home / "var" / "insiderdesk.db") == (
         "`.local/bin/insiderdesk senate-agreement` in your home folder"
     )

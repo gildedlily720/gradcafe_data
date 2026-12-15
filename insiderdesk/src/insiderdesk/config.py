@@ -307,17 +307,7 @@ def _user_script() -> str | None:
     if not user_site or not scripts or Path(os.path.realpath(user_site)) not in PACKAGE_DIR.parents:
         return None
     script = os.path.join(scripts, "insiderdesk")
-    if not (os.path.isfile(script) and os.access(script, os.X_OK)):
-        return None
-    # Another Python's pip --user may have written it since (on Linux all their scripts share one folder):
-    # only a script that runs this very Python runs this desk.
-    try:
-        with open(script, "rb") as handle:
-            first = handle.readline(4096).decode("utf-8", "replace")
-        words = first[2:].split() if first.startswith("#!") else []
-        return script if words and os.path.samefile(words[0], sys.executable) else None
-    except OSError:
-        return None
+    return script if os.path.isfile(script) and os.access(script, os.X_OK) else None
 
 
 def _named_from(folder: Path) -> str | None:
