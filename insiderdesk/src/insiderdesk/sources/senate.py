@@ -2252,10 +2252,11 @@ class SenateEFD:
 
     def _pause_reason(self, pause: dict[str, Any]) -> str:
         reference = f" (X-Request-ID {pause['request_id']})" if pause.get("request_id") else ""
+        # The command last: what it needs (a --db, INSIDERDESK_HOME) follows it, and the sentence ends there.
         return (
             f"Senate feed is paused until {pause['until']}: {pause['reason']}{reference}. Nothing is sent to "
-            f"efdsearch.senate.gov before then; {_agreement_command(self.settings)} tests access and lifts the pause "
-            "if the site answers."
+            "efdsearch.senate.gov before then. To test access, and lift the pause if the site answers, run "
+            f"{_agreement_command(self.settings)}."
         )
 
     # -- cookies ---------------------------------------------------------------------------------

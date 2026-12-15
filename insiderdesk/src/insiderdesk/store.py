@@ -505,16 +505,26 @@ class OutdatedDatabase(sqlite3.DatabaseError):
 
 
 class DatabaseUnavailable(sqlite3.OperationalError):
-    """The database file cannot be opened at all: a folder where the file should be, a loop of links, a
-    name too long, a folder that cannot be made. Said in one sentence that names the path (the command
-    line prints it), not as SQLite's "unable to open database file"."""
+    """The database file cannot be opened, or not for writing: a folder where the file should be, a loop
+    of links, a name too long, a folder that cannot be made, a file or folder that is not yours. Said in
+    one sentence that names the path (the command line prints it, with what a run with sudo left
+    behind and how to give it back), not as SQLite's "unable to open database file". Another file is
+    advised only where no database file is there: its records would be left behind."""
 
     def __init__(self, path: Path, reason: str):
         self.path = path
-        super().__init__(
-            f"cannot open the database {path}: {reason}. Point --db or INSIDERDESK_DB at a file in a folder "
-            "of your own."
+        elsewhere = (
+            "" if os.path.isfile(path) else " Point --db or INSIDERDESK_DB at a file in a folder of your own."
         )
+        super().__init__(f"cannot open the database {path}: {reason}.{elsewhere}")
+
+
+def _unusable(exc: sqlite3.OperationalError, path: Path) -> bool:
+    """Whether SQLite's ``exc`` says the database at ``path`` cannot be opened, or not for writing (a file
+    that is not yours, in a folder that is not yours, opens for reading only), rather than something
+    gone wrong inside it."""
+    words = str(exc)
+    return "unable to open" in words or "readonly database" in words or os.path.isdir(path)
 
 
 def _why_unavailable(path: Path, exc: BaseException) -> str:
@@ -532,6 +542,8 @@ def _why_unavailable(path: Path, exc: BaseException) -> str:
         return f"{exc.strerror or exc}{where}"
     if not os.access(path.parent, os.W_OK | os.X_OK):  # SQLite makes its -wal and -shm files beside it
         return f"its folder ({path.parent}) cannot be written to here"
+    if "readonly database" in str(exc):
+        return "it cannot be written to here"
     return str(exc)
 
 
@@ -595,17 +607,23 @@ class Store:
         try:
             self._anchor = self._connect(anchor=True)  # keeps an in-memory database alive
         except sqlite3.OperationalError as exc:
-            if self._memory or not ("unable to open" in str(exc) or os.path.isdir(self.path)):
+            if self._memory or not _unusable(exc, self.path):
                 raise
             raise DatabaseUnavailable(self.path, _why_unavailable(self.path, exc)) from exc
-        with self._anchor:
-            self._anchor.executescript(SCHEMA)
-            self._migrate(self._anchor)
-            self._anchor.execute(
-                "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (str(SCHEMA_VERSION),),
-            )
+        try:
+            with self._anchor:
+                self._anchor.executescript(SCHEMA)
+                self._migrate(self._anchor)
+                self._anchor.execute(
+                    "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (str(SCHEMA_VERSION),),
+                )
+        except sqlite3.OperationalError as exc:  # its first write: a file opened for reading only fails here
+            if self._memory or not _unusable(exc, self.path):
+                raise
+            self.close()
+            raise DatabaseUnavailable(self.path, _why_unavailable(self.path, exc)) from exc
 
     @staticmethod
     def _migrate(conn: sqlite3.Connection) -> None:

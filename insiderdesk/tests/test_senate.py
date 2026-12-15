@@ -3087,3 +3087,25 @@ def test_live_search_and_one_report(tmp_path: Path):
         assert fetched.filed_precision == "minute" and fetched.filed_at
         assert fetched.extra["stated_total"] == len(fetched.rows)
         assert fetched.warnings == []
+
+
+def test_the_pause_sentence_ends_with_the_command_and_what_it_needs(tmp_path, monkeypatch):
+    """The command that lifts a pause comes last, so what it needs (--db, INSIDERDESK_HOME) closes the
+    sentence: never "... set as it is for this desk tests access"."""
+    from insiderdesk import config as config_module
+    from insiderdesk.sources import senate as senate_module
+
+    pause = {"until": "2026-12-15T22:00:00Z", "reason": "the site refused a request (HTTP 403)"}
+    for command in (
+        "`insiderdesk senate-agreement`",
+        "`.venv/bin/insiderdesk senate-agreement` in the project folder, with --db and the full path of the database "
+        "this desk uses, and with INSIDERDESK_HOME set as it is for this desk",
+    ):
+        monkeypatch.setattr(senate_module, "_agreement_command", lambda settings, command=command: command)
+        source = senate_module.SenateEFD.__new__(senate_module.SenateEFD)
+        source.settings = config_module.Settings.load({}, use_files=False)
+        assert source._pause_reason(pause) == (
+            "Senate feed is paused until 2026-12-15T22:00:00Z: the site refused a request (HTTP 403). Nothing is "
+            "sent to efdsearch.senate.gov before then. To test access, and lift the pause if the site answers, "
+            f"run {command}."
+        )

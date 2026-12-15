@@ -1080,3 +1080,25 @@ def test_a_read_only_store_in_a_folder_it_cannot_write_says_why(tmp_path):
         assert [p.name for p in folder.iterdir()] == ["desk.db"]
     finally:
         folder.chmod(0o755)
+
+
+def test_a_database_that_opens_for_reading_only_is_said_and_its_records_kept(tmp_path, monkeypatch):
+    """A database file of root's that you may read opens for reading only, and its first write fails.
+    That is said in a sentence, the store lets go of the file, and no other file is advised: the
+    records are in this one."""
+    from insiderdesk import store as store_module
+
+    db = tmp_path / "desk.db"
+    Store(db).close()
+
+    def read_only(conn):
+        raise sqlite3.OperationalError("attempt to write a readonly database")
+
+    monkeypatch.setattr(Store, "_migrate", staticmethod(read_only))
+    with pytest.raises(store_module.DatabaseUnavailable) as caught:
+        Store(db)
+    assert str(caught.value) == f"cannot open the database {db}: it cannot be written to here."
+    # With no file there, another one is the way: nothing is left behind.
+    assert str(
+        store_module.DatabaseUnavailable(tmp_path / "none.db", "its folder cannot be written to here")
+    ).endswith(". Point --db or INSIDERDESK_DB at a file in a folder of your own.")

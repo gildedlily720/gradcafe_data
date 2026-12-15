@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import __version__
 from .briefing import BIDI_CONTROLS, number, plain, usd
-from .config import ENV_VARS, SENSITIVE, Settings, env_example, program, started_with_db
+from .config import ENV_VARS, SENSITIVE, Settings, env_example, program, shown_path, started_with_db
 from .models import BOT_TITLES, BOTS, KIND_CONGRESS_TRADE, SIGNAL_KINDS
 
 if TYPE_CHECKING:
@@ -192,7 +192,7 @@ def _desk_banner(engine: Any, settings: Settings, url: str | None) -> None:
             enabled, why = False, f"{type(exc).__name__}: {exc}"
         state = "on" if enabled else "error" if _local_failure(bot) else "off"
         out(f"  {BOT_TITLES[name]:<15} {state:<5}  {flat(why)}".rstrip())  # reasons in one column
-    out(f"  database        {settings.db_path}")
+    out(f"  database        {shown_path(settings.db_path)}")
     if url:
         out(f"  terminal        {url}")
     out("")
@@ -671,6 +671,7 @@ async def _doctor(settings: Settings, *, offline: bool) -> int:
     from .engine import Engine
     from .scoring import load_rubric
     from .scoring.rubric import RubricError
+    from .store import DatabaseUnavailable
 
     checks: list[tuple[str, Check]] = []
 
@@ -690,13 +691,17 @@ async def _doctor(settings: Settings, *, offline: bool) -> int:
         add("setup", "scoring rubric", False, str(exc))
     try:
         engine = Engine(settings)
+    except DatabaseUnavailable as exc:  # it names the database itself
+        add("setup", "database", False, unavailable_words(exc))
+        _print_checks(checks)
+        return 1
     except Exception as exc:
         add("setup", "database", False, f"{settings.db_path}: {type(exc).__name__}: {exc}")
         _print_checks(checks)
         return 1
     try:
         store = engine.store
-        add("setup", "database", True, f"{settings.db_path} ({store.scalar('SELECT COUNT(*) FROM filings')} filings, "
+        add("setup", "database", True, f"{shown_path(settings.db_path)} ({store.scalar('SELECT COUNT(*) FROM filings')} filings, "
             f"{store.scalar('SELECT COUNT(*) FROM whale_trades')} fills, {store.scalar('SELECT COUNT(*) FROM alerts')} alerts)")  # fmt: skip
         add("setup", "bind address", *_bind_check(settings.host, settings.port))
         try:
@@ -1224,7 +1229,7 @@ def cmd_config(args: argparse.Namespace) -> int:
         rows.append([name, shown, "" if raw in (None, "") else "from your environment/.env"])
     out(table(rows, ["variable", "value in effect", ""]))
     out("")
-    out(f"database: {settings.db_path}")
+    out(f"database: {shown_path(settings.db_path)}")
     out(f"`{program()} config --example` prints a commented .env template with every description.")
     return 0
 
@@ -1490,6 +1495,14 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def unavailable_words(exc: Exception) -> str:
+    """Why the database cannot be opened, and what to do, in a sentence. The service command knows what
+    a run with sudo leaves behind and how to give it back: the words are the same as its install's."""
+    from .service import unusable_database
+
+    return unusable_database(exc.path) or str(exc)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1503,8 +1516,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:  # bad setting values surface here with a readable message
         out(f"configuration error: {exc}")
         return 2
-    except DatabaseUnavailable as exc:  # --db naming a folder, for instance: a sentence, not a traceback
-        out(str(exc))
+    except DatabaseUnavailable as exc:  # --db naming a folder, a folder a sudo run left: a sentence
+        out(unavailable_words(exc))
         return 2
     except BrokenPipeError:  # `insiderdesk stats | head`
         return 0

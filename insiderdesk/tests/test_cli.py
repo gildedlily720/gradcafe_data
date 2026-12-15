@@ -8,6 +8,7 @@ import re
 import shlex
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -1066,3 +1067,47 @@ def test_a_database_that_cannot_be_opened_is_said_in_a_sentence(env, tmp_path, m
     inside_a_file.write_text("not a folder\n")
     code, out = call(capsys, "stats", "--db", str(inside_a_file / "desk.db"))
     assert code == 2 and out.startswith(f"cannot open the database {inside_a_file / 'desk.db'}: ")
+
+
+def test_after_a_sudo_run_the_desk_names_what_it_left_and_how_to_give_it_back(
+    env, tmp_path, monkeypatch, capsys
+):
+    """One `sudo .venv/bin/insiderdesk stats` on a new desk leaves var/ root's, closed. run, stats and
+    doctor then say so, with the chown line an install gives: never another database file, which would
+    start an empty desk and strand the records."""
+    import stat
+    import types
+
+    from insiderdesk import service, store
+
+    home = Path(os.path.realpath(tmp_path)) / "home"
+    var = home / "desk" / "var"
+    var.mkdir(parents=True)
+    db = var / "insiderdesk.db"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("INSIDERDESK_DB", str(db))
+    real_stat = service._stat
+
+    def as_after_sudo(path):
+        path = Path(path)
+        if var in path.parents:
+            return None  # inside a folder you cannot look into
+        if path == var:
+            return types.SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o700)
+        return real_stat(path)
+
+    def refused(self, *, anchor=False):  # what SQLite says, run by anyone but root
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(service, "_stat", as_after_sudo)
+    monkeypatch.setattr(service, "_access", lambda path, mode: Path(path) != var)
+    monkeypatch.setattr(service, "_euid", lambda: 501)
+    monkeypatch.setattr(store.Store, "_connect", refused)
+    words = (
+        f"cannot open the database {db}: {var} belongs to root. A run with sudo most likely made it: make it "
+        f'yours again with `sudo chown -R "$(id -un)" {var}`, then try again.'
+    )
+    code, out = call(capsys, "stats")
+    assert code == 2 and out.strip() == words
+    code, out = call(capsys, "doctor", "--offline")
+    assert code == 1 and words in out and "DatabaseUnavailable" not in out

@@ -436,7 +436,10 @@ class Systemd:
                 default = self.home / ".config" / "systemd" / "user"
                 guesses = [(default, "default")]
                 shell = self._shell_config()
-                if shell is not None and shell / "systemd" / "user" != default:
+                # Another name for ~/.config (a link to it, or a path through "..") is the same folder.
+                if shell is not None and os.path.realpath(shell / "systemd" / "user") != os.path.realpath(
+                    default
+                ):
                     guesses.insert(0, (shell / "systemd" / "user", "shell"))
                 seen = [(guess, _presence(guess[0] / UNIT_NAME)) for guess in guesses]
                 certain = [guess for guess, there in seen if there is True]
@@ -496,8 +499,17 @@ class Systemd:
             "show", UNIT_NAME, "--property=LoadState,ActiveState,SubState,MainPID,NRestarts,ExecMainStatus"
         )
         if answer.returncode != 0:
-            if answer.returncode == 127 or not _systemd_booted():  # nothing to ask, so nothing that runs
-                return State(problem=_no_systemd(answer.returncode), absent=True)
+            booted = _systemd_booted()
+            if answer.returncode == 127 and booted:  # systemd runs: this shell's PATH lacks its command
+                return State(problem=_NO_SYSTEMCTL)
+            if answer.returncode == 127 or not booted:
+                if not self._seen_installed():  # nothing to ask, and nothing of the desk's: nothing runs
+                    return State(problem=_no_systemd(answer.returncode), absent=True)
+                # Its unit is there: a systemd this shell cannot see (a container's host) may run it.
+                return State(
+                    problem=f"{_no_systemd(answer.returncode)}, as this shell sees it, though the desk's unit "
+                    "file is there, which a systemd this shell cannot reach may run"
+                )
             return State(problem=_one_line((answer.stderr or answer.stdout).strip()))
         props = dict(line.partition("=")[::2] for line in answer.stdout.splitlines() if "=" in line)
         pid = int(props.get("MainPID") or 0) or None
@@ -523,10 +535,23 @@ class Systemd:
         )  # auto-restart: waiting to start again
         return State(loaded=True, running=running, pid=pid, summary=summary, pending=pending)
 
+    def _seen_installed(self) -> bool:
+        """Whether a unit file of the desk's, or the link that switched it on, is seen in a folder looked
+        in. A folder closed to you shows nothing either way."""
+        for path in (self.path, *self.copies):
+            if _presence(path) is True or os.path.lexists(path.parent / "default.target.wants" / UNIT_NAME):
+                return True
+        return False
+
     def reload(self) -> tuple[bool, str]:
         answer = self._systemctl("daemon-reload")
         if answer.returncode == 0:
             return True, ""
+        if answer.returncode == 127 and _systemd_booted():
+            return (
+                False,
+                f"{_NO_SYSTEMCTL}. Add the folder that holds it (usually /usr/bin) to PATH, and run this again.",
+            )
         if answer.returncode == 127 or not _systemd_booted():
             return False, (
                 f"{_no_systemd(answer.returncode)}. Run the desk with Docker (deploy/docker-compose.yml "
@@ -626,6 +651,9 @@ def backend_for(platform: str | None = None, run: Runner = run_command) -> Launc
 
 def _one_line(text: str) -> str:
     return " ".join(text.split())
+
+
+_NO_SYSTEMCTL = "systemctl was not found in this shell's PATH, though systemd runs here"
 
 
 def _no_systemd(code: int) -> str:
@@ -793,10 +821,16 @@ def _new_folder(home: Path, name: str = DATA_FOLDER, taken: tuple[Path, ...] = (
 
 # The copy of a database in a folder closed to you, run by root, who can see what you cannot. A database
 # reached through a link has its -wal and -shm beside the file the link leads to (SQLite follows the link):
-# the copies come from there, each under the name the desk knows (desk.db, desk.db-wal, ...). Old macOS has
-# no readlink -f; there the path is taken as given.
+# the links are followed one by one (old macOS has no readlink -f), at most 40 of them as the system does,
+# and the copies come from there, each under the name the desk knows (desk.db, desk.db-wal, ...). Only the
+# database and the files SQLite keeps beside it are copied: anything else whose name starts the same way
+# (desk.db.lock, a folder desk.db-old) is left where it is. No database there: it says so, and fails. It
+# goes inside single quotes, so it holds none.
 _COPY = (
-    'f=$(readlink -f -- "$1" 2>/dev/null) || f=$1; for p in "$f"*; do cp -- "$p" "$2${p#"$f"}" || exit; done'
+    'f=$1; n=0; while [ -h "$f" ] && [ "$n" -lt 40 ]; do l=$(readlink -- "$f") || exit; '
+    "case $l in /*) f=$l ;; *) f=${f%/*}/$l ;; esac; n=$((n + 1)); done; "
+    '[ -f "$f" ] || { echo "no database at $f" >&2; exit 1; }; '
+    'for s in "" -wal -shm -journal; do [ ! -e "$f$s" ] || cp -- "$f$s" "$2$s" || exit; done'
 )
 
 
@@ -873,6 +907,11 @@ def _blocked(plan: Plan, backend: Launchd | Systemd) -> list[Blocked]:
         needs.append((path, os.R_OK | os.W_OK, "records"))
     for path in (plan.log_path, _lock_file(plan.db_path)):
         needs.append((path, os.R_OK | os.W_OK, "file"))
+    return _found(needs, home)
+
+
+def _found(needs: list[tuple[Path, int, str]], home: Path) -> list[Blocked]:
+    """Which of ``needs`` (path, access needed, what it is) you cannot use, each once."""
     found: dict[Path, Blocked] = {}
     for path, need, kind in needs:
         info = _stat(path)
@@ -900,19 +939,173 @@ def _blocked(plan: Plan, backend: Launchd | Systemd) -> list[Blocked]:
     return list(found.values())
 
 
+_CHOWN = 'sudo chown "$(id -un)"'
+_CHOWN_ALL = 'sudo chown -R "$(id -un)"'
+_ANY_FILE = "choose any file in a folder of your own."
+_ELSEWHERE = "Point --db or INSIDERDESK_DB at a file in a folder of your own."
+
+
+def _whose(blocked: list[Blocked], home: Path) -> tuple[list[Blocked], ...]:
+    """``blocked`` sorted by what gives each back: (a file in the way, someone else's to take back with
+    chown, yours to open with chmod, someone else's to leave alone). chown is only for what lies in your
+    home folder or in a folder of your own, and for what lies inside a folder it gives back."""
+    me = _euid()
+
+    def yours_around(item: Blocked) -> bool:
+        if _under(item.path, home):
+            return True
+        around = _stat(item.path.parent)
+        return around is not None and around.st_uid == me
+
+    in_the_way = [item for item in blocked if item.not_folder]
+    closed = [item for item in blocked if not item.not_folder]
+    theirs = [item for item in closed if item.owner != me and yours_around(item)]
+    theirs += [
+        item
+        for item in closed
+        if item.owner != me
+        and item not in theirs
+        and any(given.path in item.path.parents for given in theirs)
+    ]
+    mine = [item for item in closed if item.owner == me]
+    elsewhere = [item for item in closed if item.owner != me and item not in theirs]
+    return in_the_way, theirs, mine, elsewhere
+
+
+def _copy_records(real: Path, home: Path) -> tuple[Path, str, str]:
+    """For a database at ``real`` (links followed) that you cannot use where it is: a new folder in your
+    home folder for its records, the copy there (as ``~/folder/file``), and the command that copies
+    them, run by root, who can see what you cannot, and makes the copies yours."""
+    folder = _new_folder(home)
+    copy = f"~/{folder}/{shlex.quote(real.name)}"
+    command = (
+        f"{_fresh(folder)} && sudo sh -c '{_COPY}' sh {shlex.quote(str(real))} {copy} && {_CHOWN} {copy}*"
+    )
+    return folder, copy, command
+
+
+def _database_needs(real: Path) -> list[tuple[Path, int, str]]:
+    """What a database at ``real`` (links followed) needs, as :func:`_blocked` sees it: its folder, or
+    the folder it would be made in, and its files (SQLite makes the -wal and -shm files beside it)."""
+    folder = real.parent
+    if _stat(folder) is not None:
+        needs = [(folder, os.W_OK | os.X_OK | os.R_OK, "own")]
+    else:
+        needs = [(_made_in(folder), os.W_OK | os.X_OK, "made")]
+    return needs + [
+        (path, os.R_OK | os.W_OK, "records") for path in (real, Path(f"{real}-wal"), Path(f"{real}-shm"))
+    ]
+
+
+def _read_only_disk(path: Path) -> bool:
+    """Whether ``path``, or the folder it would be made in, is on a disk mounted read-only."""
+    try:
+        return bool(os.statvfs(path if _stat(path) is not None else _made_in(path)).f_flag & os.ST_RDONLY)
+    except (OSError, AttributeError):  # cannot be told, or no statvfs here
+        return False
+
+
+def unusable_database(db_path: Path) -> str | None:
+    """Why the database at ``db_path`` cannot be opened and what gives it back, in one sentence for the
+    command line, when a folder or file it needs belongs to someone else or is closed to you (a run with
+    sudo leaves such things behind), or it is on a read-only disk; None when it is none of those. An
+    install's rules hold: chown only inside your home folder or a folder of your own, and records
+    anywhere else are copied into a folder of your own, never left behind for a new empty database."""
+    me = _euid()
+    if me < 0:  # no owners to tell apart here (Windows)
+        return None
+    real = Path(os.path.realpath(db_path))
+    start = f"cannot open the database {db_path}:"
+    if _read_only_disk(real):
+        if not os.path.isfile(real):  # no records there to keep
+            return f"{start} its folder is on a disk that is read-only here. {_ELSEWHERE}"
+        return (
+            f"{start} it is on a disk that is read-only here. Copy it, with the -wal and -shm files beside it, "
+            "into a folder of your own, and point --db or INSIDERDESK_DB at the copy."
+        )
+    home = Path(os.path.realpath(Path.home()))
+    blocked = _found(_database_needs(real), home)
+    if not blocked:
+        return None
+
+    def listed(words: list[str]) -> str:
+        return (
+            words[0]
+            if len(words) == 1
+            else ", ".join(words[:-1]) + ("," if len(words) > 2 else "") + " and " + words[-1]
+        )
+
+    # The same reason said once for all it holds for: "X and Y belong to root".
+    groups: dict[tuple[str, int], list[Blocked]] = {}
+    for item in blocked:
+        kind = "file" if item.not_folder else "closed" if item.owner == me else "theirs"
+        groups.setdefault((kind, item.owner), []).append(item)
+    reasons: list[str] = []
+    for (kind, owner), items in groups.items():
+        alone = len(items) == 1
+        given = alone and items[0].path == Path(os.path.abspath(db_path))  # the database, no link on the way
+        names = "it" if given else listed([str(item.path) for item in items])
+        if kind == "file":
+            reasons.append(f"{names} {'is a file' if alone else 'are files'}, where a folder is needed")
+        elif kind == "closed":
+            reasons.append(f"{names} {'is' if alone else 'are'} yours, but closed to you")
+        else:
+            reasons.append(f"{names} {'belongs' if alone else 'belong'} to {_user_name(owner)}")
+
+    def them(items: list[Blocked]) -> str:
+        return "it" if len(items) == 1 else "them"
+
+    def commands(items: list[Blocked], whole: str, single: str) -> str:
+        parts = [(whole, [str(item.path) for item in items if item.whole])]
+        parts.append((single, [str(item.path) for item in items if not item.whole]))
+        return " && ".join(f"{command} {shlex.join(paths)}" for command, paths in parts if paths)
+
+    said = reasons[0] if len(reasons) == 1 else ", ".join(reasons[:-1]) + ", and " + reasons[-1]
+    in_the_way, theirs, mine, elsewhere = _whose(blocked, home)
+    sentences: list[str] = []
+    if in_the_way:  # nothing to give back: a database cannot be made inside a file
+        sentences.append("Point --db or INSIDERDESK_DB at a file in a folder instead.")
+    gives: list[str] = []
+    if theirs:
+        gives.append(f"make {them(theirs)} yours again with `{commands(theirs, _CHOWN_ALL, _CHOWN)}`")
+    if mine:
+        gives.append(
+            f"give yourself access to {them(mine)} again with `{commands(mine, 'chmod -R u+rwX', 'chmod u+rwX')}`"
+        )
+    if gives:
+        given = " and ".join(gives)
+        if any(item.owner == 0 for item in theirs):
+            given = f"A run with sudo most likely made {them(theirs)}: {given}"
+        sentences.append(f"{given[0].upper()}{given[1:]}, then try again.")
+        if mine and sys.platform == "darwin":  # a locked file stays closed whatever its mode
+            sentences.append(
+                "Anything Finder shows as locked (File > Get Info > Locked) needs unlocking there as well."
+            )
+    if elsewhere:
+        known = _stat(real) is not None
+        # Its folder cannot be looked into: the nearest folder on the way that can be seen is closed.
+        if known or not _access(_made_in(real), os.X_OK):
+            _, copy, command = _copy_records(real, Path.home())
+            sentences.append(
+                f"The database {'holds' if known else 'may hold'} the desk's records: to keep them, copy it, with the "
+                "-wal and -shm files beside it, into a new folder of your own while no desk runs on it, make the "
+                f"copies yours, and point --db or INSIDERDESK_DB at the copy, {copy}: `{command}`."
+            )
+            if not known:
+                sentences.append(
+                    f"If that says there is no database there, there are no records to keep: {_ANY_FILE}"
+                )
+        else:  # nothing there to keep
+            sentences.append(_ELSEWHERE)
+    return f"{start} {said}. {' '.join(sentences)}"
+
+
 def _say_blocked(blocked: list[Blocked], plan: Plan, backend: Launchd | Systemd, say: Say) -> None:
     """What stops the install, and the commands that give each thing back. Someone else's folder or
     file is given back with chown only inside your home folder, or inside a folder of your own:
     anywhere else, the desk should use a folder of your own instead, with its records copied there."""
     me = _euid()
     home = Path(os.path.realpath(backend.home))
-
-    def yours_around(item: Blocked) -> bool:  # in your home folder, or in a folder of your own
-        if _under(item.path, home):
-            return True
-        around = _stat(item.path.parent)
-        return around is not None and around.st_uid == me
-
     say("")
     say("cannot install yet: the desk needs these, and you cannot use them:")
     for item in blocked:
@@ -923,11 +1116,7 @@ def _say_blocked(blocked: list[Blocked], plan: Plan, backend: Launchd | Systemd,
         else:
             whose = f"belongs to {_user_name(item.owner)}"
         say(f"  {item.path} ({whose})")
-    in_the_way = [item for item in blocked if item.not_folder]
-    closed = [item for item in blocked if not item.not_folder]
-    theirs = [item for item in closed if item.owner != me and yours_around(item)]
-    mine = [item for item in closed if item.owner == me]
-    elsewhere = [item for item in closed if item.owner != me and not yours_around(item)]
+    in_the_way, theirs, mine, elsewhere = _whose(blocked, home)
     if in_the_way:  # no access to give: a folder cannot be made where a file is
         desk = any(not item.service for item in in_the_way)
         say(
@@ -963,21 +1152,15 @@ def _say_blocked(blocked: list[Blocked], plan: Plan, backend: Launchd | Systemd,
     unseen = not known and not _access(_made_in(real), os.X_OK)
     if any(not item.service for item in elsewhere) and (known or unseen):
         # A new place alone would start the desk again from an empty database: copy the records there.
-        folder = _new_folder(backend.home)
-        copy = f"~/{folder}/{shlex.quote(real.name)}"
+        folder, copy, command = _copy_records(real, backend.home)
         say(
             f"The database there {'holds' if known else 'may hold'} the desk's records. To keep them, copy it, "
-            "with the files beside it that start with its name, into a new folder of your own while no desk "
-            "runs on it, and make the copies yours:"
+            "with the -wal and -shm files beside it, into a new folder of your own while no desk runs on it, "
+            "and make the copies yours:"
         )
-        say(
-            f"  {_fresh(folder)} && sudo sh -c '{_COPY}' sh {shlex.quote(str(real))} {copy} && "
-            f'sudo chown "$(id -un)" {copy}*'
-        )
+        say(f"  {command}")
         if not known:
-            say(
-                "If cp finds nothing to copy, there are no records to keep: choose any file in a folder of your own."
-            )
+            say(f"If that says there is no database there, there are no records to keep: {_ANY_FILE}")
         if plan.db_given:
             last = f"Then install again with --db pointing at the copy: `{config.program()} service install --db {copy}`."
         else:
@@ -1196,6 +1379,15 @@ def _mac_notes(plan: Plan, backend: Launchd | Systemd, env_file: Path) -> list[s
     settings_home = plan.environment.get("INSIDERDESK_HOME", "")
     real_settings = Path(os.path.realpath(settings_home)) if settings_home else None
     settings_inside = (guarded(real_settings) or guarded(Path(settings_home))) if real_settings else None
+    # INSIDERDESK_HOME in what the desk's note moves (as written, or the folder it leads to): once moved,
+    # the service and every command are to read the new place, which no one tells them but this note.
+    settings_after: Path | None = None
+    if settings_home and real_settings is not None:
+        written_settings = Path(os.path.abspath(os.path.expanduser(settings_home)))
+        for there in (written_settings, real_settings):
+            if moves(there) and moved is not None:
+                settings_after = new / there.relative_to(moved)
+                break
 
     # A settings file that leads into a guarded folder (a link, or a folder on its way that is one): macOS may
     # keep the service from reading it, which then runs without those settings, and nothing would say so.
@@ -1214,11 +1406,18 @@ def _mac_notes(plan: Plan, backend: Launchd | Systemd, env_file: Path) -> list[s
         # to, put in its place, is read wherever the link was.
         if os.path.islink(written) and (moves(written) or not guarded(written.parent)):
             spare = written.with_name(f"{written.name}.new")
-            when = " before you move the project" if moves(written) else ""
+            own = f"cp {typed(written)} {typed(spare)} && mv {typed(spare)} {typed(written)}"
+            # The desk reads its settings when it starts, and this install starts it now: without the move
+            # (whose own install comes after), install again once the copy is in place.
+            how = (
+                f"before you move the project: `{own}`."
+                if moves(written)
+                else f"and install again: `{own} && {command} service install`."
+            )
             notes.append(
                 f"The settings file {_shown(written, backend.home)} leads to {_shown(real, backend.home)}, inside "
                 f"~/{inside[0]}, {guard}. The service may then run without the settings in it. Make it a file of "
-                f"its own{when}: `cp {typed(written)} {typed(spare)} && mv {typed(spare)} {typed(written)}`."
+                f"its own {how}"
             )
         else:
             notes.append(
@@ -1262,10 +1461,23 @@ def _mac_notes(plan: Plan, backend: Launchd | Systemd, env_file: Path) -> list[s
         # venv --clear empties the folder a .venv link leads to, outside the project perhaps, and then cannot
         # make the .venv where the link is: rm takes away the link alone.
         linked = os.path.islink(plan.workdir / ".venv")
-        venv = f"rm .venv && {python} -m venv .venv" if linked else f"{python} -m venv --clear .venv"
+        # Only a link is taken away, and a folder an earlier try made is left to --clear, so the command can
+        # be run again after a later step failed. Grouped, never after a ";": a failed cd stops it all.
+        venv = (
+            f"{{ [ ! -L .venv ] || rm .venv; }} && {python} -m venv --clear .venv"
+            if linked
+            else f"{python} -m venv --clear .venv"
+        )
+        home_step = home_set = ""
+        if settings_after is not None:  # the service keeps the INSIDERDESK_HOME it is installed with
+            home_step = (
+                f"{', ' if env_step else ', and '}point INSIDERDESK_HOME at ~/{settings_after.as_posix()} "
+                "where you set it (such as ~/.zshrc)"
+            )
+            home_set = f"INSIDERDESK_HOME=~/{shlex.quote(settings_after.as_posix())} "
         again = (
             f"cd ~/{shlex.quote(dest.as_posix())} && {venv} && "
-            f".venv/bin/pip install -e . && .venv/bin/insiderdesk service install{db_arg}"
+            f".venv/bin/pip install -e . && {home_set}.venv/bin/insiderdesk service install{db_arg}"
         )
         start = (
             "Once the database is moved as the note above says, run" if db_moves_out else "To avoid that, run"
@@ -1277,12 +1489,15 @@ def _mac_notes(plan: Plan, backend: Launchd | Systemd, env_file: Path) -> list[s
         )
         notes.append(
             f"The desk is inside ~/{project[0]}, {guard}. {start} `{command} service uninstall`, then {move}, "
-            f"for example to ~/{new}{env_step}. A .venv does not survive a move, so then make it again{remake} "
+            f"for example to ~/{new}{home_step}{env_step}. A .venv does not survive a move, so then make it "
+            f"again{remake} "
             f"and install from there: `{again}`"
         )
         env_file = Path(f"~/{(dest / '.env').as_posix()}")  # where the project's .env is once moved
 
-    if settings_inside:  # the desk reads the .env there first: macOS may keep the service from reading it
+    # The desk reads the .env there first: macOS may keep the service from reading it. A folder the desk's
+    # note moves is out of the guarded folder once moved, and that note points INSIDERDESK_HOME there.
+    if settings_inside and not (real_settings is not None and moves(real_settings) and settings_after):
         shown = (
             settings_home
             if Path(settings_home) == real_settings
@@ -1510,7 +1725,13 @@ def uninstall(backend: Launchd | Systemd, *, say: Say, dry_run: bool = False) ->
     except OSError as exc:  # its folder closed to you, for instance
         kept = exc
     after = backend.state()  # what happened, not what was asked for
-    problem = "" if after.absent else after.problem  # no service manager here: nothing can run
+    # No service manager here: nothing can run. Unless one was seen to be there before the unit file went:
+    # the manager that could not be asked then still cannot be, and may still run the desk.
+    nothing_runs = after.absent and state.absent
+    if nothing_runs:
+        problem = ""
+    else:  # the reason seen before the file went, when no unit file is left now to say it
+        problem = (state.problem or after.problem) if after.absent else after.problem
     if after.running or after.pending or problem or kept is not None:
         failed = Path(kept.filename) if kept is not None and kept.filename else backend.path
         path = shlex.quote(str(failed))
@@ -1518,6 +1739,10 @@ def uninstall(backend: Launchd | Systemd, *, say: Say, dry_run: bool = False) ->
         if backend.name == "launchd":
             stop = f"launchctl bootout gui/{getattr(backend, 'uid', os.getuid())}/{LABEL}"
             back = "the service starts again when you next log in"
+            remove = f"`sudo rm -f {path}`"
+        elif nothing_runs:  # no service manager here to start it, or to reload
+            stop = ""
+            back = "nothing here starts it: no service manager of yours runs here"
             remove = f"`sudo rm -f {path}`"
         else:
             stop = f"systemctl --user stop {UNIT_NAME}"
@@ -1555,7 +1780,8 @@ def uninstall(backend: Launchd | Systemd, *, say: Say, dry_run: bool = False) ->
             say(
                 f"{gone} {'were' if copies else 'was'} removed, so once stopped the desk does not start again by itself."
             )
-        return 1
+        # A unit left behind where no service manager runs starts nothing: the desk is off for certain.
+        return 0 if nothing_runs and not (after.running or after.pending) else 1
     removed = " and ".join(str(path) for path in ([backend.path] if present else []) + copies)
     if present and state.loaded:
         say(f"insiderdesk service: stopped, and removed {removed}.")

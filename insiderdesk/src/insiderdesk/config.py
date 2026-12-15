@@ -307,7 +307,17 @@ def _user_script() -> str | None:
     if not user_site or not scripts or Path(os.path.realpath(user_site)) not in PACKAGE_DIR.parents:
         return None
     script = os.path.join(scripts, "insiderdesk")
-    return script if os.path.isfile(script) and os.access(script, os.X_OK) else None
+    if not (os.path.isfile(script) and os.access(script, os.X_OK)):
+        return None
+    # Another Python's pip --user may have written it since (on Linux all their scripts share one folder):
+    # only a script that runs this very Python runs this desk.
+    try:
+        with open(script, "rb") as handle:
+            first = handle.readline(4096).decode("utf-8", "replace")
+        words = first[2:].split() if first.startswith("#!") else []
+        return script if words and os.path.samefile(words[0], sys.executable) else None
+    except OSError:
+        return None
 
 
 def _named_from(folder: Path) -> str | None:
@@ -370,9 +380,42 @@ def program_for_others() -> tuple[str, str, Path]:
         return name, "", home
     if _desk_checkout(PROJECT_DIR) and (named := _named_from(PROJECT_DIR)):
         return named, "the project folder", PROJECT_DIR
+    # No checkout: the desk reads the .env of the folder it started in, which a command typed elsewhere
+    # does not. One in the home folder that holds the program too: named from there, its settings read.
+    start = _inside(str(PROJECT_DIR), home)  # None for the home folder itself, or a folder outside it
+    if start is not None and not _desk_checkout(PROJECT_DIR) and (PROJECT_DIR / ".env").is_file():
+        if named := _named_from(PROJECT_DIR):
+            return named, f"~/{shlex.quote(start)}", PROJECT_DIR
     if named := _named_from(home):
         return named, "your home folder", home
     return (name if plain else "insiderdesk"), "", home
+
+
+def db_value(raw: str, base: Path | None = None) -> str:
+    """INSIDERDESK_DB as the desk opens it ("" for none). A line end (the carriage return a Windows editor
+    or script leaves) is never part of a name. Spaces at its ends are only where the file is there by
+    that name, or its folder is, and not without them: env_line keeps such a name whole, in quotes. A
+    space typed by mistake beside the desk's file never makes a new, empty desk. ``base``: the folder a
+    relative name is read from (the process's own when None)."""
+    value = raw.strip("\r\n")
+    stripped = value.strip()
+    if not stripped or stripped == value:
+        return stripped
+
+    def found(name: str) -> Path:
+        path = Path(name).expanduser()
+        return path if path.is_absolute() or base is None else base / path
+
+    as_written, without = found(value), found(stripped)
+    if os.path.lexists(without):
+        return stripped
+    return value if os.path.lexists(as_written) or os.path.isdir(as_written.parent) else stripped
+
+
+def shown_path(path: Path | str) -> str:
+    """A path as a line shows it: in quotes when a space at an end would not show."""
+    text = str(path)
+    return repr(text) if text != text.strip() else text
 
 
 def _plain_db(base: Path) -> Path:
@@ -380,10 +423,13 @@ def _plain_db(base: Path) -> Path:
     INSIDERDESK_HOME (which :func:`command_for_others` says the command needs): the INSIDERDESK_DB of
     the .env files it reads there, else the usual place."""
     values: dict[str, str] = {}
+    # Without a checkout, a desk's project folder is wherever it starts: for a command typed in base, base.
+    checkout = _desk_checkout(PROJECT_DIR)
     for path in reversed(_env_files(cwd=base)):
-        values.update(_parse_env_file(path))
-    value = values.get("INSIDERDESK_DB", "")
-    if not value.strip():
+        if checkout or path != PROJECT_DIR / ".env" or base == PROJECT_DIR:
+            values.update(_parse_env_file(path))
+    value = db_value(values.get("INSIDERDESK_DB", ""), base)
+    if not value:
         return (PROJECT_DIR if _desk_checkout(PROJECT_DIR) else base) / "var" / "insiderdesk.db"
     path = Path(value).expanduser()
     return path if path.is_absolute() else base / path
@@ -395,7 +441,7 @@ def command_for_others(words: str, db_path: Path | None = None) -> str:
     started with it), the command reaches the same one: as typed there it opens the one its .env files
     name, so another one is named with --db, from that folder when it lies inside it, else as a step
     for the reader (its path may name the user). A desk given INSIDERDESK_HOME reads its settings
-    there, which a new window may not have: the command is said to need it too."""
+    there, which a new window may not have: the command is said to need it too (see :func:`_home_step`)."""
     name, folder, base = program_for_others()
     where = f" in {folder}" if folder else ""
     steps: list[str] = []
@@ -407,10 +453,26 @@ def command_for_others(words: str, db_path: Path | None = None) -> str:
                 words = f"{words} --db {shlex.quote(inside)}"
             else:
                 steps.append("with --db and the full path of the database this desk uses")
-    if os.environ.get("INSIDERDESK_HOME"):
-        steps.append("with INSIDERDESK_HOME set as it is for this desk")
+    if raw := os.environ.get("INSIDERDESK_HOME"):
+        steps.append(_home_step(raw))
     extra = "".join(f", {'and ' if index else ''}{step}" for index, step in enumerate(steps))
     return f"`{name} {words}`{where}{extra}"
+
+
+def _home_step(raw: str) -> str:
+    """The step that gives a command this desk's INSIDERDESK_HOME. A relative one was read from the folder
+    the desk was started in, which may not be where the command is typed: it is named from the home folder
+    instead, as words that may leave this computer carry no full path."""
+    given = os.path.expanduser(raw)
+    if os.path.isabs(given):
+        return "with INSIDERDESK_HOME set as it is for this desk"
+    try:
+        inside = _inside(given, Path(os.path.realpath(Path.home())))
+    except OSError:  # the folder this desk was started in is gone: nothing can be read from it
+        inside = None
+    if inside is not None:
+        return f"with INSIDERDESK_HOME=~/{shlex.quote(inside)}"
+    return "with INSIDERDESK_HOME set to the full path of this desk's settings folder"
 
 
 def started_with_db() -> bool:
@@ -557,13 +619,22 @@ def _env_files(cwd: Path | None = None) -> list[Path]:
     home = os.environ.get("INSIDERDESK_HOME")
     if home:
         files.append(Path(home).expanduser() / ".env")
-    files.append((Path.cwd() if cwd is None else cwd) / ".env")
+    if cwd is None:
+        try:
+            cwd = Path.cwd()
+        except OSError:  # the folder it was started in is gone: there is no .env there
+            pass
+    if cwd is not None:
+        files.append(cwd / ".env")
     files.append(PROJECT_DIR / ".env")
     files.append(Path.home() / ".config" / "insiderdesk" / ".env")
     seen: set[Path] = set()
     out: list[Path] = []
     for f in files:
-        r = f.resolve() if f.exists() else f
+        try:
+            r = f.resolve() if f.exists() else f
+        except OSError:  # in a folder closed to you: it cannot be read, so it is read as none
+            r = f
         if r not in seen:
             seen.add(r)
             out.append(f)
@@ -655,10 +726,8 @@ class Settings:
         def text(key: str) -> str:
             return env.get(key, ENV_VARS[key][0]).strip()
 
-        # A path as written, not stripped: a file's name may end in a space, which a .env holds in
-        # quotes (see env_line). Only a value that is all spaces counts as none.
-        db = env.get("INSIDERDESK_DB", ENV_VARS["INSIDERDESK_DB"][0])
-        db = db if db.strip() else ""
+        # A file's name may end in a space, which a .env holds in quotes (see env_line): see db_value.
+        db = db_value(env.get("INSIDERDESK_DB", ENV_VARS["INSIDERDESK_DB"][0]))
         scoring = text("INSIDERDESK_SCORING")
         bots = tuple(b.strip().lower() for b in text("INSIDERDESK_BOTS").split(",") if b.strip())
         provider = text("PRICE_PROVIDER").lower() or "none"
